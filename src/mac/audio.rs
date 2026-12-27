@@ -11,8 +11,7 @@
 //! 4. `AudioDeviceCreateIOProcID` 挂 C 回调函数：把 ABL 末尾属于 tap 的缓冲区整理成交错
 //!    f32le，按 `MAX_PACKET_SAMPLES` 切块，经有界 `sync_channel` 交给 worker 管理线程；
 //! 5. 时间戳：`in_now.mHostTime`（mach_absolute_time ticks）经 `mach_timebase_info`
-//!    换算为“开机以来的单调微秒”，与 Python worker 的 `time.monotonic_ns() // 1000`
-//!    同一时基；[`qpc_now_us`] 用 `CLOCK_MONOTONIC`。
+//!    换算为开机以来的单调微秒。[`qpc_now_us`] 用 `CLOCK_MONOTONIC`。
 //!
 //! epoch / 时间戳回退 / 重连语义与 Windows 实现（`src/audio.rs`）保持一致：
 //! - 每次会话（重建 tap/aggregate）`epoch` 从 1 开始；

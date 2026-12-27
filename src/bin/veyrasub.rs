@@ -16,13 +16,13 @@
 //!   2. `--gui` → desktop app, regardless of the remaining arguments.
 //!   3. A hard core-only flag (`--demo`, `--list-devices`, `--version`, …) → forward.
 //!   4. `--app-dir` or `--config` present → desktop app (it also accepts
-//!      `--python`, `--manifest`, `--device-id`, `--device-label`, `--verbose`).
-//!   5. Only value-taking core flags (`--python`, `--manifest`, `--device-id`,
+//!      `--manifest`, `--device-id`, `--device-label`, `--verbose`).
+//!   5. Only value-taking core flags (`--manifest`, `--device-id`,
 //!      `--device-label`) → forward.
 //!   6. Everything else (no args, `--verbose`/`-v`, unknown tokens) → desktop app.
 //!
-//! `--python` and `--manifest` are shared with the desktop app, so on their own
-//! they are not a reason to forward (they used to be in the old placeholder).
+//! Use `--gui` with `--manifest` to pass the manifest to the desktop app.
+//!
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -60,6 +60,7 @@ const CORE_ONLY_FLAGS: &[&str] = &[
     "--no-hotkeys",
     "--open-settings",
     "--list-devices",
+    "--check-resources",
     "--version",
     "-V",
     "--help",
@@ -69,8 +70,8 @@ const CORE_ONLY_FLAGS: &[&str] = &[
 /// Value-taking flags shared by the desktop app and the old core. On their own
 /// (without `--gui`, and without a GUI-only option like `--app-dir`) they still
 /// mean "run the core CLI"; combined with `--gui`/`--app-dir` they are GUI
-/// options (the GUI forwards `--python` and `--manifest` to its core itself).
-const SHARED_CORE_FLAGS: &[&str] = &["--python", "--manifest", "--device-id", "--device-label"];
+/// options (the GUI forwards `--manifest` to its core itself).
+const SHARED_CORE_FLAGS: &[&str] = &["--manifest", "--device-id", "--device-label"];
 
 /// Options that unequivocally select the desktop app.
 const GUI_ONLY_FLAGS: &[&str] = &["--app-dir", "--config"];
@@ -229,8 +230,8 @@ fn run() -> i32 {
     match classify(&args) {
         Launch::ForwardCore { args, core_override } => forward_to_core(&args, core_override.as_deref()),
         Launch::Gui => {
-            // The GUI parses `--gui`, `--app-dir`, `--config`, `--python`,
-            // `--manifest`, `--core`, `--verbose`/`-v` and ignores unknown tokens.
+            // The GUI parses `--gui`, `--app-dir`, `--config`, `--manifest`,
+            // `--core`, `--verbose`/`-v` and ignores unknown tokens.
             let cli = gui::Cli::parse(&args);
             gui::run(cli)
         }
@@ -267,19 +268,11 @@ mod tests {
     }
 
     #[test]
-    fn python_and_manifest_are_shared_with_the_gui() {
-        // Regression: these two used to be in the core-only list by mistake.
-        assert_eq!(classify(&os(&["--python", "py.exe"])), forwarded(&["--python", "py.exe"]));
+    fn manifest_is_shared_with_the_gui() {
         assert_eq!(classify(&os(&["--manifest", "m.json"])), forwarded(&["--manifest", "m.json"]));
-        assert_eq!(
-            classify(&os(&["--python", "py.exe", "--manifest=m.json"])),
-            forwarded(&["--python", "py.exe", "--manifest=m.json"])
-        );
-        // With --gui they belong to the desktop app even without --app-dir.
-        assert_eq!(classify(&os(&["--gui", "--python", "py.exe", "--manifest", "m.json"])), Launch::Gui);
-        // With --app-dir/--config the GUI receives and forwards them itself.
-        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--python", "py.exe", "--manifest", "m.json"])), Launch::Gui);
-        assert_eq!(classify(&os(&["--verbose", "--app-dir", "C:\\App", "--manifest", "m.json"])), Launch::Gui);
+        assert_eq!(classify(&os(&["--manifest=m.json"])), forwarded(&["--manifest=m.json"]));
+        assert_eq!(classify(&os(&["--gui", "--manifest", "m.json"])), Launch::Gui);
+        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--manifest=m.json"])), Launch::Gui);
     }
 
     #[test]
@@ -292,6 +285,7 @@ mod tests {
             "--no-hotkeys",
             "--open-settings",
             "--list-devices",
+            "--check-resources",
             "--version",
             "-V",
             "--help",
@@ -300,12 +294,12 @@ mod tests {
             let args = os(&[flag]);
             assert_eq!(classify(&args), forwarded(&[flag]), "flag {flag} must forward to the core");
         }
-        // Hard core flags win over --app-dir/--python/--manifest/--device-id.
-        let combo = os(&["--list-devices", "--python", "py.exe"]);
-        assert_eq!(classify(&combo), forwarded(&["--list-devices", "--python", "py.exe"]));
+        // Hard core flags win over --app-dir/--manifest/--device-id.
+        let combo = os(&["--list-devices", "--manifest", "m.json"]);
+        assert_eq!(classify(&combo), forwarded(&["--list-devices", "--manifest", "m.json"]));
         let combo = os(&["--app-dir", "C:\\App", "--demo", "--no-settings-server", "--no-capture", "--verbose"]);
         assert_eq!(classify(&combo), forwarded(&["--app-dir", "C:\\App", "--demo", "--no-settings-server", "--no-capture", "--verbose"]));
-        // --device-id/--device-label are shared (like --python/--manifest):
+        // --device-id/--device-label are shared (like --manifest):
         // with --app-dir or --config present ARCH_PLAN §1.1 rule 4 gives the
         // whole command line to the GUI; without them the core CLI is meant.
         assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--config", "c.json", "--device-id=device-label", "-v"])), Launch::Gui);
@@ -320,7 +314,6 @@ mod tests {
         for args in [
             vec!["--gui", "--app-dir", "C:\\App", "--config", "c.json", "-v"],
             vec!["--app-dir", "C:\\App", "--config", "c.json", "-v", "--gui"],
-            vec!["--gui", "--python", "py.exe"],
             vec!["--gui", "--manifest", "m.json"],
             vec!["--gui", "--device-id", "id"],
         ] {
@@ -394,10 +387,10 @@ mod tests {
     #[test]
     fn shared_flags_stay_with_gui_when_mixed_with_verbose_only() {
         // `--verbose` is shared too: on its own it does not turn a bare
-        // `--python` into a GUI launch, but with `--app-dir` it stays GUI.
-        assert_eq!(classify(&os(&["--verbose", "--python", "py.exe"])), forwarded(&["--verbose", "--python", "py.exe"]));
+        // `--manifest` into a GUI launch, but with `--app-dir` it stays GUI.
+        assert_eq!(classify(&os(&["--verbose", "--manifest", "m.json"])), forwarded(&["--verbose", "--manifest", "m.json"]));
         assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--verbose", "--manifest", "m.json"])), Launch::Gui);
         // Unknown tokens do not change a forwarding decision.
-        assert_eq!(classify(&os(&["--python", "py.exe", "--future-flag"])), forwarded(&["--python", "py.exe", "--future-flag"]));
+        assert_eq!(classify(&os(&["--manifest", "m.json", "--future-flag"])), forwarded(&["--manifest", "m.json", "--future-flag"]));
     }
 }

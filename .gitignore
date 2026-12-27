@@ -16,18 +16,11 @@
 /config.json
 /logs/
 *.log
-__pycache__/
-*.py[cod]
 .DS_Store
 Thumbs.db
 
-# ==== 内置运行时：二进制与资源清单不入库，只保留 gamesub 的 Python 源码 ====
-/runtime/*
-!/runtime/app/
-/runtime/app/*
-!/runtime/app/gamesub/
-/runtime/app/gamesub/**/__pycache__/
+# ==== 本地状态与过滤清单 ====
+/runtime/
 
-# ==== 本地构建的 macOS 运行时/应用 ====
-/runtime-macos/
+# ==== 本地构建的 macOS 应用 ====
 /dist-macos/

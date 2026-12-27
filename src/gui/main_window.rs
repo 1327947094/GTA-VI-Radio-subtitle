@@ -2985,7 +2985,7 @@ fn icon_shield(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D
 }
 
 // ---------------------------------------------------------------------------
-// Tests (pure geometry helpers; the window path is covered by gui_harness.py)
+// Tests for the pure geometry helpers
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]

@@ -22,18 +22,7 @@
 | `app-16.png` … `app-256.png` | 各尺寸透明 RGBA 位图；`app-256.png` 可直接作预览 |
 | `app-512.png` | 2× 预览图 |
 | `app.ico` | 多尺寸图标：16/24/32/48/64/128 为 32 位 DIB（含 AND mask），256 为 PNG 压缩帧 |
-| `generate.py` | 纯标准库生成器（同几何/渐变写入 SVG → SDF 抗锯齿栅格化 → PNG + ICO），不依赖 Pillow |
 | `README.md` | 本说明 |
-
-配色/几何/渐变的唯一数据源是 `generate.py` 顶部的常量；重新生成：
-
-```powershell
-cd VeyraSub
-.\runtime\python.exe assets\icons\generate.py
-```
-
-脚本用内置 `runtime\python.exe` 即可运行（6 秒左右），会同时重写 `app.svg`、8 张 PNG 与 `app.ico`。
-`app.ico` 是 `build.rs` 的嵌入输入，重新生成后下次 `cargo build` 会自动重跑构建脚本并重新链接 `veyrasub.exe`。
 
 ## exe 嵌入（`build.rs`）
 

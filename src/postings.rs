@@ -1,16 +1,16 @@
-//! Read-only compact audio index search. Python keeps the mapped index alive
+//! Read-only compact audio index search. The caller keeps the mapped index alive
 //! and owns the bounded result buffers for each independent channel.
 use std::slice;
 
 #[derive(Clone, Copy)]
-struct Hit {
-    center: i64,
-    order: u32,
-    owner: u32,
+pub(crate) struct Hit {
+    pub(crate) center: i64,
+    pub(crate) order: u32,
+    pub(crate) owner: u32,
 }
 
-const BIAS: i64 = 1 << 31;
-const MAX_HITS: usize = 2_000_000;
+pub(crate) const BIAS: i64 = 1 << 31;
+pub(crate) const MAX_HITS: usize = 2_000_000;
 
 fn collect(
     counts: &[u16],
@@ -63,14 +63,35 @@ fn collect(
             }
         }
     }
-    hits.sort_unstable_by_key(|h| (h.center, h.order));
     Some(hits)
+}
+
+pub(crate) fn prune_unsupported(hits: &mut Vec<Hit>, minimum: usize, expected: i64) {
+    if hits.len() < 4096 || !(3..=255).contains(&minimum) {
+        return;
+    }
+    // A hit can contribute only with other hits at most two frames away.
+    // Inside a 32-frame bin the total is therefore an upper bound. Always
+    // keep the two edge frames on either side, plus all anchor evidence.
+    // Hash collisions overcount support, never undercount it.
+    let bucket = |k: i64| (((k >> 32).wrapping_mul(40503) ^ (k >> 5)) & 65535) as usize;
+    let mut support = vec![0u8; 65536];
+    for hit in hits.iter() {
+        let count = &mut support[bucket(hit.center)];
+        *count = count.saturating_add(1);
+    }
+    hits.retain(|hit| {
+        let k = hit.center;
+        (k >> 32) == expected
+            || !(2..30).contains(&(k & 31))
+            || support[bucket(k)] as usize >= minimum
+    });
 }
 
 // Return scores in ascending center order. The earliest contributing row and
 // center define the original Counter insertion order for ties, even if that
 // row belongs to a neighboring offset.
-fn score(hits: &[Hit], minimum: usize, out: &mut [[i64; 3]]) -> Option<usize> {
+pub(crate) fn score(hits: &[Hit], minimum: usize, out: &mut [[i64; 3]]) -> Option<usize> {
     let mut last = i64::MIN;
     let mut right = 0;
     let mut written = 0;
@@ -141,7 +162,7 @@ pub unsafe extern "C" fn veyra_probe_v1(
             slice::from_raw_parts_mut(evidence, ne),
         )
     };
-    let Some(hits) = collect(
+    let Some(mut hits) = collect(
         unsafe { slice::from_raw_parts(counts, slots) },
         unsafe { slice::from_raw_parts(offsets, slots + 1) },
         unsafe { slice::from_raw_parts(packed, rows) },
@@ -151,6 +172,8 @@ pub unsafe extern "C" fn veyra_probe_v1(
     ) else {
         return -1;
     };
+    prune_unsupported(&mut hits, minimum, expected);
+    hits.sort_unstable_by_key(|h| (h.center, h.order));
     let Some(n) = score(&hits, minimum, scores) else {
         return -2;
     };

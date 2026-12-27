@@ -21,7 +21,7 @@ mod overlay;
 mod protocol;
 mod resources;
 mod settings;
-mod worker;
+mod native_worker;
 #[cfg(target_os = "macos")]
 #[path = "mac/sys.rs"]
 mod mac_sys;
@@ -342,10 +342,10 @@ struct Cli {
     no_hotkeys: bool,
     config: Option<PathBuf>,
     app_dir: Option<PathBuf>,
-    python: Option<PathBuf>,
     manifest: Option<PathBuf>,
     verbose: bool,
     list_devices: bool,
+    check_resources: bool,
     demo: bool,
     demo_once: bool,
     help: bool,
@@ -379,7 +379,7 @@ VeyraSub 0.6.1 — Veyra GameSub 外挂字幕（不修改游戏文件）
   --no-settings-server    不启动本地设置服务，也不写 runtime/instance.json
 
 识别引擎:
-  --python <path>         内置 Python 路径（默认 <app-dir>/runtime/python.exe）
+  --check-resources       用 Rust 打开 --manifest 指定的资源，列出已加载的频道后退出
   --manifest <path>       原始 GameSub resources.json（默认自动查找 data 下清单，兼容旧版 data/GameSub）
                           运行时按配置 enabled_kinds（radio/music/npc/police，默认全选）保留对应资源，
                           生成 runtime/manifests/veyrasub-resources.json
@@ -418,7 +418,6 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Cl
             "--device-label" => cli.device_label = Some(take_value(&name, inline, &mut iter)?),
             "--config" => cli.config = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
             "--app-dir" => cli.app_dir = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
-            "--python" => cli.python = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
             "--manifest" => cli.manifest = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
             "--open-settings" if inline.is_none() => cli.open_settings = true,
             "--no-settings-server" if inline.is_none() => cli.no_settings_server = true,
@@ -426,6 +425,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Cl
             "--no-hotkeys" if inline.is_none() => cli.no_hotkeys = true,
             "--verbose" | "-v" if inline.is_none() => cli.verbose = true,
             "--list-devices" if inline.is_none() => cli.list_devices = true,
+            "--check-resources" if inline.is_none() => cli.check_resources = true,
             "--demo" if inline.is_none() => cli.demo = true,
             "--demo-once" if inline.is_none() => cli.demo_once = true,
             "--help" | "-h" if inline.is_none() => cli.help = true,
@@ -446,7 +446,6 @@ struct AppPaths {
     /// Windows 下与 app_dir 相同。
     install_dir: PathBuf,
     config: PathBuf,
-    python: PathBuf,
     manifest: Option<PathBuf>,
     filtered_manifest: PathBuf,
     instance: PathBuf,
@@ -474,14 +473,13 @@ fn resolve_paths(cli: &Cli) -> AppPaths {
         None => app_dir.join("config.json"),
     };
     let install_dir = default_install_dir();
-    let python = match &cli.python {
-        Some(path) => absolute_path(path),
-        None => default_python_path(&install_dir, &app_dir),
-    };
     let manifest = cli.manifest.as_ref().map(|path| absolute_path(path));
     let filtered_manifest = app_dir.join(manifest::FILTERED_RELATIVE_OUTPUT);
     let instance = app_dir.join("runtime").join("instance.json");
-    AppPaths { app_dir, install_dir, config: config_path, python, manifest, filtered_manifest, instance }
+    AppPaths {
+        app_dir, install_dir, config: config_path,
+        manifest, filtered_manifest, instance,
+    }
 }
 
 fn default_install_dir() -> PathBuf {
@@ -492,22 +490,6 @@ fn default_install_dir() -> PathBuf {
     #[cfg(not(target_os = "macos"))]
     {
         config::default_app_dir()
-    }
-}
-
-fn default_python_path(install_dir: &Path, app_dir: &Path) -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        let bundled = install_dir.join("runtime").join("bin").join("python3");
-        if bundled.is_file() {
-            return bundled;
-        }
-        app_dir.join("runtime").join("bin").join("python3")
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = install_dir;
-        app_dir.join("runtime").join("python.exe")
     }
 }
 
@@ -1270,6 +1252,20 @@ impl TimerResolutionGuard {
     }
 }
 
+fn native_compatible(doc: &serde_json::Value) -> bool {
+    doc["version"] == 1 && doc["resources"].as_array().is_some_and(|rows| {
+        let mut enabled = rows.iter().filter(|r| r["enabled"] != false).peekable();
+        enabled.peek().is_some() && enabled.all(|r| {
+            r["index"].is_string() && r["database"].is_string() &&
+            match r["id"].as_str() {
+                Some("radio" | "music" | "npc") => r["backend"] == "compact",
+                Some("police_unified") => r["backend"] == "police_unified" && r["templates"].is_string(),
+                _ => false,
+            }
+        })
+    })
+}
+
 fn run_app(cli: Cli) -> Result<i32> {
     // 0.6.0 smooth lyrics: ask Windows for a 1 ms scheduler tick while the
     // overlay is running. Without it thread::sleep(16 ms) lands on the default
@@ -1334,6 +1330,9 @@ fn run_app(cli: Cli) -> Result<i32> {
     }
     let selected_regions = cfg.enabled_region_keys();
     let filtered = prepare_manifest(&paths, demo, &cfg.resource_dir, &selected_regions)?;
+    if !demo && !native_compatible(&serde_json::from_slice(&fs::read(&paths.filtered_manifest)?)?) {
+        crate::bail!("所选资源格式不受 Rust 便携版支持，请选择支持的资源包");
+    }
     let expected = if demo {
         selected_regions.len() as u32
     } else {
@@ -1427,7 +1426,7 @@ fn run_app(cli: Cli) -> Result<i32> {
     let mut capture_handle: Option<JoinHandle<()>> = None;
     let mut manager_handle: Option<JoinHandle<()>> = None;
     if !demo {
-        let (audio_tx, audio_rx) = mpsc::sync_channel::<audio::AudioPacket>(16);
+        let (audio_tx, audio_rx) = mpsc::sync_channel::<audio::AudioPacket>(64);
         if cli.no_capture {
             drop(audio_tx);
         } else {
@@ -1444,16 +1443,8 @@ fn run_app(cli: Cli) -> Result<i32> {
             .as_ref()
             .map(|info| info.path.clone())
             .unwrap_or_else(|| paths.filtered_manifest.clone());
-        manager_handle = Some(worker::spawn_manager(
-            worker::WorkerConfig {
-                python: paths.python.clone(),
-                app_dir: paths.app_dir.clone(),
-                manifest: manifest_path,
-            },
-            stop.clone(),
-            events_tx.clone(),
-            audio_rx,
-        ));
+        let music_only = filtered.as_ref().is_some_and(|m| m.enabled.iter().all(|id| matches!(id.as_str(), "radio" | "music")));
+        manager_handle = Some(native_worker::spawn(manifest_path, music_only, stop.clone(), events_tx.clone(), audio_rx));
     }
 
     let mut captions = CaptionState::new();
@@ -1794,6 +1785,20 @@ fn run_list_devices() -> i32 {
     }
 }
 
+fn check_resources(path: &Path) -> Result<Vec<String>> {
+    let path = std::path::absolute(path)?;
+    let root = manifest::resource_base_dir(&path)
+        .ok_or_else(|| crate::error::Error::msg("资源清单没有父目录"))?;
+    let raw = serde_json::from_slice(&fs::read(&path)?)?;
+    let (document, _, _) = manifest::filter_document(&raw, &root)?;
+    if !native_compatible(&document) {
+        crate::bail!("所选资源格式不受 Rust 便携版支持");
+    }
+    let engine = veyra_dsp::native::Engine::open_document(&root, document, false)
+        .map_err(crate::error::Error::msg)?;
+    Ok(engine.channel_ids())
+}
+
 fn real_main() -> i32 {
     let cli = match parse_args(std::env::args().skip(1)) {
         Ok(cli) => cli,
@@ -1810,6 +1815,22 @@ fn real_main() -> i32 {
     if cli.version {
         println!("veyrasub {VERSION}");
         return 0;
+    }
+    if cli.check_resources {
+        let Some(path) = cli.manifest.as_deref() else {
+            eprintln!("--check-resources 需要 --manifest 指定 resources.json");
+            return 2;
+        };
+        return match check_resources(path) {
+            Ok(channels) => {
+                println!("Rust 已加载 [{}]", channels.join(", "));
+                0
+            }
+            Err(err) => {
+                eprintln!("Rust 加载资源失败：{err}");
+                1
+            }
+        };
     }
     if cli.list_devices {
         return run_list_devices();
@@ -1830,7 +1851,7 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------
-// Tests (pure logic; no window, audio device or Python needed)
+// Tests (pure logic; no window, audio device needed)
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1839,6 +1860,21 @@ mod tests {
     use serde_json::json;
     use std::sync::atomic::AtomicU32;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn native_engine_compatibility() {
+        let mut doc = json!({"version":1,"resources":[
+            {"id":"music","backend":"compact","index":"i","database":"d"},
+            {"id":"police_unified","backend":"police_unified","index":"i","database":"d","templates":"t"}
+        ]});
+        assert!(native_compatible(&doc));
+        doc["resources"][1]["templates"] = json!(null);
+        assert!(!native_compatible(&doc));
+        doc["resources"][1]["enabled"] = json!(false);
+        assert!(native_compatible(&doc));
+        doc["resources"][0]["backend"] = json!("landmark");
+        assert!(!native_compatible(&doc));
+    }
 
     fn parse(args: &[&str]) -> std::result::Result<Cli, String> {
         parse_args(args.iter().map(|s| s.to_string()))
@@ -1910,7 +1946,6 @@ mod tests {
             "--verbose",
             "--open-settings",
             "--no-settings-server",
-            "--python",
             "--manifest",
             "--list-devices",
             "--help",
@@ -1923,9 +1958,8 @@ mod tests {
 
     #[test]
     fn cli_value_options_accept_separate_and_equals_forms() {
-        let cli = parse(&["--config", "cfg.json", "--python=py.exe", "--app-dir", "C:\\App", "--manifest=raw.json"]).unwrap();
+        let cli = parse(&["--config", "cfg.json", "--app-dir", "C:\\App", "--manifest=raw.json"]).unwrap();
         assert_eq!(cli.config.as_deref(), Some(Path::new("cfg.json")));
-        assert_eq!(cli.python.as_deref(), Some(Path::new("py.exe")));
         assert_eq!(cli.app_dir.as_deref(), Some(Path::new("C:\\App")));
         assert_eq!(cli.manifest.as_deref(), Some(Path::new("raw.json")));
         let cli = parse(&["--device-id", "{0.0.0.00000000}.{abc}", "--device-label", "扬声器", "--device-id={x}"]).unwrap();

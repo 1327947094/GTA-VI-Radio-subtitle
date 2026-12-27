@@ -31,26 +31,24 @@ fn default_core_executable(exe_dir: &Path) -> PathBuf {
 ///
 /// * `app_dir`  — `--app-dir`, otherwise `config::default_app_dir()`
 /// * `config`   — `--config`, otherwise `<app_dir>/config.json`
-/// * `python`   — `--python`, otherwise `<app_dir>/runtime/python.exe`
 /// * `core`     — `--core`, otherwise `veyrasub-core.exe` next to this exe or
 ///   in `bin\` below it (0.6.0 release layout: `VeyraSub.exe` at the root)
 /// * `manifest` — only when `--manifest` was passed (the core resolves its own
 ///   default from `app_dir` otherwise)
-pub fn resolve_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf, PathBuf, Option<PathBuf>) {
+pub fn resolve_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf, Option<PathBuf>) {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
     let app_dir = cli.app_dir.clone().unwrap_or_else(config::default_app_dir);
     let config_path = cli.config.clone().unwrap_or_else(|| app_dir.join("config.json"));
-    let python_exe = cli.python.clone().unwrap_or_else(|| app_dir.join("runtime").join("python.exe"));
     let core_exe = cli.core.clone().unwrap_or_else(|| default_core_executable(&exe_dir));
-    (app_dir, config_path, python_exe, core_exe, cli.manifest.clone())
+    (app_dir, config_path, core_exe, cli.manifest.clone())
 }
 
 /// Run the GUI process. Returns the process exit code.
 pub fn run(cli: Cli) -> i32 {
-    let (app_dir, config_path, python_exe, core_exe, manifest) = resolve_paths(&cli);
+    let (app_dir, config_path, core_exe, manifest) = resolve_paths(&cli);
 
     // A missing config is created by `config::load`; an unreadable or invalid
     // one is reported in the window and left untouched on disk until saved.
@@ -78,7 +76,6 @@ pub fn run(cli: Cli) -> i32 {
         app_dir: app_dir.clone(),
         config_path: config_path.clone(),
         core_exe,
-        python_exe,
         manifest,
         resource_dir,
     };

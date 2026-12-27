@@ -1,8 +1,9 @@
-//! Native audio kernels. Python owns all input and output buffers.
+//! Audio kernels operate on caller-owned input and output buffers.
 mod police_index;
 mod postings;
 mod spectrum;
 mod waveform;
+pub mod native;
 use std::{cmp::Reverse, collections::HashMap, slice};
 
 const HASHES: usize = 1 << 20;
@@ -182,7 +183,7 @@ pub unsafe extern "C" fn veyra_rank_v1(
     }
     let mut count = 0;
     start = 0;
-    // Emit in posting order. Python deduplicates (hash, time) exactly as before.
+    // Emit in posting order for downstream (hash, time) deduplication.
     if !chosen.is_empty() {
         for (owner, &end) in ends.iter().enumerate() {
             for &row in &rows[start..end as usize] {

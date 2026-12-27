@@ -43,7 +43,7 @@ if ($Test) {
 } else {
     Write-Host "`n[1/2] cargo build --release" -ForegroundColor Yellow
 }
-& $cargo build --release
+& $cargo build --release --locked --bin veyrasub --bin veyrasub-core
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build --release 失败（退出码 $LASTEXITCODE）。"
 }
@@ -57,7 +57,6 @@ if (-not (Test-Path -LiteralPath $binDir -PathType Container)) {
 }
 
 $artifacts = @(
-    @{ Source = (Join-Path $releaseDir 'veyra_dsp.dll'); Dest = (Join-Path $binDir 'veyra_dsp.dll') },
     @{ Source = (Join-Path $releaseDir 'veyrasub.exe'); Dest = (Join-Path $Root 'VeyraSub.exe') },
     @{ Source = (Join-Path $releaseDir 'veyrasub-core.exe'); Dest = (Join-Path $binDir 'veyrasub-core.exe') }
 )

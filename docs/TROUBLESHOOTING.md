@@ -1,77 +1,11 @@
-# VeyraSub 0.6.1 故障排查
+# VeyraSub 故障排查
 
-> **0.6.1 先记三件事**：① 音乐区“显示歌词条数”是 `regions.music.lyric_lines`，默认 **3**、范围 **1–7**，按**歌词条目**计（一条歌词折成多行仍算 1 条），另有 1 条隐藏预载不显示；这里的 1–7 是配置的可见条数上限（按 cue 计）；区域高度足够时配置的 N 条非空条目会经统一自适应字号完整显示在歌词视口内——区域较矮时按槽位角色名义单行高度统一缩小字号与间距（下限 34%，默认高度 N=1/3 不缩、N=5 约 0.925、N=7 约 0.693，高度 520 时 N=5/7 不缩），字号不随折行高度缩小，极长折行仍可能被裁切。原生编辑器选中**音乐区**时工具条才有“显示歌词条数 − 3 条 +”，旧核心 CLI 的 legacy 设置页在选中音乐区时也有数字输入。② 音乐歌词换句现在是 **520 ms smoothstep 整列上滚**（焦点句固定在中间，只有动画完成才删顶/加底），长句在栏内**折行**，**不再**横向跑马灯；播放器播放中**拖动进度跨句**后，按新位置的中心句重建队列显示对应歌词。③ 只调了上述音乐呈现；验证是定向的（无真实音频/真实游戏全量回归、无真实用户数据），最终结果与未验证边界见 [verification.md](verification.md) 顶部。
+## 一、启动、构建与资源
 
-本文按“症状 → 可能原因 → 怎么处理”组织。正常操作见 [用户手册](USER_GUIDE.md)，原理见 [架构说明](ARCHITECTURE.md)；0.6.1 做过哪些定向验证、哪些没有，以 [验证记录](verification.md) 为准。
-
-> **0.6.0 起的布局（仍适用）**：① 入口是应用根目录的 `VeyraSub.exe`（不是 `bin\veyrasub.exe`）；下文出现的旧 `bin\veyrasub.exe` 路径为 0.3–0.5 历史说明，0.6.1 请从根目录启动；核心在 `bin\veyrasub-core.exe`。② 主窗口的“隐藏到托盘”只隐藏窗口，进程与字幕仍在运行；左键托盘图标、托盘菜单“显示主窗口”或再次启动 `VeyraSub.exe` 可恢复；主窗口 X 与“退出”才是退出整个应用。③ 新配置默认在 `<应用根>\data` 找识别资源（兼容旧 `data\GameSub` 位置），发布包不附带资源、清单或数据；资源由你在资源卡选择已有目录或导入到 `<应用根>\data\GameSub`。
-
-> **0.5.0 的历史要点**：四区（`talk`、`music`、`npc`、`police`）各自延迟消失（`linger_ms`）；资源卡和编辑器底栏的“识别类别”运行中不能改、下次启动生效；发布包不带识别资源，也不带 `启动字幕.bat` / `scripts\launch.py` / 网页设置，入口是桌面 App。
-
----
-
-## 一、启动、构建与运行时
-
-### 1. 双击根目录 `VeyraSub.exe` 没窗口，或进程闪一下就没了
-
-**可能原因**：没有从根目录 `VeyraSub.exe` 启动（例如误点 0.5.0 遗留的 `bin\veyrasub.exe`）；根目录缺 `VeyraSub.exe` 或 `bin\` 少了 `veyrasub-core.exe`；`runtime\` 缺失；正在退出或已有实例；程序被安全软件拦截；`gui-core.log` 记录了核心崩溃。
-
-**处理**：
-
-- 确认根目录有 `VeyraSub.exe`（0.6.0 起的桌面入口）且 `bin\veyrasub-core.exe` 存在，`runtime\python.exe` 也存在。`bin\veyrasub.exe` 是 0.5.0 遗留文件，双击它不会得到 0.6.1 的界面；不要只复制单个 exe 到别处运行。根 `VeyraSub.exe` 的 `app_dir` 是自身所在目录（`VeyraSub\`），核心位于 `bin\`。完整解压 0.6.1 发布包或按 README 重新构建。
-- 先看 `runtime\gui-core.log` 尾部与 `logs\veyrasub.log`；若是重复双击，已有实例会把原主窗口带到前台，新进程退出码 0，这是正常的单实例行为（见第 53 条）。
-- 不要为了运行而关闭 Defender 或系统防护；如确认构建来源可信，只对 `VeyraSub` 目录放行（见第 7 条）。若 `runtime\` 损坏，可运行 `python scripts\setup_runtime.py --force` 重建（只影响项目 `runtime\`）。
-
-### 2. 主窗口显示“启动失败”“核心进程未能启动”或启动超时
-
-**可能原因**：核心 exe 不在同目录、无法创建子进程；核心启动超过约 12 秒仍未就绪；旧核心进程/互斥量冲突；配置或资源解析失败。
-
-**处理**：
-
-- 看主窗口底部错误条摘要，再看 `runtime\gui-core.log` 最后几十行与 `logs\veyrasub.log`。启动失败后状态会回到“启动字幕”可重试。
-- 先“退出”干净结束，确认任务管理器没有残留的本项目 `veyrasub-core.exe` 和 worker，再重新启动。不要同时手动启动第二个核心。
-- 若错误条提示“未找到原始识别资源清单”或资源文件缺失，按第五节处理。若是 `runtime\python.exe` 缺失，按第 3 条处理。
-- 若是 `config.json` 读取失败，核心会用默认配置继续并记录原因；按第七节修正。
-
-### 3. 启动时报启动识别引擎失败，或找不到 `runtime\python.exe`
-
-**原因**：`runtime\` 未安装完整、被移动或删除，或 `runtime\python.exe` 被安全软件隔离。
-
-**处理**：确认 `runtime\python.exe` 存在；运行 `runtime\python.exe --version` 应显示 3.12.x。从源码部署可运行 `python scripts\setup_runtime.py` 重新安装运行时依赖与 vendored `gamesub`（首次需要联网访问 python.org / PyPI），或 `python scripts\check_runtime.py` 只读检查。不要把系统 Python 或 `py.exe` 改名成 `runtime\python.exe` 混过去；需要指定解释器时给桌面 App 同时传 `--app-dir`（或 `--gui`）与 `--python <路径>`，单独 `VeyraSub.exe --python ...` 会被当作旧核心 CLI 转发。`runtime\python.exe` 是识别 worker 与启动器 GUI 的运行时（0.6.1 起随包补齐 tkinter/Tcl/Tk），不是主程序。
-
-### 4. `启动字幕.bat`、`scripts\launch.py`、网页设置哪里去了？
-
-0.5.0 起发布包和日常流程**不再包含也不使用**它们：没有 bat 启动器、没有 Tk 启动器、不打开浏览器设置页，也没有 `logs\launcher.log`。0.6.1 请直接运行根目录 `VeyraSub.exe`；设置用主窗口“设置”或 `Ctrl+Alt+O` 打开原生全屏编辑器。`assets\settings.html` 只可能作为直接运行 `bin\veyrasub-core.exe` 时旧核心 CLI 的 legacy 设置页（通过 `--open-settings` 或核心热键 `Ctrl+Alt+O` 打开），不是桌面 App 的日常入口；0.6.1 在该页音乐区检查器增加了“显示歌词条数”（`#regionLyricLines`，1–7，默认 3），但页面上的其它旧控件和字段说明不能代表原生编辑器。
-
-### 5. 版本看起来不对
-
-**确认方法**：在 `VeyraSub` 目录运行 `.\bin\veyrasub-core.exe --version`（或 `.\VeyraSub.exe --version`，会转发给核心），0.6.1 应打印 `veyrasub 0.6.1`；`VeyraSub.exe --help` 显示核心帮助。不要用旧 `bin\veyrasub.exe --version` 判断当前版本，那是 0.5.0 遗留文件，会打印 `veyrasub 0.5.0`。如果核心输出了旧版本，说明 `bin\veyrasub-core.exe` 没更新：0.6.1 的配置有 `regions.music.lyric_lines`、0.6.0 有 `data` 默认资源路径等，旧核心不认识新字段/行为；请用 0.6.1 源码重新运行 `build.ps1`（生成根 `VeyraSub.exe` 与 `bin\veyrasub-core.exe`），或重新解压完整发布包。
-
-### 6. 构建失败、找不到 crate，或需要离线构建
-
-**原因**：首次从源码构建需要 Rust 工具链（edition 2024）与 crates.io 依赖；`build.ps1` 还需要能读写项目目录。`setup_runtime.py` 首次需要联网下载 Python 3.12.10 与依赖。
-
-**处理**：在 `VeyraSub` 目录运行 `powershell -ExecutionPolicy Bypass -File build.ps1` 查看具体错误；加 `-Test` 会先运行 `cargo test`。确认 Rust 工具链已安装且网络/代理可达 crates.io；构建产物应复制为根目录 `VeyraSub.exe` 与 `bin\veyrasub-core.exe`。运行时缓存在 `.cache\runtime\`，`runtime\` 与 `.cache\runtime\` 可删除重建；已构建好的 exe 与已装好的 `runtime\` 运行时不需联网。不要用旧版 `target\release` 中的单个 exe 或旧 `bin\veyrasub.exe` 覆盖当前入口。
-
-### 7. Windows Defender / SmartScreen 提示未知发布者或可疑程序
-
-**原因**：`VeyraSub.exe`、`veyrasub-core.exe` 是本地编译、未做商业代码签名的程序；行为会打开回环音频、启动本地子进程，可能被启发式规则误报。
-
-**处理**：只运行你信任来源的构建产物；核对文件的 SHA-256 与发布/验证记录。如确认可信，可只对 `VeyraSub` 目录放行，不要整体关闭 Defender/SmartScreen；如果文件被隔离，恢复后重新确认根目录 `VeyraSub.exe`、`bin\veyrasub-core.exe` 与 `runtime\python.exe` 都在。VeyraSub 不联网上传音频、不改注册表或游戏目录。
-
-### 8. 字体看起来和预期不同，或日志说字体回退
-
-**现象**：字幕字形与 Noto Sans SC 不同（回退成 Microsoft YaHei UI 等系统字体），但仍能显示。
-
-**原因**：`assets\fonts\` 中的字体文件缺失、损坏或加载失败；核心会回退到系统字体并记录相关日志。
-
-**处理**：确认项目 `assets\fonts\` 下的 Noto Sans SC 字体文件存在且未被安全软件隔离；无需把字体安装到 Windows 字体目录。修正后重启核心/应用。字体加载只影响外观，不影响识别或字幕显示逻辑。0.2.x 网页里“字体状态”行已不在 0.5.0 的编辑器里，看 `logs\veyrasub.log` 的启动记录即可。
-
-### 9. 安装脚本提示 `Runtime already staged` 或运行时验证不通过
-
-**原因**：`setup_runtime.py` 发现 `runtime\` 已存在且看起来已安装。**处理**：先用 `python scripts\check_runtime.py` 检查；确认要重装时用 `python scripts\setup_runtime.py --force`（删除重建 `runtime\`，保留 `.cache\runtime\` 下载缓存）；`--skip-verify` 可跳过导入验证，但不建议在排障时跳过。若提示权限不足，确认 `VeyraSub` 目录可写且没有安全软件拦截。
-
----
+1. 请先完整解压到可写目录，确认 VeyraSub.exe 和 bin\veyrasub-core.exe 均存在。
+2. 如资源未就绪，重新选择已有资源目录，运行 [便携版说明](WINDOWS_PORTABLE.md) 中的检查命令。请确认选择的清单与索引、数据库及警频模板属于同一套资源。
+3. 如果是从旧版升级，建议在新目录解压程序，避免混用新旧核心。保留原有配置与单独提供的资源。
+4. 若启动仍失败，查看 runtime\gui-core.log 与 logs\veyrasub.log。源码构建方式见 [项目说明](../README.md)。
 
 ## 二、音频采集与设备
 
@@ -244,7 +178,7 @@
 - **显示条数 `regions.music.lyric_lines`**：默认 **3**，范围 **1–7**（整数），按**歌词条目**计，一条歌词折成多行仍只算 **1 条**；此外有 1 条隐藏预载不显示。这里的 1–7 是配置的可见歌词条数上限；区域高度足够时配置的 N 条非空条目经统一自适应字号完整显示，区域较矮时按槽位角色名义单行高度统一缩小字号与间距（下限 34%，默认高度 N=1/3 不缩、N=5 约 0.925、N=7 约 0.693，高度 520 时 N=5/7 不缩），字号不随折行高度缩小，极长折行仍可能超出可视区被裁切。原生编辑器要**选中音乐区**才在工具条看到“显示歌词条数 − 3 条 +”（1 时 − 禁用、7 时 + 禁用）；legacy 设置页（只在旧核心 CLI）选中音乐区才有“显示歌词条数”数字输入。该字段只对 `music` 生效，其他三区即使手改也无效。
 - **窗口上限**：0.6.1 的 worker 只发送围绕中心句的有限歌词窗口——中心句前最多 3 条带文字歌词 + 中心句 + 之后最多 4 条，共最多 **8 条**（空文字条目跳过），不是整首歌词。快照里没有的句子不会凭空出现；调到 7 条仍然只显示窗口覆盖到的那些歌词。少歌词可能只是窗口本来就这么大，不是设置失败。
 - **条数没变**：确认改的是**音乐区**、不是在别的区改；编辑器改动要“保存并关闭”，legacy 设置页要“保存/应用”。运行中保存会立即围绕当前句重建队列（不播上滚）；手改 `config.json` 不会热加载，重启核心/应用后生效；若 JSON 里 `lyric_lines` 为 `0` 会被当作默认 3，负数/小数/字符串会使配置加载失败并回退整套默认配置（看日志 `加载配置失败，本次使用默认配置`）。旧构建（0.6.0 及更早）不认识该字段，保存会丢掉它。
-- **30 秒保持（0.5.0 起）**：worker 的 `gamesub\music.py` 把静音宽限延长为 `HOLD_SECONDS=30.0`；已确认歌曲在间奏/短暂静音/新歌尚未取得证据时保留旧歌快照，按旧曲时间轴继续走句；有已播句时高亮最后已播句。新歌一旦取得同曲证据并锁定就立即替换；旧曲自然结束是硬边界，不延寿。如果超过 30 秒仍无证据，快照到期，音乐区按自己的 `linger_ms` 隐藏。
+歌词过早消失或延续时，请记录歌曲、时间点、游戏模式和周围的其他声音，便于复现。
 - **排查顺序**：确认“音乐”类别启用；听的是不是已收录歌曲；查 `config.json` 的 `regions.music.lyric_lines` 是否为想要的 1–7 整数；看日志/状态是否有 `music_active`、`music_title` 等；切到双语或仅原文排除“仅中文过滤”；检查音乐区 `linger_ms`（0 会立即清除）。若只是 `source_kind == "music"` 的普通字幕而没有 `music` 快照，音乐区不会显示它，这是设计。
 
 ### 36. 音乐歌词不滚、只显示一部分、滚动奇怪，或拖动进度后歌词不对
@@ -348,7 +282,7 @@
 
 **退出方式**：点“退出”、关闭主窗口、任务栏关闭或按 `Ctrl+Alt+Q`。这些走同一路径：先让核心优雅停止（停止采集、结束 worker、关闭四个字幕窗、删除实例文件与本地端口），等待超时则结束自己启动的核心，再退出 GUI。只点“停止字幕”会回到未启动并释放字幕/worker，但 App 仍驻留可再次启动；两者都不同于强杀。
 
-**已经残留**：如果 GUI 曾被任务管理器强杀或崩溃，可能留下 `veyrasub-core.exe` 与 worker 子进程，它们仍可能显示字幕。在任务管理器“详细信息”里先结束 `veyrasub-core.exe`，再结束命令行含 `veyra-worker` / `gamesub` 的 `runtime\python.exe`；不要结束其它项目或系统的 Python 进程。理清后重新启动 App。不要靠“强杀 GUI”当作日常退出方式，否则字幕窗、端口或子进程可能残留。卸载/清理见第 66 条。
+请先从主窗口正常退出，确认 VeyraSub.exe 与 veyrasub-core.exe 均已停止，再重新启动桌面应用。
 
 ### 51. 退出卡了很久，或主窗口没了但还有 `veyrasub-core.exe`
 
@@ -364,7 +298,7 @@ GUI 会先等待核心退出，超过等待时间会强制结束自己启动的�
 
 ### 54. 识别引擎意外退出，过一会儿字幕又恢复
 
-**现象**：日志出现“识别引擎退出：…”（带退出详情），worker 子进程退出；核心会在约 2 秒后重启 worker，失败时退避重试（1 秒起，最长约 10 秒），恢复后重新加载资源并可继续出字幕。期间字幕/音乐可能按事件清空或走各自 `linger_ms` 收尾，四区不再像旧版那样一起清空。**处理**：偶发一次可观察是否自动恢复；反复退出检查 `logs\veyrasub.log` 的退出详情、`runtime\python.exe` 与 `vendored gamesub` 是否完整、资源文件是否损坏被杀软隔离、内存/磁盘是否异常。若 worker 重启带新 epoch，旧事件会被忽略，新事件到来后正常显示。不要手工同时运行第二个 worker/核心进程。
+核心会重试识别线程。反复失败时请查看 logs\veyrasub.log，并用 --check-resources 单独验证清单和资源文件。
 
 ### 55. `runtime\gui-test-port.txt` 是什么？`VEYRASUB_GUI_TEST` / `VEYRASUB_NO_BROWSER` 是什么？
 
@@ -427,7 +361,7 @@ GUI 会先等待核心退出，超过等待时间会强制结束自己启动的�
 
 ### 66. 文档里的测试数字、截图哪些能当 0.6.1 的验证？
 
-- 以 [docs/verification.md](verification.md) 顶部 0.6.1 记录为准：里面列出定向验证命令、最终冻结二进制（核心 `bin\veyrasub-core.exe` 905,216 字节 / `17:27:53` / SHA-256 `CE429F49D39DE250920B8FAE22DAEADF5048B1A60352E727DE5C2DFF5AB0A504`；根 GUI `VeyraSub.exe` 1,060,352 字节 / `17:00:26` / SHA-256 `E6FCE0BDAEF0B1CE82E897E0E0546276283D4A033E9404DC69DCB505CBAA3915`）、通过数/截图证据和**未验证边界**。**2026-12-25 已最终冻结**：最终核心修复了歌词槽位含 `None` 时错位/丢当前句、`finish_roll` 滚动收尾漏补下一句，以及默认高度下 N=5/7 容量不足（现按槽位角色名义单行高度统一自适应缩小字号与间距，下限 34%，默认高度 N=1/3 不缩、N=5 约 0.925、N=7 约 0.693，高度 520 时 N=5/7 不缩；字号不随折行高度缩小，极长折行仍可能被裁切）。Lead 复验 `overlay::tests` 24 passed / 0、`music::tests` 18 passed / 0、编辑器 29 与 legacy UI 564；QA 真实核心渲染/交互 `qa061_roll_test.py` 33 passed / 0、`protocol_smoke.py --mock-only` 48 passed / 0、root GUI smoke `qa061_root_smoke.py` 16 passed / 0（仅验证 root GUI，不代表最终 zip 解压启动）、候选 zip 解压件最小启动 `qa061_pkg_smoke.py` 11 passed / 0（自带干净 runtime、隔离 app 启动/停止/退出无残留，仅最小启动、不含真实音频识别）；报告、日志、截图路径见验证记录。旧 17:08 候选（903,168 字节 / `368F31DC…88D9`）的 30/0、17/16 等数字只作历史记录，不代表最终冻结结果。0.6.1 只针对 `lyric_lines`（默认 3、1–7，配置的可见条数上限）、音乐歌词 `N+1` 槽队列、520 ms 整列上滚、折行与高度自适应、拖动进度跨句后的中心句重建与 worker 最多 8 条带文字歌词窗口做定向验证；没有重跑旧版完整 `gui_test.py`、`e2e_test.py`、`regions_test.py`，没有跑 `protocol_smoke.py --real-only`（只另跑 `--mock-only` 48/0），也没有跑全量 `cargo test`、没有真实音频/真实游戏全量回归、没有真实用户数据。0.6.0 及更早的数字只属于历史记录；`--demo`、mock worker、QA 夹具与合成事件不能证明真实游戏识别，也不能替代所有真实播放器上的拖动/暂停观感验收。**未验证**：真实浏览器中的 legacy 设置页、`--real-only` 协议、非 125% DPI/多显示器/独占全屏/物理热键，以及分层窗口屏幕合成（仅验证 PrintWindow 抓图，GDI 屏幕块不可靠）。
+本次引擎对照见 [性能实测](ENGINE_COMPARISON.md)，历史截图和旧版测试仅供参考。
 
 ### 67. 播放器拖动进度跨句后歌词没更新、显示旧句，或想确认 0.6.1 修正是否生效
 

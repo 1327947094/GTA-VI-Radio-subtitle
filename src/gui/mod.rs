@@ -51,7 +51,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub struct Cli {
     pub app_dir: Option<PathBuf>,
     pub config: Option<PathBuf>,
-    pub python: Option<PathBuf>,
     pub manifest: Option<PathBuf>,
     pub core: Option<PathBuf>,
     pub device_id: Option<String>,
@@ -102,13 +101,6 @@ impl Cli {
                     if let Some(v) = take_value(inline, &mut i) {
                         if !v.is_empty() {
                             cli.config = Some(PathBuf::from(v));
-                        }
-                    }
-                }
-                "--python" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.python = Some(PathBuf::from(v));
                         }
                     }
                 }
@@ -248,15 +240,12 @@ mod tests {
             "--app-dir",
             "C:\\App",
             "--config=D:\\cfg.json",
-            "--python",
-            "py.exe",
             "--manifest=m.json",
             "--verbose",
             "--gui",
         ]));
         assert_eq!(cli.app_dir, Some(PathBuf::from("C:\\App")));
         assert_eq!(cli.config, Some(PathBuf::from("D:\\cfg.json")));
-        assert_eq!(cli.python, Some(PathBuf::from("py.exe")));
         assert_eq!(cli.manifest, Some(PathBuf::from("m.json")));
         assert!(cli.verbose);
         assert!(cli.gui);

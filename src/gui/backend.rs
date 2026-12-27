@@ -116,7 +116,6 @@ pub struct BackendConfig {
     pub app_dir: PathBuf,
     pub config_path: PathBuf,
     pub core_exe: PathBuf,
-    pub python_exe: PathBuf,
     pub manifest: Option<PathBuf>,
     /// Resource root chosen in the app (absolute after startup resolution).
     /// `None`/empty resolves to `<app_dir>\data`, with legacy `data\GameSub`
@@ -1102,9 +1101,7 @@ fn spawn_core(cfg: &BackendConfig, snap: &BackendSnapshot) -> Result<Child, Stri
     cmd.arg("--app-dir")
         .arg(&cfg.app_dir)
         .arg("--config")
-        .arg(&cfg.config_path)
-        .arg("--python")
-        .arg(&cfg.python_exe);
+        .arg(&cfg.config_path);
     if let Some(manifest) = &cfg.manifest {
         cmd.arg("--manifest").arg(manifest);
     }
@@ -1958,7 +1955,6 @@ mod tests {
             app_dir: td.path().to_path_buf(),
             config_path: td.path().join("config.json"),
             core_exe: td.path().join("missing-core.exe"),
-            python_exe: td.path().join("python.exe"),
             manifest: None,
             resource_dir: None,
         }

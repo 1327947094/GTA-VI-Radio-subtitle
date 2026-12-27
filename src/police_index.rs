@@ -21,6 +21,25 @@ pub struct Reader {
 }
 
 impl Reader {
+    pub(crate) fn new(file: File, base: u64, length: u64) -> Self {
+        Self {
+            file,
+            base,
+            length,
+            runs: HashMap::new(),
+            fifo: VecDeque::new(),
+            words: 0,
+            support: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub(crate) fn run(&mut self, start: u64, size: usize) -> Result<&[u32], i32> {
+        self.rows.clear();
+        self.append(start, size)?;
+        Ok(&self.rows)
+    }
+
     fn append(&mut self, start: u64, size: usize) -> Result<(), i32> {
         if size == 0 {
             return Ok(());
@@ -88,6 +107,7 @@ impl Reader {
         // Bucket collisions can only overestimate support. A track with fewer
         // total votes than the floor cannot qualify at any time offset.
         if self.rows.len() > 8192 {
+            self.support.resize(BUCKETS,0);
             self.support.fill(0);
             let bucket = |v: u32| (v >> bits) as usize & (BUCKETS - 1);
             for &v in &self.rows {
@@ -135,16 +155,7 @@ pub unsafe extern "C" fn veyra_police_open_v1(
     if !file.metadata().is_ok_and(|m| m.len() >= base + 4 * length) {
         return ptr::null_mut();
     }
-    Box::into_raw(Box::new(Reader {
-        file,
-        base,
-        length,
-        runs: HashMap::new(),
-        fifo: VecDeque::new(),
-        words: 0,
-        support: vec![0; BUCKETS],
-        rows: Vec::new(),
-    }))
+    Box::into_raw(Box::new(Reader::new(file, base, length)))
 }
 
 /// # Safety

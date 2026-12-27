@@ -10,6 +10,22 @@ struct Plan {
     reversed: [usize; N],
 }
 
+// Fixed widths let the compiler remove the per-block splits and root bounds
+// checks without changing the butterfly order used by existing fingerprints.
+#[inline(always)]
+fn stage<const WIDTH: usize>(a: &mut [Complex; N], plan: &Plan) {
+    for block in a.chunks_exact_mut(WIDTH) {
+        let (lo, hi) = block.split_at_mut(WIDTH / 2);
+        for (i, (p, q)) in lo.iter_mut().zip(hi).enumerate() {
+            let (c, s) = plan.roots[i * (N / WIDTH)];
+            let r = q.0 * c - q.1 * s;
+            let im = q.0 * s + q.1 * c;
+            *q = (p.0 - r, p.1 - im);
+            *p = (p.0 + r, p.1 + im);
+        }
+    }
+}
+
 fn magnitude(x: &[f64], window: &[f64], hop: usize, out: &mut [f64]) {
     static PLAN: OnceLock<Plan> = OnceLock::new();
     let plan = PLAN.get_or_init(|| Plan {
@@ -32,19 +48,15 @@ fn magnitude(x: &[f64], window: &[f64], hop: usize, out: &mut [f64]) {
             };
             a[plan.reversed[i]] = (x[k] * window[i], 0.);
         }
-        for stage in 1..=N.ilog2() {
-            let width = 1usize << stage;
-            for block in a.chunks_exact_mut(width) {
-                let (lo, hi) = block.split_at_mut(width / 2);
-                for (i, (p, q)) in lo.iter_mut().zip(hi).enumerate() {
-                    let (c, s) = plan.roots[i * (N / width)];
-                    let r = q.0 * c - q.1 * s;
-                    let im = q.0 * s + q.1 * c;
-                    *q = (p.0 - r, p.1 - im);
-                    *p = (p.0 + r, p.1 + im);
-                }
-            }
-        }
+        stage::<2>(&mut a, plan);
+        stage::<4>(&mut a, plan);
+        stage::<8>(&mut a, plan);
+        stage::<16>(&mut a, plan);
+        stage::<32>(&mut a, plan);
+        stage::<64>(&mut a, plan);
+        stage::<128>(&mut a, plan);
+        stage::<256>(&mut a, plan);
+        stage::<512>(&mut a, plan);
         for (bin, &(re, im)) in a[..BINS].iter().enumerate() {
             out[bin * frames + frame] = (re * re + im * im).sqrt();
         }
