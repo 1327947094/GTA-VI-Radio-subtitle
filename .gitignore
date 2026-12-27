@@ -5,7 +5,6 @@
 /dist/
 *.exe
 *.dll
-*.pyd
 *.pdb
 *.ilk
 *.zip
