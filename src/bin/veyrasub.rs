@@ -4,7 +4,7 @@
 //!
 //! * **Desktop app** (the default) — `gui::run` builds the native main window,
 //!   owns global hotkeys and manages the subtitle core as a child process. It
-//!   never opens a browser or loads `settings.html`.
+//!   never opens a browser.
 //! * **Legacy core CLI passthrough** — when invoked like the old console core
 //!   (or with an explicit `--core`), the arguments are forwarded verbatim to
 //!   `veyrasub-core.exe` next to this exe or under `bin\` below it (0.6.0
@@ -58,7 +58,6 @@ const CORE_ONLY_FLAGS: &[&str] = &[
     "--no-settings-server",
     "--no-capture",
     "--no-hotkeys",
-    "--open-settings",
     "--list-devices",
     "--check-resources",
     "--version",
@@ -283,7 +282,6 @@ mod tests {
             "--no-settings-server",
             "--no-capture",
             "--no-hotkeys",
-            "--open-settings",
             "--list-devices",
             "--check-resources",
             "--version",

@@ -44,9 +44,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 #[cfg(windows)]
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
@@ -54,13 +51,11 @@ use windows::Win32::System::Console::SetConsoleCtrlHandler;
 use windows::Win32::System::Threading::CreateMutexW;
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_H, VK_O, VK_Q,
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_H, VK_Q,
 };
 #[cfg(windows)]
-use windows::Win32::UI::Shell::ShellExecuteW;
-#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SW_SHOWNORMAL, WM_HOTKEY, WM_QUIT,
+    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT,
 };
 #[cfg(windows)]
 use windows::core::{w, BOOL, PCWSTR};
@@ -69,11 +64,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(windows)]
 const MUTEX_NAME_W: windows::core::PCWSTR = w!("Local\\VeyraSubOverlay");
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const HOTKEY_QUIT: i32 = 1;
 const HOTKEY_TOGGLE: i32 = 2;
-const HOTKEY_SETTINGS: i32 = 3;
 
 /// Fade speed (opacity units per second) while a caption appears.
 const FADE_IN_SPEED: f32 = 14.0;
@@ -207,124 +200,13 @@ impl Drop for InstanceLock {
 #[cfg(target_os = "macos")]
 use mac_sys::InstanceLock;
 
-fn read_instance_url(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value
-        .get("settings_url")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-/// Returns the loopback port encoded in a settings URL we are willing to open.
-fn local_settings_port(url: &str) -> Option<u16> {
-    let rest = url.strip_prefix("http://127.0.0.1:")?;
-    let port = rest.split('/').next()?;
-    let port = port.parse::<u16>().ok()?;
-    (port > 0).then_some(port)
-}
-
-fn is_local_settings_url(url: &str) -> bool {
-    local_settings_port(url).is_some()
-}
-
-fn settings_port_open(port: u16) -> bool {
-    use std::net::{SocketAddr, TcpStream};
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
-}
-
-fn url_port_open(url: &str) -> bool {
-    local_settings_port(url).is_some_and(settings_port_open)
-}
-
-/// Second instance: never start another overlay. Try briefly to find the
-/// running instance's settings page and open it, then exit cleanly. Never
-/// touches the instance file (the first instance owns it).
-fn handle_existing_instance(paths: &AppPaths) -> i32 {
+/// Second instance: never start another overlay; the running instance keeps
+/// providing subtitles. Never touches the instance file (the first instance
+/// owns it).
+fn handle_existing_instance(_paths: &AppPaths) -> i32 {
     eprintln!("已有 VeyraSub 实例在运行，已退出（由现有实例继续提供字幕）。");
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    loop {
-        if let Some(url) = read_instance_url(&paths.instance) {
-            if is_local_settings_url(&url) && url_port_open(&url) {
-                log_line(&format!("已有 VeyraSub 实例在运行，正在打开其设置页：{url}"));
-                open_settings_page(&url);
-                return 0;
-            }
-        }
-        if Instant::now() >= deadline {
-            break;
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    log_line("已有 VeyraSub 实例在运行，未找到可用的设置页地址；已退出。");
+    log_line("已有 VeyraSub 实例在运行，已退出。");
     0
-}
-
-// ---------------------------------------------------------------------------
-// Opening the settings page (never bypasses VEYRASUB_NO_BROWSER)
-// ---------------------------------------------------------------------------
-
-fn browser_suppressed() -> bool {
-    match std::env::var_os("VEYRASUB_NO_BROWSER") {
-        Some(value) => {
-            let text = value.to_string_lossy();
-            matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        }
-        None => false,
-    }
-}
-
-fn open_settings_page(url: &str) {
-    if !is_local_settings_url(url) {
-        log_line(&format!("拒绝打开非本机设置地址：{url}"));
-        return;
-    }
-    if browser_suppressed() {
-        log_line(&format!("VEYRASUB_NO_BROWSER 已设置，跳过打开浏览器：{url}"));
-        return;
-    }
-    match shell_open(url) {
-        Ok(()) => log_line(&format!("已在默认浏览器打开设置页：{url}")),
-        Err(err) => log_line(&format!("打开设置页失败：{err:#}")),
-    }
-}
-
-fn open_settings_from_shared(shared: &Arc<settings::Shared>) {
-    let url = shared.settings_url.lock().map(|guard| guard.clone()).unwrap_or_default();
-    if url.is_empty() {
-        log_line("设置服务未启用，无法打开设置页");
-    } else {
-        open_settings_page(&url);
-    }
-}
-
-#[cfg(windows)]
-fn shell_open(url: &str) -> Result<()> {
-    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-    let result = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), None, None, SW_SHOWNORMAL) };
-    if result.0 as isize > 32 {
-        return Ok(());
-    }
-    // ShellExecuteW can fail for shell-less or unusual sessions; fall back to
-    // the classic `start` handler. The URL has already been restricted to
-    // http://127.0.0.1:<port>/ so no shell metacharacters can occur.
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
-    match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(crate::anyhow!("ShellExecuteW 返回 {}，cmd start 退出状态 {status}", result.0 as isize)),
-        Err(err) => Err(crate::anyhow!("ShellExecuteW 返回 {}，cmd start 失败：{err}", result.0 as isize)),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn shell_open(url: &str) -> Result<()> {
-    mac_sys::shell_open(url)
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +217,6 @@ fn shell_open(url: &str) -> Result<()> {
 struct Cli {
     device_id: Option<String>,
     device_label: Option<String>,
-    open_settings: bool,
     no_settings_server: bool,
     no_capture: bool,
     /// Skip `RegisterHotKey` in the core. The desktop app registers its own
@@ -375,9 +256,8 @@ VeyraSub 0.6.1 — Veyra GameSub 外挂字幕（不修改游戏文件）
   --app-dir <path>        应用数据目录（默认可执行文件所在安装目录）
   --verbose               同时把重要日志输出到 stderr
 
-设置页与快捷键（核心 CLI 模式）:
-  --open-settings         启动后在默认浏览器打开设置页（桌面 App 不打开网页）
-  --no-settings-server    不启动本地设置服务，也不写 runtime/instance.json
+本地控制服务（核心 CLI 模式）:
+  --no-settings-server    不启动本地控制服务，也不写 runtime/instance.json
 
 识别引擎:
   --check-resources       用 Rust 打开 --manifest 指定的资源，列出已加载的频道后退出
@@ -390,9 +270,8 @@ VeyraSub 0.6.1 — Veyra GameSub 外挂字幕（不修改游戏文件）
   --help, -h              显示本帮助
   --version, -V           显示版本
 
-快捷键: Ctrl+Alt+Q 退出 · Ctrl+Alt+H 显示/隐藏字幕 · Ctrl+Alt+O 打开设置页
-  以上为核心 CLI 模式的快捷键（--no-hotkeys 可关闭）；桌面 App 模式由 App 自己管理全局热键。
-环境变量: VEYRASUB_NO_BROWSER=1 可禁止任何自动打开浏览器的行为（核心兼容保留）。
+快捷键: Ctrl+Alt+Q 退出 · Ctrl+Alt+H 显示/隐藏字幕
+  以上为核心 CLI 模式的快捷键（--no-hotkeys 可关闭）；桌面 App 模式由 App 自己管理全局热键（含 Ctrl+Alt+O 打开设置编辑器）。
 ";
 
 fn take_value<I: Iterator<Item = String>>(
@@ -420,7 +299,6 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Cl
             "--config" => cli.config = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
             "--app-dir" => cli.app_dir = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
             "--manifest" => cli.manifest = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
-            "--open-settings" if inline.is_none() => cli.open_settings = true,
             "--no-settings-server" if inline.is_none() => cli.no_settings_server = true,
             "--no-capture" if inline.is_none() => cli.no_capture = true,
             "--no-hotkeys" if inline.is_none() => cli.no_hotkeys = true,
@@ -595,10 +473,9 @@ fn audio_format_description(format: AudioFormat, bits: u16, float: bool) -> Stri
 #[cfg(windows)]
 fn register_hotkeys() {
     let modifiers = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-    let hotkeys: [(i32, u32, &str); 3] = [
+    let hotkeys: [(i32, u32, &str); 2] = [
         (HOTKEY_QUIT, VK_Q.0 as u32, "Ctrl+Alt+Q（退出）"),
         (HOTKEY_TOGGLE, VK_H.0 as u32, "Ctrl+Alt+H（显示/隐藏字幕）"),
-        (HOTKEY_SETTINGS, VK_O.0 as u32, "Ctrl+Alt+O（打开设置页）"),
     ];
     for (id, vk, label) in hotkeys {
         unsafe {
@@ -612,7 +489,7 @@ fn register_hotkeys() {
 
 #[cfg(windows)]
 fn unregister_hotkeys() {
-    for id in [HOTKEY_QUIT, HOTKEY_TOGGLE, HOTKEY_SETTINGS] {
+    for id in [HOTKEY_QUIT, HOTKEY_TOGGLE] {
         unsafe {
             let _ = UnregisterHotKey(None, id);
         }
@@ -635,10 +512,6 @@ fn pump_messages(shared: &Arc<settings::Shared>, quit: &mut bool) {
                         log_line("快捷键 Ctrl+Alt+H：切换字幕显示");
                         toggle_visible(shared);
                     }
-                    HOTKEY_SETTINGS => {
-                        log_line("快捷键 Ctrl+Alt+O：打开设置页");
-                        open_settings_from_shared(shared);
-                    }
                     _ => {}
                 }
             } else if message.message == WM_QUIT {
@@ -654,7 +527,7 @@ fn pump_messages(shared: &Arc<settings::Shared>, quit: &mut bool) {
 
 #[cfg(target_os = "macos")]
 fn register_hotkeys() {
-    mac_sys::hotkeys::register();
+    mac_sys::hotkeys::register_core();
 }
 
 #[cfg(target_os = "macos")]
@@ -675,10 +548,6 @@ fn pump_messages(shared: &Arc<settings::Shared>, quit: &mut bool) {
             HOTKEY_TOGGLE => {
                 log_line("快捷键 ⌃⌥H：切换字幕显示");
                 toggle_visible(shared);
-            }
-            HOTKEY_SETTINGS => {
-                log_line("快捷键 ⌃⌥O：打开设置页");
-                open_settings_from_shared(shared);
             }
             _ => {}
         }
@@ -730,6 +599,8 @@ fn initialize_status(shared: &Arc<settings::Shared>, demo: bool, no_capture: boo
             status.device = device_label.to_string();
         }
     }
+    drop(status);
+    shared.notify_state_changed();
 }
 
 fn handle_event(
@@ -749,6 +620,8 @@ fn handle_event(
             status.resources_loaded = 0;
             status.resources_total = expected;
             status.resources_issues.clear();
+            drop(status);
+            shared.notify_state_changed();
         }
         AppEvent::WorkerReady { channels } => {
             let detail = if channels.is_empty() {
@@ -757,6 +630,7 @@ fn handle_event(
                 format!("通道：{}", channels.join("、"))
             };
             shared.status.lock().unwrap().worker_detail = detail;
+            shared.notify_state_changed();
             log_line(&format!("识别引擎就绪，通道：[{}]", channels.join(", ")));
         }
         AppEvent::WorkerResources { loaded, loading, issues } => {
@@ -780,6 +654,7 @@ fn handle_event(
                     };
                 }
             }
+            shared.notify_state_changed();
             log_line(&format!(
                 "资源状态：loaded={loaded} loading={loading} total={total} issues={}",
                 issues.len()
@@ -787,6 +662,7 @@ fn handle_event(
         }
         AppEvent::WorkerError(message) => {
             shared.status.lock().unwrap().last_error = Some(message.clone());
+            shared.notify_state_changed();
             log_line(&format!("识别引擎错误：{message}"));
         }
         AppEvent::WorkerExited { detail } => {
@@ -799,12 +675,15 @@ fn handle_event(
                 status.resources_total = expected;
                 status.resources_issues.clear();
             }
+            shared.notify_state_changed();
             captions.clear();
             music.clear();
             log_line(&format!("识别引擎退出：{detail}"));
         }
         AppEvent::Performance(summary) => {
             shared.status.lock().unwrap().performance = Some(summary);
+            // ~1 Hz: also carries the latest packets_sent to the GUI.
+            shared.notify_state_changed();
         }
         AppEvent::WorkerLog(line) => {
             log_line(&format!("[worker] {line}"));
@@ -872,6 +751,7 @@ fn handle_event(
                 status.audio_format = description.clone();
                 status.last_error = None;
             }
+            shared.notify_state_changed();
             log_line(&format!("音频采集已开始：设备={device_label}，格式={description}"));
         }
         AppEvent::CaptureError(message) => {
@@ -880,6 +760,7 @@ fn handle_event(
                 status.capture = "采集失败，正在重试…".into();
                 status.last_error = Some(message.clone());
             }
+            shared.notify_state_changed();
             log_line(&format!("音频采集错误：{message}"));
         }
     }
@@ -1381,41 +1262,30 @@ fn run_app(cli: Cli) -> Result<i32> {
         });
     }
 
-    // Settings server + instance descriptor. `--no-settings-server` writes no
-    // instance file and never opens a browser; the first instance owns the
-    // descriptor and removes it again on every graceful exit path.
+    // Local control server + instance descriptor. `--no-settings-server`
+    // writes no instance file; the first instance owns the descriptor and
+    // removes it again on every graceful exit path.
     let mut our_instance_url: Option<String> = None;
     if cli.no_settings_server {
-        log_line("设置服务已禁用（--no-settings-server）");
-        if cli.open_settings {
-            log_line("设置服务已禁用，忽略 --open-settings");
-        }
+        log_line("本地控制服务已禁用（--no-settings-server）");
     } else {
         match settings::start_server(shared.clone()) {
             Ok(port) => {
                 let url = shared.settings_url.lock().map(|guard| guard.clone()).unwrap_or_default();
-                log_line(&format!("本地设置服务已启动：{url}（端口 {port}）"));
+                log_line(&format!("本地控制服务已启动：{url}（端口 {port}）"));
                 if !url.is_empty() {
-                    match settings::write_instance_file(&paths.instance, &url, &font_desc) {
+                    match settings::write_instance_file(&paths.instance, &url, &font_desc, &shared.token) {
                         Ok(()) => {
                             our_instance_url = Some(url.clone());
                             log_line(&format!("实例描述文件已写入：{}", paths.instance.display()));
                         }
                         Err(err) => log_line(&format!("写入实例描述文件失败：{err:#}")),
                     }
-                    if cli.open_settings {
-                        open_settings_page(&url);
-                    }
-                } else if cli.open_settings {
-                    log_line("设置服务未提供地址，忽略 --open-settings");
                 }
             }
             Err(err) => {
-                log_line(&format!("启动本地设置服务失败：{err:#}"));
-                shared.status.lock().unwrap().last_error = Some(format!("设置服务启动失败：{err:#}"));
-                if cli.open_settings {
-                    log_line("设置服务不可用，忽略 --open-settings");
-                }
+                log_line(&format!("启动本地控制服务失败：{err:#}"));
+                shared.status.lock().unwrap().last_error = Some(format!("本地控制服务启动失败：{err:#}"));
             }
         }
     }
@@ -1491,10 +1361,6 @@ fn run_app(cli: Cli) -> Result<i32> {
             if actions & settings::ACTION_TOGGLE_VISIBLE != 0 {
                 log_line("控制面板请求：切换字幕显示");
                 toggle_visible(&shared);
-            }
-            if actions & settings::ACTION_OPEN_SETTINGS != 0 {
-                log_line("控制面板请求：打开设置页");
-                open_settings_from_shared(&shared);
             }
             if actions & settings::ACTION_QUIT != 0 {
                 log_line("控制面板请求：退出");
@@ -1920,7 +1786,6 @@ mod tests {
             "--demo-once",
             "--verbose",
             "--no-settings-server",
-            "--open-settings",
             "--no-capture",
             "--list-devices",
             "--help",
@@ -1928,7 +1793,7 @@ mod tests {
             "--no-hotkeys",
         ])
         .unwrap();
-        assert!(cli.demo && cli.demo_once && cli.verbose && cli.no_settings_server && cli.open_settings);
+        assert!(cli.demo && cli.demo_once && cli.verbose && cli.no_settings_server);
         assert!(cli.no_capture && cli.list_devices && cli.help && cli.version && cli.no_hotkeys);
     }
 
@@ -1963,7 +1828,6 @@ mod tests {
             "--config",
             "--app-dir",
             "--verbose",
-            "--open-settings",
             "--no-settings-server",
             "--manifest",
             "--list-devices",
@@ -1994,18 +1858,6 @@ mod tests {
         assert!(parse(&["--demo=1"]).is_err());
         assert!(parse(&["--verbose=true"]).is_err());
         assert!(parse(&["--list-devices", "--bogus"]).is_err());
-    }
-
-    #[test]
-    fn local_url_validation_and_port_parsing() {
-        assert_eq!(local_settings_port("http://127.0.0.1:54321/"), Some(54321));
-        assert_eq!(local_settings_port("http://127.0.0.1:1"), Some(1));
-        assert_eq!(local_settings_port("http://127.0.0.1:0/"), None);
-        assert_eq!(local_settings_port("http://evil.example:80/"), None);
-        assert_eq!(local_settings_port("https://127.0.0.1:80/"), None);
-        assert_eq!(local_settings_port("http://127.0.0.1:notaport/"), None);
-        assert!(is_local_settings_url("http://127.0.0.1:8080/"));
-        assert!(!is_local_settings_url("file:///C:/Windows/System32/calc.exe"));
     }
 
     #[test]
@@ -2167,19 +2019,6 @@ mod tests {
         let _ = fs::remove_file(&foreign_pid);
         let _ = fs::remove_file(&foreign_url);
         let _ = fs::remove_file(&corrupt);
-    }
-
-    #[test]
-    fn read_instance_url_ignores_missing_or_empty_urls() {
-        let missing = std::env::temp_dir().join(format!("veyrasub-missing-{}.json", std::process::id()));
-        let _ = fs::remove_file(&missing);
-        assert_eq!(read_instance_url(&missing), None);
-        let empty = temp_file("empty-url", &json!({"pid": 1, "settings_url": "   "}).to_string());
-        assert_eq!(read_instance_url(&empty), None);
-        let ok = temp_file("ok-url", &json!({"pid": 1, "settings_url": "http://127.0.0.1:12345/"}).to_string());
-        assert_eq!(read_instance_url(&ok).as_deref(), Some("http://127.0.0.1:12345/"));
-        let _ = fs::remove_file(&empty);
-        let _ = fs::remove_file(&ok);
     }
 
     #[test]

@@ -301,7 +301,7 @@ impl FontBook {
         }
     }
 
-    /// 状态栏/设置页显示的字体描述，与 Windows 的 `font_description()` 同构：
+    /// 状态栏/设置界面显示的字体描述，与 Windows 的 `font_description()` 同构：
     /// `Noto Sans SC（内置字体）` / `PingFang SC（系统回退）`。
     pub fn description(&self) -> String {
         format!("{}（{}）", self.family, if self.bundled { "内置字体" } else { "系统回退" })

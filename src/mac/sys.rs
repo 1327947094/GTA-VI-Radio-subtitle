@@ -155,28 +155,11 @@ impl GuiInstanceLock {
 }
 
 // ---------------------------------------------------------------------------
-// 打开默认浏览器
-// ---------------------------------------------------------------------------
-
-pub fn shell_open(url: &str) -> crate::error::Result<()> {
-    use crate::error::Context;
-    let status = std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .status()
-        .with_context(|| format!("调用 open 打开链接失败：{url}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        crate::bail!("open 退出状态 {status}（{url}）")
-    }
-}
-
-// ---------------------------------------------------------------------------
 // 全局热键（Carbon RegisterEventHotKey）
 // ---------------------------------------------------------------------------
 //
 // objc2-carbon 0.3.2 是空壳，这里直接声明所需的 Carbon HIToolbox 符号。
-// 语义对应 Windows 的 RegisterHotKey(Ctrl+Alt+Q/H/O)；macOS 上 Control+Option 与
+// 语义对应 Windows 的 RegisterHotKey；macOS 上 Control+Option 与
 // Ctrl+Alt 是同一物理按键组合。热键回调在注册线程（主线程）的 Carbon 事件循环中执行：
 //   - 核心进程每帧调用 `pump()`（RunCurrentEventLoop(0.0)）驱动；
 //   - GUI 进程由 AppKit 主 RunLoop 驱动，无需额外 pump。
@@ -288,9 +271,9 @@ pub mod hotkeys {
         0
     }
 
-    /// 注册四个热键：id 0..=2 预留给 Q/H/O，由调用方按 id 匹配。
+    /// 注册热键：Q/H 必选，O（打开设置编辑器）仅 GUI 需要，核心不注册。
     /// id 必须 < MAX_HOTKEYS。
-    pub fn register_with(id_q: u32, id_h: u32, id_o: u32) {
+    fn register_with(id_q: u32, id_h: u32, id_o: Option<u32>) {
         if REGISTERED.swap(1, Ordering::SeqCst) == 1 {
             return;
         }
@@ -317,11 +300,14 @@ pub mod hotkeys {
             HANDLER_REF.store(handler, Ordering::SeqCst);
             let mut refs = HOTKEY_REFS.lock().unwrap_or_else(|e| e.into_inner());
             let modifiers = CONTROL_KEY | OPTION_KEY;
-            for (code, id, label) in [
+            let mut keys = vec![
                 (KEY_Q, id_q, "⌃⌥Q（退出）"),
                 (KEY_H, id_h, "⌃⌥H（显示/隐藏字幕）"),
-                (KEY_O, id_o, "⌃⌥O（打开设置页）"),
-            ] {
+            ];
+            if let Some(id_o) = id_o {
+                keys.push((KEY_O, id_o, "⌃⌥O（打开设置编辑器）"));
+            }
+            for (code, id, label) in keys {
                 let hot_id = EventHotKeyID { signature: SIGNATURE, id };
                 let mut href: EventHotKeyRef = std::ptr::null_mut();
                 let rc = RegisterEventHotKey(code, modifiers, hot_id, target, 0, &mut href);
@@ -335,10 +321,15 @@ pub mod hotkeys {
         }
     }
 
-    /// 核心进程用的固定热键注册：id 1=退出(Q)，id 2=显示/隐藏字幕(H)，id 3=打开设置页(O)。
-    /// 与 `src/main.rs` 的 HOTKEY_QUIT/HOTKEY_TOGGLE/HOTKEY_SETTINGS 一致。
-    pub fn register() {
-        register_with(1, 2, 3);
+    /// 核心进程用的热键：id 1=退出(Q)，id 2=显示/隐藏字幕(H)。
+    /// 与 `src/main.rs` 的 HOTKEY_QUIT/HOTKEY_TOGGLE 一致；核心不注册 O。
+    pub fn register_core() {
+        register_with(1, 2, None);
+    }
+
+    /// GUI 进程用的热键：在核心两键之外加 id 3=打开设置编辑器(O)。
+    pub fn register_gui() {
+        register_with(1, 2, Some(3));
     }
 
     pub fn unregister_all() {

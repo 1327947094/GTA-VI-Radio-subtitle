@@ -11,7 +11,7 @@
 //!   `draw` 函数和 Windows 版的 `wparam/lparam` 像素口径一致。
 //! * 定时器：默认 80ms（Windows 主窗 `SetTimer(hwnd, TIMER_ID, 80, None)` 的同款节奏），
 //!   每次触发先发 [`UiEvent::Tick`]，再轮询 `mac_sys::hotkeys::take_pressed()` 发
-//!   [`UiEvent::Hotkey`]（id：1=退出 Q、2=显示/隐藏字幕 H、3=打开设置页 O）。
+//!   [`UiEvent::Hotkey`]（id：1=退出 Q、2=显示/隐藏字幕 H、3=打开设置编辑器 O）。
 //! * 线程：AppKit 只能在主线程。`start()`/`MacWindow::new`/事件回调全部在主线程运行。
 
 use std::cell::{Cell, RefCell};
@@ -135,7 +135,7 @@ pub enum UiEvent {
     /// 窗口已被真正关闭（[`MacWindow::close`] 之后）；之后窗口句柄不可再用。
     Closed,
     /// 全局热键（`mac_sys::hotkeys`）：1 = 退出（⌃⌥Q）、2 = 显示/隐藏字幕（⌃⌥H）、
-    /// 3 = 打开设置页（⌃⌥O）。**注意与 Windows `HOTKEY_SETTINGS=1/HOTKEY_TOGGLE=2/
+    /// 3 = 打开设置编辑器（⌃⌥O）。**注意与 Windows `HOTKEY_SETTINGS=1/HOTKEY_TOGGLE=2/
     /// HOTKEY_QUIT=3` 的编号不同**，移植时用 [`hotkey`] 模块里的常量重新映射。
     Hotkey(u32),
     /// 托盘菜单动作（见 [`crate::gui::tray`]）。
@@ -809,7 +809,7 @@ define_class!(
             // 1) 帧/轮询 tick（= WM_TIMER）
             WindowInner::post(&inner, UiEvent::Tick);
             // 2) 全局热键（Carbon 事件由 AppKit 主 RunLoop 分发到 on_hotkey_event，写入位图，
-            //    这里非阻塞取出）。id 约定：1=退出 Q，2=切换字幕 H，3=打开设置页 O。
+            //    这里非阻塞取出）。id 约定：1=退出 Q，2=切换字幕 H，3=打开设置编辑器 O。
             if inner.poll_hotkeys {
                 while let Some(id) = crate::mac_sys::hotkeys::take_pressed() {
                     WindowInner::post(&inner, UiEvent::Hotkey(id));

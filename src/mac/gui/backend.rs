@@ -35,6 +35,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -48,8 +49,12 @@ const RECV_TICK: Duration = Duration::from_millis(50);
 const START_TIMEOUT: Duration = Duration::from_millis(12_000);
 /// Instance-file / state polling interval while `Starting`.
 const START_POLL_INTERVAL: Duration = Duration::from_millis(80);
-/// `/api/state` polling interval while `Running`.
-const STATE_POLL_INTERVAL: Duration = Duration::from_millis(120);
+/// Long-poll wait requested from the core while `Running`: the core answers
+/// as soon as its status revision moves, or after this heartbeat.
+const STATE_LONG_POLL_WAIT: Duration = Duration::from_secs(25);
+/// Fallback interval when talking to an old core without long polling
+/// (immediate answers with no revision).
+const STATE_FALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// How long to wait for the core to exit after asking it to quit.
 const STOP_WAIT: Duration = Duration::from_millis(5_000);
 /// After this many consecutive state failures we check the child process.
@@ -192,6 +197,12 @@ enum Cmd {
         seq: u64,
         result: Result<Vec<Device>, String>,
     },
+    /// State pushed by the long-poll watch thread. `session` identifies the
+    /// watch generation; stale sessions (previous core) are ignored.
+    CoreState {
+        session: u64,
+        result: Result<StateFields, String>,
+    },
 }
 
 /// Command face of a running backend manager (`snapshot`, `start`, `stop`, …).
@@ -308,12 +319,14 @@ impl BackendHandle {
             child: None,
             adopted: false,
             backend_url: None,
+            backend_token: None,
             backend_pid: None,
             starting: None,
             stopping: None,
             consecutive_failures: 0,
             next_start_poll: Instant::now(),
-            next_state_poll: Instant::now(),
+            state_session: 0,
+            state_stop: None,
             device_seq: 0,
             device_error: None,
             shutdown_requested: false,
@@ -391,12 +404,14 @@ struct Manager {
     child: Option<Child>,
     adopted: bool,
     backend_url: Option<String>,
+    backend_token: Option<String>,
     backend_pid: Option<u32>,
     starting: Option<StartingState>,
     stopping: Option<StoppingState>,
     consecutive_failures: u32,
     next_start_poll: Instant,
-    next_state_poll: Instant,
+    state_session: u64,
+    state_stop: Option<Arc<AtomicBool>>,
     device_seq: u64,
     device_error: Option<String>,
     shutdown_requested: bool,
@@ -445,7 +460,16 @@ impl Manager {
         let mut inbox_open = true;
         loop {
             if inbox_open {
-                match rx.recv_timeout(RECV_TICK) {
+                // Only Starting/Stopping have deadlines to tick against;
+                // Running state arrives via the long-poll watch thread and
+                // Idle/Error need no wakeups at all.
+                let received = match self.status() {
+                    BackendStatus::Starting | BackendStatus::Stopping => {
+                        rx.recv_timeout(RECV_TICK)
+                    }
+                    _ => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                };
+                match received {
                     Ok(cmd) => self.handle_cmd(cmd),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
@@ -479,13 +503,14 @@ impl Manager {
             Cmd::SelectDevice { id, name } => self.cmd_select_device(id, name),
             Cmd::Shutdown => self.cmd_shutdown(),
             Cmd::DevicesListed { seq, result } => self.on_devices_listed(seq, result),
+            Cmd::CoreState { session, result } => self.on_core_state(session, result),
         }
     }
 
     fn tick(&mut self, now: Instant) {
         match self.status() {
             BackendStatus::Starting => self.tick_starting(now),
-            BackendStatus::Running => self.tick_running(now),
+            BackendStatus::Running => {} // state arrives via long polling
             BackendStatus::Stopping => self.tick_stopping(now),
             BackendStatus::Idle | BackendStatus::Error(_) => {}
         }
@@ -511,9 +536,11 @@ impl Manager {
             return;
         }
         let now = Instant::now();
+        self.stop_state_watch();
         self.child = None;
         self.adopted = false;
         self.backend_url = None;
+        self.backend_token = None;
         self.backend_pid = None;
         self.starting = None;
         self.stopping = None;
@@ -537,11 +564,15 @@ impl Manager {
 
         // 1) Adopt an already-running core described by runtime/instance.json.
         if let Some(info) = read_instance_file(&self.cfg.app_dir) {
-            if let Ok(fields) =
-                query_state(&info.settings_url, PROBE_CONNECT_TIMEOUT, PROBE_IO_TIMEOUT)
-            {
+            if let Ok(fields) = query_state(
+                &info.settings_url,
+                info.token.as_deref(),
+                PROBE_CONNECT_TIMEOUT,
+                PROBE_IO_TIMEOUT,
+            ) {
                 self.adopted = true;
                 self.backend_url = Some(info.settings_url.clone());
+                self.backend_token = info.token.clone();
                 self.backend_pid = Some(info.pid);
                 self.starting = None;
                 self.consecutive_failures = 0;
@@ -549,12 +580,13 @@ impl Manager {
                 let pid = info.pid;
                 self.update(|s| {
                     s.status = BackendStatus::Running;
-                    s.backend_url = Some(url);
+                    s.backend_url = Some(url.clone());
                     s.backend_pid = Some(pid);
                     fields.apply(s);
                     s.last_error = None;
                 });
-                self.next_state_poll = Instant::now() + STATE_POLL_INTERVAL;
+                let rev = fields.rev;
+                self.begin_state_watch(url, info.token.clone(), rev);
                 return;
             }
         }
@@ -602,23 +634,28 @@ impl Manager {
                 // Only trust the instance descriptor if it belongs to our child.
                 let pid_matches = self.child.as_ref().is_some_and(|c| c.id() == info.pid);
                 if pid_matches {
-                    if let Ok(fields) =
-                        query_state(&info.settings_url, STATE_CONNECT_TIMEOUT, STATE_IO_TIMEOUT)
-                    {
+                    if let Ok(fields) = query_state(
+                        &info.settings_url,
+                        info.token.as_deref(),
+                        STATE_CONNECT_TIMEOUT,
+                        STATE_IO_TIMEOUT,
+                    ) {
                         let url = info.settings_url;
                         let pid = info.pid;
                         self.starting = None;
                         self.backend_url = Some(url.clone());
+                        self.backend_token = info.token.clone();
                         self.backend_pid = Some(pid);
                         self.consecutive_failures = 0;
                         self.update(|s| {
                             s.status = BackendStatus::Running;
-                            s.backend_url = Some(url);
+                            s.backend_url = Some(url.clone());
                             s.backend_pid = Some(pid);
                             fields.apply(s);
                             s.last_error = None;
                         });
-                        self.next_state_poll = Instant::now() + STATE_POLL_INTERVAL;
+                        let rev = fields.rev;
+                        self.begin_state_watch(url, info.token.clone(), rev);
                         return;
                     }
                 }
@@ -639,59 +676,71 @@ impl Manager {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.stop_state_watch();
         self.starting = None;
         self.backend_url = None;
+        self.backend_token = None;
         self.backend_pid = None;
         self.adopted = false;
         self.enter_error("核心启动超时：未检测到本地服务".to_string());
     }
 
-    // -- polling while Running ---------------------------------------------
+    // -- long-poll state watch while Running -------------------------------
 
-    fn tick_running(&mut self, now: Instant) {
-        // Fast path: an owned child that exited is an error immediately.
-        if let Some(child) = self.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let code = status.code();
-                    self.child = None;
-                    self.enter_error(format!("核心进程已退出（退出码 {code:?}）"));
-                    return;
-                }
-                _ => {}
-            }
+    /// Start (or restart) the watch thread that long-polls `/api/state`.
+    /// It reports through `Cmd::CoreState`; the manager thread itself never
+    /// blocks on HTTP while Running, so Stop/Toggle/ApplyConfig commands
+    /// are never queued behind a state request.
+    fn begin_state_watch(&mut self, url: String, token: Option<String>, rev: Option<u64>) {
+        self.stop_state_watch();
+        self.state_session = self.state_session.wrapping_add(1);
+        let session = self.state_session;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.state_stop = Some(Arc::clone(&stop));
+        let tx = self.tx.clone();
+        let _ = thread::Builder::new()
+            .name("gui-state-watch".to_string())
+            .spawn(move || state_watch_loop(session, url, token, rev, stop, tx));
+    }
+
+    fn stop_state_watch(&mut self) {
+        if let Some(stop) = self.state_stop.take() {
+            stop.store(true, Ordering::SeqCst);
         }
+        // Invalidate any in-flight events from the old watch.
+        self.state_session = self.state_session.wrapping_add(1);
+    }
 
-        if now < self.next_state_poll {
+    fn on_core_state(&mut self, session: u64, result: Result<StateFields, String>) {
+        if session != self.state_session || self.status() != BackendStatus::Running {
             return;
         }
-        self.next_state_poll = now + STATE_POLL_INTERVAL;
-        let Some(url) = self.backend_url.clone() else {
-            return;
-        };
-
-        match query_state(&url, STATE_CONNECT_TIMEOUT, STATE_IO_TIMEOUT) {
+        match result {
             Ok(fields) => {
                 self.consecutive_failures = 0;
                 self.update(|s| fields.apply(s));
             }
             Err(err) => {
+                // Auth failure will never heal by retrying.
+                if err.contains("HTTP 401") || err.contains("HTTP 403") {
+                    self.enter_error(format!("本地服务鉴权失败（{err}），请重启桌面 App"));
+                    return;
+                }
+                // An owned child that exited is an error immediately.
+                if let Some(child) = self.child.as_mut() {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let code = status.code();
+                        self.child = None;
+                        self.enter_error(format!("核心进程已退出（退出码 {code:?}）"));
+                        return;
+                    }
+                }
                 self.consecutive_failures = self.consecutive_failures.saturating_add(1);
                 let failures = self.consecutive_failures;
                 if failures < FAIL_SOFT {
                     return;
                 }
-                if let Some(child) = self.child.as_mut() {
-                    // Owned child: re-check whether it is still alive.
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            let code = status.code();
-                            self.child = None;
-                            self.enter_error(format!("核心进程已退出（退出码 {code:?}）"));
-                            return;
-                        }
-                        _ => {}
-                    }
+                if self.child.is_some() {
                     if failures >= FAIL_HARD {
                         self.enter_error(format!(
                             "本地服务无响应：连续 {failures} 次状态请求失败（{err}）"
@@ -730,8 +779,10 @@ impl Manager {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.stop_state_watch();
         self.adopted = false;
         self.backend_url = None;
+        self.backend_token = None;
         self.backend_pid = None;
         self.starting = None;
         self.stopping = None;
@@ -756,6 +807,7 @@ impl Manager {
     // -- stop / shutdown ----------------------------------------------------
 
     fn cmd_stop(&mut self) {
+        self.stop_state_watch();
         let now = Instant::now();
         match self.status() {
             BackendStatus::Running => {
@@ -812,6 +864,7 @@ impl Manager {
                     };
                     if ours {
                         self.backend_url = Some(info.settings_url.clone());
+                        self.backend_token = info.token.clone();
                         self.backend_pid = Some(info.pid);
                         let url = info.settings_url;
                         self.update(|s| s.backend_url = Some(url));
@@ -821,7 +874,7 @@ impl Manager {
             if let Some(url) = self.backend_url.clone() {
                 if now >= st.next_action {
                     st.next_action = now + Duration::from_millis(120);
-                    if post_action(&url, QUIT_BODY, ACTION_CONNECT_TIMEOUT, ACTION_IO_TIMEOUT)
+                    if post_action(&url, self.backend_token.as_deref(), QUIT_BODY, ACTION_CONNECT_TIMEOUT, ACTION_IO_TIMEOUT)
                         .is_ok()
                     {
                         st.quit_sent = true;
@@ -846,6 +899,7 @@ impl Manager {
                             &endpoint(url, "api/state"),
                             PROBE_CONNECT_TIMEOUT,
                             PROBE_IO_TIMEOUT,
+                            self.backend_token.as_deref(),
                         )
                         .is_ok(),
                         None => false,
@@ -888,8 +942,10 @@ impl Manager {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.stop_state_watch();
         self.adopted = false;
         self.backend_url = None;
+        self.backend_token = None;
         self.backend_pid = None;
         self.starting = None;
         self.stopping = None;
@@ -947,6 +1003,7 @@ impl Manager {
             TOGGLE_VISIBLE_BODY,
             ACTION_CONNECT_TIMEOUT,
             ACTION_IO_TIMEOUT,
+            self.backend_token.as_deref(),
         );
     }
 
@@ -970,6 +1027,7 @@ impl Manager {
             Some(&body),
             CONFIG_CONNECT_TIMEOUT,
             CONFIG_IO_TIMEOUT,
+            self.backend_token.as_deref(),
         ) {
             Ok(resp) if (200..300).contains(&resp.status) => {
                 // Only a previous "apply config" error is cleared; other errors
@@ -1117,7 +1175,6 @@ fn spawn_core(cfg: &BackendConfig, snap: &BackendSnapshot) -> Result<Child, Stri
             .arg(if label.is_empty() { id } else { label });
     }
     cmd.arg("--no-hotkeys");
-    cmd.env("VEYRASUB_NO_BROWSER", "1");
     cmd.stdin(Stdio::null());
 
     // Keep a log of the core's stdout/stderr for troubleshooting; fall back to
@@ -1408,6 +1465,8 @@ fn write_ui_state(app_dir: &Path, id: Option<&str>, name: Option<&str>) -> bool 
 struct InstanceInfo {
     pid: u32,
     settings_url: String,
+    /// API token published by new cores; `None` for old cores.
+    token: Option<String>,
 }
 
 /// Accept only `http://127.0.0.1:<port>` or `http://127.0.0.1:<port>/`.
@@ -1435,9 +1494,16 @@ fn parse_instance(text: &str) -> Option<InstanceInfo> {
     }
     let url = value.get("settings_url")?.as_str()?;
     let settings_url = normalize_loopback_base_url(url)?;
+    let token = value
+        .get("token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
     Some(InstanceInfo {
         pid: pid as u32,
         settings_url,
+        token,
     })
 }
 
@@ -1470,6 +1536,8 @@ fn cleanup_instance_if_pid(app_dir: &Path, pid: u32) {
 /// Fields we take from the `status` object of `GET /api/state`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct StateFields {
+    /// Core status revision (long polling); `None` from old cores.
+    rev: Option<u64>,
     worker: Option<String>,
     worker_detail: Option<String>,
     device: Option<String>,
@@ -1509,6 +1577,7 @@ impl StateFields {
                     .collect::<Vec<_>>()
             });
         Ok(Self {
+            rev: value.get("rev").and_then(Value::as_u64),
             worker: text("worker"),
             worker_detail: text("worker_detail"),
             device: text("device"),
@@ -1549,9 +1618,77 @@ impl StateFields {
     }
 }
 
+/// Long-poll loop for one Running session. Exits when `stop` is set or the
+/// manager channel closes. Old cores answer immediately without a revision;
+/// those fall back to a gentle poll interval instead of busy-looping.
+fn state_watch_loop(
+    session: u64,
+    base_url: String,
+    token: Option<String>,
+    mut rev: Option<u64>,
+    stop: Arc<AtomicBool>,
+    tx: Sender<Cmd>,
+) {
+    let mut backoff = Duration::from_millis(100);
+    while !stop.load(Ordering::SeqCst) {
+        let path = match rev {
+            Some(rev) => format!(
+                "api/state?since={rev}&wait_ms={}",
+                STATE_LONG_POLL_WAIT.as_millis()
+            ),
+            None => "api/state".to_string(),
+        };
+        let started = Instant::now();
+        let result = http_get(
+            &endpoint(&base_url, &path),
+            STATE_CONNECT_TIMEOUT,
+            STATE_LONG_POLL_WAIT + Duration::from_secs(5),
+            token.as_deref(),
+        )
+        .and_then(|body| StateFields::from_body(&body));
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        match result {
+            Ok(fields) => {
+                let new_rev = fields.rev;
+                let long_polling = new_rev.is_some();
+                if tx.send(Cmd::CoreState { session, result: Ok(fields) }).is_err() {
+                    return;
+                }
+                backoff = Duration::from_millis(100);
+                if long_polling {
+                    rev = new_rev;
+                } else if started.elapsed() < STATE_FALLBACK_POLL_INTERVAL {
+                    // Old core without long polling: pace ourselves.
+                    sleep_interruptible(STATE_FALLBACK_POLL_INTERVAL, &stop);
+                }
+            }
+            Err(err) => {
+                if tx.send(Cmd::CoreState { session, result: Err(err) }).is_err() {
+                    return;
+                }
+                sleep_interruptible(backoff, &stop);
+                backoff = (backoff * 2).min(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+fn sleep_interruptible(total: Duration, stop: &AtomicBool) {
+    let deadline = Instant::now() + total;
+    while !stop.load(Ordering::SeqCst) {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return;
+        };
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
 /// `GET <base>/api/state` and parse the `status` object.
 fn query_state(
     base_url: &str,
+    token: Option<&str>,
     connect_timeout: Duration,
     io_timeout: Duration,
 ) -> Result<StateFields, String> {
@@ -1559,6 +1696,7 @@ fn query_state(
         &endpoint(base_url, "api/state"),
         connect_timeout,
         io_timeout,
+        token,
     )?;
     StateFields::from_body(&body)
 }
@@ -1570,6 +1708,7 @@ fn endpoint(base_url: &str, path: &str) -> String {
 
 fn post_action(
     base_url: &str,
+    token: Option<&str>,
     body: &[u8],
     connect_timeout: Duration,
     io_timeout: Duration,
@@ -1579,6 +1718,7 @@ fn post_action(
         body,
         connect_timeout,
         io_timeout,
+        token,
     )
     .map(|_| ())
 }
@@ -1773,6 +1913,7 @@ fn http_exchange(
     body: Option<&[u8]>,
     connect_timeout: Duration,
     io_timeout: Duration,
+    token: Option<&str>,
 ) -> Result<HttpResponse, String> {
     let (port, path) = parse_http_url(url)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -1785,6 +1926,9 @@ fn http_exchange(
     let mut head = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\nConnection: close\r\n"
     );
+    if let Some(token) = token {
+        head.push_str(&format!("X-Veyra-Token: {token}\r\n"));
+    }
     if let Some(body) = body {
         head.push_str("Content-Type: application/json\r\n");
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
@@ -1827,8 +1971,9 @@ fn http_get(
     url: &str,
     connect_timeout: Duration,
     io_timeout: Duration,
+    token: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let response = http_exchange(url, "GET", None, connect_timeout, io_timeout)?;
+    let response = http_exchange(url, "GET", None, connect_timeout, io_timeout, token)?;
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {
@@ -1841,8 +1986,9 @@ fn http_post_json(
     body: &[u8],
     connect_timeout: Duration,
     io_timeout: Duration,
+    token: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let response = http_exchange(url, "POST", Some(body), connect_timeout, io_timeout)?;
+    let response = http_exchange(url, "POST", Some(body), connect_timeout, io_timeout, token)?;
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {
@@ -2003,7 +2149,10 @@ mod tests {
     #[test]
     fn instance_descriptor_rules() {
         let info = parse_instance(r#"{"pid": 4321, "settings_url": "http://127.0.0.1:51234/"}"#).unwrap();
-        assert_eq!(info, InstanceInfo { pid: 4321, settings_url: "http://127.0.0.1:51234/".into() });
+        assert_eq!(info, InstanceInfo { pid: 4321, settings_url: "http://127.0.0.1:51234/".into(), token: None });
+        // New cores publish an API token in the descriptor.
+        let info = parse_instance(r#"{"pid": 9, "settings_url": "http://127.0.0.1:8080/", "token": "abc123"}"#).unwrap();
+        assert_eq!(info.token.as_deref(), Some("abc123"));
         // Missing trailing slash is normalised; extra fields are ignored.
         let info = parse_instance(r#"{"font":"x","pid": 7, "settings_url": "http://127.0.0.1:8080"}"#).unwrap();
         assert_eq!(info.settings_url, "http://127.0.0.1:8080/");
@@ -2091,7 +2240,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
         );
         let url = format!("http://127.0.0.1:{port}/api/state");
-        let body = http_get(&url, Duration::from_millis(500), Duration::from_millis(1000)).unwrap();
+        let body = http_get(&url, Duration::from_millis(500), Duration::from_millis(1000), None).unwrap();
         assert_eq!(body, br#"{"ok":true}"#);
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
         assert!(request.starts_with("GET /api/state HTTP/1.1\r\n"), "{request}");
@@ -2107,7 +2256,7 @@ mod tests {
         );
         let url = format!("http://127.0.0.1:{port}/api/action");
         let payload = br#"{"action":"quit"}"#;
-        let body = http_post_json(&url, payload, Duration::from_millis(500), Duration::from_millis(1000)).unwrap();
+        let body = http_post_json(&url, payload, Duration::from_millis(500), Duration::from_millis(1000), None).unwrap();
         assert_eq!(body, br#"{"ok":true}"#);
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
         assert!(request.starts_with("POST /api/action HTTP/1.1\r\n"), "{request}");
@@ -2121,13 +2270,13 @@ mod tests {
         let response = b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 30\r\n\r\n{\"ok\":false,\"error\":\"bad cfg\"}x";
         let (port, handle) = spawn_fake_server(response);
         let url = format!("http://127.0.0.1:{port}/api/config");
-        let result = http_post_json(&url, b"{}", Duration::from_millis(500), Duration::from_millis(1000));
+        let result = http_post_json(&url, b"{}", Duration::from_millis(500), Duration::from_millis(1000), None);
         assert_eq!(result.unwrap_err(), "HTTP 400");
         let _ = handle.join().unwrap();
 
         let (port, handle) = spawn_fake_server(response);
         let url = format!("http://127.0.0.1:{port}/api/config");
-        let resp = http_exchange(&url, "POST", Some(b"{}"), Duration::from_millis(500), Duration::from_millis(1000)).unwrap();
+        let resp = http_exchange(&url, "POST", Some(b"{}"), Duration::from_millis(500), Duration::from_millis(1000), None).unwrap();
         assert_eq!(resp.status, 400);
         assert_eq!(error_message_from_body(&resp.body).as_deref(), Some("bad cfg"));
         let _ = handle.join().unwrap();
@@ -2146,7 +2295,7 @@ mod tests {
         let (port, handle) = spawn_fake_server(response);
         // Base URL without trailing slash: endpoint() must add exactly one.
         let base = format!("http://127.0.0.1:{port}");
-        let fields = query_state(&base, Duration::from_millis(500), Duration::from_millis(1000)).unwrap();
+        let fields = query_state(&base, None, Duration::from_millis(500), Duration::from_millis(1000)).unwrap();
         assert_eq!(fields.worker.as_deref(), Some("starting"));
         assert_eq!(fields.packets_sent, Some(7));
         let request = String::from_utf8(handle.join().unwrap()).unwrap();

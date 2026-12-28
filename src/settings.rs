@@ -1,6 +1,11 @@
-//! Tiny loopback-only HTTP server hosting the control panel and JSON API.
+//! Tiny loopback-only HTTP server hosting the local JSON control API used
+//! by the desktop app. There is no web settings page.
 //! Binding to 127.0.0.1 with an ephemeral port means no firewall prompt and no
-//! exposure on the LAN.
+//! exposure on the LAN. Every request must carry the per-instance token
+//! (`X-Veyra-Token`, published in `runtime/instance.json`) and a loopback
+//! `Host` header, so web pages and other local processes cannot drive the
+//! core just by finding the port. `GET /api/state` supports long polling:
+//! `?since=<rev>&wait_ms=<ms>` blocks until the status revision moves.
 
 use crate::config::{self, Config};
 use crate::events::RuntimeStatus;
@@ -11,14 +16,13 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub const ACTION_QUIT: u32 = 1;
 pub const ACTION_TOGGLE_VISIBLE: u32 = 2;
-pub const ACTION_OPEN_SETTINGS: u32 = 4;
 
 pub struct Shared {
     pub config: Mutex<Config>,
@@ -31,9 +35,18 @@ pub struct Shared {
     /// new `mode` with the previous caption's `caption_active`/`translation_available`.
     pub config_applied_rev: AtomicU64,
     pub action: AtomicU32,
+    /// Per-instance API token; only the desktop app (which reads
+    /// `instance.json`) is expected to know it.
+    pub token: String,
+    /// Port the server actually bound (for `Host` validation).
+    pub port: AtomicU16,
+    /// Status revision for long polling; bumped by `notify_state_changed`.
+    state_rev: Mutex<u64>,
+    state_changed: Condvar,
+    active_conns: AtomicUsize,
     pub settings_url: Mutex<String>,
     pub font: Mutex<String>,
-    /// Logical (96-DPI) primary work-area size, published to the settings page
+    /// Logical (96-DPI) primary work-area size, published in the state API
     /// so its region preview can scale logical coordinates correctly.
     pub work_area: Mutex<(u32, u32)>,
 }
@@ -47,6 +60,11 @@ impl Shared {
             config_rev: AtomicU64::new(1),
             config_applied_rev: AtomicU64::new(0),
             action: AtomicU32::new(0),
+            token: generate_token(),
+            port: AtomicU16::new(0),
+            state_rev: Mutex::new(0),
+            state_changed: Condvar::new(),
+            active_conns: AtomicUsize::new(0),
             settings_url: Mutex::new(String::new()),
             font: Mutex::new(String::new()),
             work_area: Mutex::new((1920, 1080)),
@@ -54,9 +72,110 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// Mark the GUI-visible status as changed and wake long-poll waiters.
+    /// Call after mutating `status` fields the desktop app displays;
+    /// high-frequency counters (`packets_sent`) deliberately do not notify,
+    /// they ride along with the next real change or heartbeat.
+    pub fn notify_state_changed(&self) {
+        let mut rev = self.state_rev.lock().unwrap_or_else(|e| e.into_inner());
+        *rev = rev.wrapping_add(1);
+        self.state_changed.notify_all();
+    }
+
+    pub fn state_rev(&self) -> u64 {
+        *self.state_rev.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Block until the revision differs from `since` or `wait` elapses.
+    /// Returns the current revision either way.
+    fn wait_state_rev(&self, since: u64, wait: Duration) -> u64 {
+        let deadline = Instant::now() + wait;
+        let mut rev = self.state_rev.lock().unwrap_or_else(|e| e.into_inner());
+        while *rev == since {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, timeout) = self
+                .state_changed
+                .wait_timeout(rev, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            rev = guard;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        *rev
+    }
+}
+
+/// 128-bit random token as hex, from the OS RNG where available.
+fn generate_token() -> String {
+    let mut bytes = [0u8; 16];
+    if !fill_random(&mut bytes) {
+        // Fallback entropy: time, pid and a stack address, hashed by a
+        // simple xorshift expansion. Only reached if the OS RNG is broken;
+        // the token still beats a guessable port scan.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let mut state = nanos ^ (std::process::id() as u64) << 32 ^ (&bytes as *const _ as u64);
+        for b in &mut bytes {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *b = state as u8;
+        }
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(windows)]
+fn fill_random(bytes: &mut [u8]) -> bool {
+    use windows::Win32::Security::Cryptography::{
+        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+    };
+    // SAFETY: BCryptGenRandom with a null algorithm handle and the
+    // system-preferred RNG flag fills the caller-provided buffer.
+    unsafe { BCryptGenRandom(None, bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG).is_ok() }
+}
+
+#[cfg(target_os = "macos")]
+fn fill_random(bytes: &mut [u8]) -> bool {
+    unsafe extern "C" {
+        fn arc4random_buf(buf: *mut std::ffi::c_void, nbytes: usize);
+    }
+    // SAFETY: arc4random_buf fills exactly `nbytes` at `buf`.
+    unsafe { arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) };
+    true
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn fill_random(bytes: &mut [u8]) -> bool {
+    use std::io::Read as _;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(bytes))
+        .is_ok()
+}
+
+/// Constant-time-ish token comparison (lengths are not secret).
+fn token_matches(expected: &str, given: Option<&str>) -> bool {
+    let Some(given) = given else { return false };
+    if given.len() != expected.len() {
+        return false;
+    }
+    given
+        .bytes()
+        .zip(expected.bytes())
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+        == 0
+}
+
 pub fn start_server(shared: Arc<Shared>) -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").context("无法绑定本地设置服务端口")?;
     let port = listener.local_addr()?.port();
+    shared.port.store(port, Ordering::SeqCst);
     let url = format!("http://127.0.0.1:{port}/");
     *shared.settings_url.lock().unwrap() = url;
     thread::Builder::new()
@@ -64,20 +183,38 @@ pub fn start_server(shared: Arc<Shared>) -> Result<u16> {
         .spawn(move || {
             for incoming in listener.incoming() {
                 let Ok(stream) = incoming else { continue };
+                // Long polls hold a thread while waiting; cap concurrency so
+                // a port scanner cannot exhaust threads.
+                if shared.active_conns.fetch_add(1, Ordering::SeqCst) >= 16 {
+                    shared.active_conns.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
                 let shared = Arc::clone(&shared);
-                // Handle each request quickly; browsers may open several sockets.
-                let _ = thread::Builder::new()
+                let counter = Arc::clone(&shared);
+                let spawned = thread::Builder::new()
                     .name("settings-request".into())
                     .spawn(move || {
-                        let _ = handle_connection(stream, shared);
+                        let _ = handle_connection(stream, Arc::clone(&shared));
+                        shared.active_conns.fetch_sub(1, Ordering::SeqCst);
                     });
+                if spawned.is_err() {
+                    counter.active_conns.fetch_sub(1, Ordering::SeqCst);
+                }
             }
         })
         .context("启动设置服务线程失败")?;
     Ok(port)
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
+struct Request {
+    method: String,
+    target: String,
+    body: Vec<u8>,
+    host: Option<String>,
+    token: Option<String>,
+}
+
+fn read_request(stream: &mut TcpStream) -> Result<Request> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut buf = Vec::with_capacity(4096);
@@ -102,10 +239,17 @@ fn read_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
     let method = parts.next().unwrap_or_default().to_string();
     let target = parts.next().unwrap_or_default().to_string();
     let mut content_length = 0usize;
+    let mut host = None;
+    let mut token = None;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
             if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.trim().parse().unwrap_or(0);
+                content_length = value.parse().unwrap_or(0);
+            } else if name.trim().eq_ignore_ascii_case("host") {
+                host = Some(value.to_string());
+            } else if name.trim().eq_ignore_ascii_case("x-veyra-token") {
+                token = Some(value.to_string());
             }
         }
     }
@@ -121,7 +265,7 @@ fn read_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_length);
-    Ok((method, target, body))
+    Ok(Request { method, target, body, host, token })
 }
 
 fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
@@ -130,6 +274,8 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8])
         204 => "No Content",
         400 => "Bad Request",
         404 => "Not Found",
+        401 => "Unauthorized",
+        403 => "Forbidden",
         405 => "Method Not Allowed",
         500 => "Internal Server Error",
         _ => "OK",
@@ -144,33 +290,67 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8])
 }
 
 fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
-    let (method, target, body) = match read_request(&mut stream) {
+    let Request { method, target, body, host, token } = match read_request(&mut stream) {
         Ok(v) => v,
         Err(_) => return Ok(()),
     };
-    let path = target.split('?').next().unwrap_or("/");
+    let (path, query) = match target.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (target.as_str(), ""),
+    };
+    // Auth: loopback Host (anti DNS-rebinding) + per-instance token.
+    let port = shared.port.load(Ordering::SeqCst);
+    let host_ok = host
+        .as_deref()
+        .is_some_and(|h| h == format!("127.0.0.1:{port}"));
+    if path.starts_with("/api/") && !host_ok {
+        respond(&mut stream, 403, "application/json; charset=utf-8", br#"{"ok":false,"error":"forbidden host"}"#);
+        return Ok(());
+    }
+    if path.starts_with("/api/") && !token_matches(&shared.token, token.as_deref()) {
+        respond(&mut stream, 401, "application/json; charset=utf-8", br#"{"ok":false,"error":"unauthorized"}"#);
+        return Ok(());
+    }
     match (method.as_str(), path) {
-        ("GET", "/") | ("GET", "/settings") => {
-            respond(&mut stream, 200, "text/html; charset=utf-8", SETTINGS_HTML.as_bytes());
-        }
         ("GET", "/api/state") => {
-            let config = shared.config.lock().unwrap().clone();
+            // Long polling: `since` is the last revision the client saw;
+            // `wait_ms` (capped at 30 s) blocks until the revision moves.
+            // Without parameters this answers immediately, as before.
+            let mut since: Option<u64> = None;
+            let mut wait_ms: u64 = 0;
+            for pair in query.split('&') {
+                if let Some((key, value)) = pair.split_once('=') {
+                    match key {
+                        "since" => since = value.parse().ok(),
+                        "wait_ms" => wait_ms = value.parse().unwrap_or(0).min(30_000),
+                        _ => {}
+                    }
+                }
+            }
+            let rev = match since {
+                Some(since) if wait_ms > 0 => {
+                    shared.wait_state_rev(since, Duration::from_millis(wait_ms))
+                }
+                _ => shared.state_rev(),
+            };
             let status = shared.status.lock().unwrap().clone();
-            let url = shared.settings_url.lock().unwrap().clone();
-            let font = shared.font.lock().unwrap().clone();
-            let work_area = *shared.work_area.lock().unwrap();
+            // Only the fields the desktop app consumes; config/font/work
+            // area used to ride along for the retired web settings page.
             let payload = json!({
-                "config": config,
-                "status": status,
-                "settings_url": url,
-                "font": font,
-                "work_area": {"width": work_area.0, "height": work_area.1},
+                "rev": rev,
+                "status": {
+                    "performance": status.performance,
+                    "worker": status.worker,
+                    "worker_detail": status.worker_detail,
+                    "capture": status.capture,
+                    "device": status.device,
+                    "resources_loaded": status.resources_loaded,
+                    "resources_total": status.resources_total,
+                    "resources_issues": status.resources_issues,
+                    "packets_sent": status.packets_sent,
+                    "last_error": status.last_error,
+                },
                 "version": env!("CARGO_PKG_VERSION"),
-                "hotkeys": [
-                    {"keys": "Ctrl+Alt+Q", "action": "退出字幕"},
-                    {"keys": "Ctrl+Alt+H", "action": "显示/隐藏字幕"},
-                    {"keys": "Ctrl+Alt+O", "action": "打开本设置页"}
-                ]
             });
             respond(&mut stream, 200, "application/json; charset=utf-8", payload.to_string().as_bytes());
         }
@@ -214,7 +394,6 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
             let flag = match action {
                 "quit" => ACTION_QUIT,
                 "toggle_visible" => ACTION_TOGGLE_VISIBLE,
-                "open_settings" => ACTION_OPEN_SETTINGS,
                 _ => 0,
             };
             if flag == 0 {
@@ -225,24 +404,21 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                 respond(&mut stream, 200, "application/json; charset=utf-8", br#"{"ok":true}"#);
             }
         }
-        ("GET", "/favicon.ico") => respond(&mut stream, 204, "image/x-icon", &[]),
         _ => respond(&mut stream, 404, "application/json; charset=utf-8", br#"{"ok":false,"error":"not found"}"#),
     }
     Ok(())
 }
 
-/// Write an instance descriptor so a second launch can reopen this instance's
-/// settings page instead of starting a duplicate overlay.
-pub fn write_instance_file(path: &PathBuf, url: &str, font: &str) -> Result<()> {
+/// Write an instance descriptor so the desktop app can adopt this running
+/// core instead of starting a duplicate overlay.
+pub fn write_instance_file(path: &PathBuf, url: &str, font: &str, token: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let data = json!({"pid": std::process::id(), "settings_url": url, "font": font});
+    let data = json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token});
     fs::write(path, serde_json::to_string_pretty(&data)? + "\n")?;
     Ok(())
 }
-
-const SETTINGS_HTML: &str = include_str!("../assets/settings.html");
 
 /// Parse and strictly validate a `POST /api/config` body. A JSON array is not
 /// a config object even though serde-derived structs would accept it field by
@@ -331,6 +507,35 @@ mod tests {
         assert_eq!(legacy.regions, config::RegionsConfig::default());
         assert_eq!(legacy.opacity, 0.8);
         assert!(!legacy.visible);
+    }
+
+    #[test]
+    fn token_matching_requires_exact_token() {
+        assert!(token_matches("abc123", Some("abc123")));
+        assert!(!token_matches("abc123", Some("abc124")));
+        assert!(!token_matches("abc123", Some("abc12")));
+        assert!(!token_matches("abc123", None));
+        assert_eq!(generate_token().len(), 32);
+        assert_ne!(generate_token(), generate_token());
+    }
+
+    #[test]
+    fn long_poll_wait_wakes_on_notify_and_times_out_otherwise() {
+        let shared = Shared::new(PathBuf::from("config.json"), Config::default());
+        // Timeout: revision unchanged.
+        let started = Instant::now();
+        assert_eq!(shared.wait_state_rev(0, Duration::from_millis(60)), 0);
+        assert!(started.elapsed() >= Duration::from_millis(50));
+        // Notify from another thread wakes the waiter promptly.
+        let waiter = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || shared.wait_state_rev(0, Duration::from_secs(10)))
+        };
+        thread::sleep(Duration::from_millis(50));
+        shared.notify_state_changed();
+        assert_eq!(waiter.join().unwrap(), 1);
+        // A stale `since` answers immediately.
+        assert_eq!(shared.wait_state_rev(0, Duration::from_secs(10)), 1);
     }
 
     #[test]

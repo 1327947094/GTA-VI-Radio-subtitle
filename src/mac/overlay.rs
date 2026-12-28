@@ -263,7 +263,7 @@ impl Overlay {
         Ok(Self { fonts, geometry, windows })
     }
 
-    /// 状态栏/设置页显示：`Noto Sans SC（内置字体）` 或 `PingFang SC（系统回退）`。
+    /// 状态栏/设置界面显示：`Noto Sans SC（内置字体）` 或 `PingFang SC（系统回退）`。
     pub fn font_description(&self) -> String {
         self.fonts.book.description()
     }

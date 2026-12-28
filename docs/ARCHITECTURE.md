@@ -17,7 +17,7 @@
 
 ## 4. 后端管理器（`src\gui\backend.rs`）
 
-UI 线程不直接碰子进程或 socket。`BackendHandle` 内部有一条管理线程，用 `mpsc` 收命令 `Cmd`（`Start`、`Stop`、`ToggleVisible`、`ApplyConfig`、`RefreshDevices`、`SelectDevice`、`SetResourceDir`、`Shutdown`、`DevicesListed`），用每 50 ms 一次（`RECV_TICK`）的 `recv_timeout` 作为节拍驱动状态机；UI 只读一份克隆的 `BackendSnapshot`。
+UI 线程不直接碰子进程或 socket。`BackendHandle` 内部有一条管理线程，用 `mpsc` 收命令 `Cmd`（`Start`、`Stop`、`ToggleVisible`、`ApplyConfig`、`RefreshDevices`、`SelectDevice`、`SetResourceDir`、`Shutdown`、`DevicesListed`、`CoreState`）；`Starting`/`Stopping` 时用每 50 ms 一次（`RECV_TICK`）的 `recv_timeout` 驱动截止时间检查，`Running`/`Idle` 时阻塞等待命令（状态由长轮询 watch 线程推送，见 §4.3）；UI 只读一份克隆的 `BackendSnapshot`。
 
 ### 4.1 对外快照
 
@@ -49,19 +49,20 @@ veyrasub-core.exe --app-dir <app_dir> --config <config_path>
 
 - 只有设备被显式选择（`selected_device` 非空且去空格后非空）才传 `--device-id`/`--device-label`；label 为空时用 id。默认“跟随 Windows”不传，核心自己用系统默认设备。
 - 只有显式传了 `--manifest` 才出现在命令行；`resource_dir` 不经这里传，核心从 `--config` 指向的配置读取（§8.1）。因此运行中或下次启动更换资源时，关键是已写盘的 `resource_dir`。
-- 环境变量 `VEYRASUB_NO_BROWSER=1`；即使核心的旧路径想去开浏览器也会被拦住。
 - `--no-hotkeys`：全局热键由 GUI 独占，核心不再注册。
 - 标准输入接空设备；stdout/stderr 写入并截断 `runtime\gui-core.log`（打不开时退回 null），不弹控制台。
 - Windows 创建标志 `CREATE_NO_WINDOW`（0x0800_0000），所以 `veyrasub-core.exe` 是控制台子系统也不会闪黑窗。
 
-常量：`START_TIMEOUT = 12 s`、`START_POLL_INTERVAL = 80 ms`、`STATE_POLL_INTERVAL = 120 ms`、`STOP_WAIT = 5 s`。
+常量：`START_TIMEOUT = 12 s`、`START_POLL_INTERVAL = 80 ms`、`STATE_LONG_POLL_WAIT = 25 s`、`STOP_WAIT = 5 s`。
 
-### 4.3 运行与轮询
+### 4.3 运行与长轮询
 
-`tick_running` 每 120 ms 请求一次 `/api/state`（连接超时 400 ms、读超时 500 ms），把 `config` 之外的运行字段（`status`、`worker`、`device`、`capture`、`packets_sent`、资源计数/问题、`generation` 等）写入快照，驱动主窗状态 pill、资源卡与“已发送”数字。连续失败时：
+进入 `Running` 后，独立的 `gui-state-watch` 线程长轮询 `GET /api/state?since=<rev>&wait_ms=25000`：核心状态修订号变化时立即返回，25 s 无变化返回心跳。响应只含 GUI 消费的状态字段（`worker`、`device`、`capture`、`packets_sent`、资源计数/问题等）与 `rev`。结果经 `Cmd::CoreState`（带 session 代次，旧会话事件丢弃）回管理线程写入快照；管理线程在 `Running`/`Idle` 时阻塞等待命令，不再定时唤醒，`Stop`/`ToggleVisible`/`ApplyConfig` 不会被状态请求堵住。`packets_sent` 不单独触发推送，随约 1 Hz 的性能摘要或下一次状态变化带回。接管没有长轮询的旧核心（响应无 `rev`）时，watch 线程退回 500 ms 间隔轮询。
 
-- `FAIL_SOFT = 6`：累计到 6 次连续失败先核对子进程是否还活着；
-- `FAIL_HARD = 12`：再失败则判定核心已死，进入 `Error` 并写 `last_error`。
+所有 `/api/*` 请求必须带 `X-Veyra-Token` 头：核心启动时生成随机 token 写入 `runtime/instance.json`，GUI 从描述文件读取；同时校验 `Host` 必须是 `127.0.0.1:<实际端口>`，防 DNS rebinding。鉴权失败（401/403）直接进入 `Error`，不重试。其他连续失败时：
+
+- `FAIL_SOFT = 6`：累计到 6 次先核对子进程/实例文件；
+- `FAIL_HARD = 12`：再失败则判定核心已死，进入 `Error` 并写 `last_error`（watch 线程按 100 ms→2 s 退避重连）。
 
 `ToggleVisible` 只是向核心 `POST /api/action {"action":"toggle_visible"}`（连接 250 ms/读 600 ms），由核心切换四块字幕的显示；核心不在 `Running` 时不会发。
 
@@ -137,7 +138,7 @@ GUI 资源摘要只在 Idle/Error 时由这份清单重算，因此未启动时�
 | `Ctrl+Alt+H` | 仅当未退出且 `Running` 时向核心 `toggle_visible`，显示/隐藏字幕 |
 | `Ctrl+Alt+Q` | 与“退出”相同的优雅退出 |
 
-注册失败（被其他程序占用）不致命，不弹错；用按钮仍可完成同样操作。`WM_DESTROY` 时 `UnregisterHotKey` 三个 id。核心被 GUI 以 `--no-hotkeys` 启动，因此旧核心的 Ctrl+Alt+O/H/Q 不会重复触发；但**直接用核心 CLI 运行时核心保留自己的热键**（`--no-hotkeys` 可关）。所以单独跑 `veyrasub-core.exe` 时 Ctrl+Alt+O 打开的是旧网页设置，而不是 GUI 编辑器——0.3.0 的常规入口是 GUI。
+注册失败（被其他程序占用）不致命，不弹错；用按钮仍可完成同样操作。`WM_DESTROY` 时 `UnregisterHotKey` 三个 id。核心被 GUI 以 `--no-hotkeys` 启动，因此核心的 Ctrl+Alt+H/Q 不会与 GUI 热键重复触发；**直接用核心 CLI 运行时核心只注册 H（显隐）和 Q（退出）**（`--no-hotkeys` 可关），不注册 O——设置编辑器只在桌面 App 里。
 
 ### 5.2 打开编辑器与处理结果
 

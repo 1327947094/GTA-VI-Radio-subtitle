@@ -209,12 +209,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "objc2-carbon"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1819e58fe713a21174bbbef4e8547a250a1bc21d17ff9938ceef9a7024da40ce"
-
-[[package]]
 name = "objc2-core-audio"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -470,7 +464,6 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "objc2",
  "objc2-app-kit",
- "objc2-carbon",
  "objc2-core-audio",
  "objc2-core-audio-types",
  "objc2-core-foundation",

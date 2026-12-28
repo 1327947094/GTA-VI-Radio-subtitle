@@ -718,7 +718,7 @@ impl Overlay {
     }
 
     /// Logical (96-DPI) size of the primary monitor work area, exposed to the
-    /// settings page as `work_area`.
+    /// state API as `work_area`.
     pub fn work_area_logical(&self) -> (u32, u32) {
         let scale = if self.dpi_scale > 0.0 { self.dpi_scale } else { 1.0 };
         let w = ((self.work_area.right - self.work_area.left) as f32 / scale).round();
@@ -2069,8 +2069,9 @@ mod tests {
             center,
             bottom,
         );
+        assert!(scale >= MIN_LYRIC_FIT_SCALE, "N=7 scale below floor: {scale}");
         assert!(
-            scale >= MIN_LYRIC_FIT_SCALE && scale > 0.65 && scale < 0.72,
+            scale > 0.65 && scale < 0.72,
             "N=7 default should shrink only moderately, got {scale}"
         );
 
@@ -2118,7 +2119,8 @@ mod tests {
             center,
             bottom,
         );
-        assert!(scale5 >= MIN_LYRIC_FIT_SCALE && scale5 > 0.90 && scale5 < 0.96, "N=5 scale {scale5}");
+        assert!(scale5 >= MIN_LYRIC_FIT_SCALE, "N=5 scale below floor: {scale5}");
+        assert!(scale5 > 0.90 && scale5 < 0.96, "N=5 scale {scale5}");
         let neighbor = main_line_h * NEIGHBOR_SCALE * scale5;
         let focus_h = (main_line_h + pair_gap + sec_line_h) * scale5;
         let heights5: Vec<Option<f32>> = (0..6)

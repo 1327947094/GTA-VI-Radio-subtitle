@@ -98,7 +98,7 @@ struct RenderState {
 }
 
 /// Cheap identity of `config.json` on disk: modified time + byte length.
-/// Compared to notice edits made outside this window (the settings page).
+/// Compared to notice edits made outside this window (the settings editor).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
     modified: Option<SystemTime>,
@@ -349,7 +349,7 @@ fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
 }
 
 /// Chinese label shown on the chip; the same names are used by the editor
-/// and the settings page for the four regions.
+/// and the settings editor for the four regions.
 fn kind_label(key: config::RegionKey) -> &'static str {
     match key {
         config::RegionKey::Talk => "电台",
@@ -2815,7 +2815,7 @@ fn on_timer(hwnd: HWND) {
     }
 }
 
-/// Pick up `config.json` edits made outside this window (the settings page
+/// Pick up `config.json` edits made outside this window (the settings editor
 /// saves the same file). Polled from the UI timer at ~2.5 Hz: only metadata is
 /// read until the file changes; a changed file is loaded and sanitized once.
 /// Skipped while the editor owns the draft, during an import and while exiting.

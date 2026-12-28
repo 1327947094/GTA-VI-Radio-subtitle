@@ -1,5 +1,5 @@
 //! Persistent overlay configuration. Values are deliberately kept small and
-//! human editable; the settings page updates the same file.
+//! human editable; the settings editor updates the same file.
 //!
 //! Schema v2 stores one independent region per scene (`talk`, `music`, `npc`,
 //! `police`). There are no global font-size / position fields any more.

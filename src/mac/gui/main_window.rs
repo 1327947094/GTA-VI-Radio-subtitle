@@ -236,7 +236,7 @@ fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
 }
 
 /// Chinese label shown on the chip; the same names are used by the editor
-/// and the settings page for the four regions.
+/// and the settings editor for the four regions.
 fn kind_label(key: config::RegionKey) -> &'static str {
     match key {
         config::RegionKey::Talk => "电台",
@@ -509,7 +509,7 @@ pub fn run(init: AppInit) -> i32 {
     });
 
     // 全局热键（主线程注册一次；由窗口定时器轮询 take_pressed() 转成 UiEvent::Hotkey）。
-    crate::mac_sys::hotkeys::register();
+    crate::mac_sys::hotkeys::register_gui();
     // 先注册 handler 再 show：set_handler 会排空此前排队的事件（如首次 Resize）。
     win.set_handler(on_event);
 
@@ -1750,7 +1750,7 @@ fn on_timer(win: &MacWindow) {
     }
 }
 
-/// Pick up `config.json` edits made outside this window (the settings page saves the same
+/// Pick up `config.json` edits made outside this window (the settings editor saves the same
 /// file). Polled from the UI timer at ~2.5 Hz: only metadata is read until the file
 /// changes; a changed file is loaded and sanitized once. Skipped while the editor owns
 /// the draft, during an import and while exiting.
