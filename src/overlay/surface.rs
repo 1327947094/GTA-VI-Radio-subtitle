@@ -1,6 +1,6 @@
 use super::*;
 use std::cell::Cell;
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use windows::Win32::Graphics::Direct2D::{
     Common::D2D1_GRADIENT_STOP, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1LinearGradientBrush,
@@ -72,8 +72,11 @@ impl Drop for Bitmap {
 
 // Fields drop in declaration order. Release target-bound brushes and the
 // target before deselecting the bitmap and destroying the memory DC.
+/// Cached highlight gradient brush keyed by its RGB colour.
+type GradientCache = RefCell<Option<((f32, f32, f32), ID2D1LinearGradientBrush)>>;
+
 pub(super) struct Surface {
-    gradient: OnceCell<ID2D1LinearGradientBrush>,
+    gradient: GradientCache,
     ink: ID2D1SolidColorBrush,
     pub shadow: ID2D1SolidColorBrush,
     target: ID2D1DCRenderTarget,
@@ -118,7 +121,7 @@ impl Surface {
             let shadow = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
             Ok(Self {
                 ink,
-                gradient: OnceCell::new(),
+                gradient: RefCell::new(None),
                 shadow,
                 target,
                 bitmap,
@@ -128,36 +131,41 @@ impl Surface {
     }
 
     // Only allocate a gradient for a surface actually showing timed lyrics.
-    fn gradient(&self) -> Result<&ID2D1LinearGradientBrush> {
-        if let Some(g) = self.gradient.get() {
-            return Ok(g);
+    fn gradient(&self, rgb: (f32, f32, f32)) -> Option<ID2D1LinearGradientBrush> {
+        if let Some((cached, brush)) = &*self.gradient.borrow()
+            && *cached == rgb
+        {
+            return Some(brush.clone());
         }
-        let gold = (1., 209. / 255., 102. / 255.);
-        unsafe {
-            let stops = self.CreateGradientStopCollection(
-                &[
-                    D2D1_GRADIENT_STOP {
-                        position: 0.,
-                        color: color(gold, 1.),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.,
-                        color: color(gold, 0.),
-                    },
-                ],
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = self.CreateLinearGradientBrush(
+        let brush = unsafe {
+            let stops = self
+                .CreateGradientStopCollection(
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.,
+                            color: color(rgb, 1.),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.,
+                            color: color(rgb, 0.),
+                        },
+                    ],
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )
+                .ok()?;
+            self.CreateLinearGradientBrush(
                 &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: Vector2::new(0., 0.),
                     endPoint: Vector2::new(1., 0.),
                 },
                 None,
                 &stops,
-            )?;
-            Ok(self.gradient.get_or_init(|| brush))
-        }
+            )
+            .ok()?
+        };
+        *self.gradient.borrow_mut() = Some((rgb, brush.clone()));
+        Some(brush)
     }
 
     pub fn highlight(
@@ -167,6 +175,7 @@ impl Surface {
         width: f32,
         cursor: crate::music::Cursor,
         alpha: f32,
+        rgb: (f32, f32, f32),
     ) {
         unsafe {
             let (mut left, mut top, mut right, mut bottom) = (0., 0., 0., 0.);
@@ -182,7 +191,7 @@ impl Surface {
             {
                 return;
             }
-            let Ok(gradient) = self.gradient() else {
+            let Some(gradient) = self.gradient(rgb) else {
                 return;
             };
             let edge = x + left + (right - left) * cursor.fraction;
@@ -200,7 +209,7 @@ impl Surface {
                 self.DrawTextLayout(
                     origin,
                     layout,
-                    self.ink(color((1., 209. / 255., 102. / 255.), alpha)),
+                    self.ink(color(rgb, alpha)),
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
                 self.PopAxisAlignedClip();
@@ -213,7 +222,7 @@ impl Surface {
                 &clip(hit.top, hit.top + hit.height),
                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
-            self.DrawTextLayout(origin, layout, gradient, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            self.DrawTextLayout(origin, layout, &gradient, D2D1_DRAW_TEXT_OPTIONS_NONE);
             self.PopAxisAlignedClip();
         }
     }
@@ -335,7 +344,7 @@ mod tests {
             fmt.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, 48., 38.)?;
             dw.CreateTextLayout(&wide("MMMM\nMMMM"), &fmt, 240., 112.)?
         };
-        assert!(surface.gradient.get().is_none());
+        assert!(surface.gradient.borrow().is_none());
         let sample = |start| -> Result<[usize; 2]> {
             surface.draw(|s, _, _| {
                 s.highlight(
@@ -348,6 +357,7 @@ mod tests {
                         fraction: 0.5,
                     },
                     1.,
+                    (1.0, 0xD1 as f32 / 255.0, 0x66 as f32 / 255.0),
                 );
                 Ok(())
             })?;

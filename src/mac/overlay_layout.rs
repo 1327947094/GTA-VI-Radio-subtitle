@@ -242,6 +242,13 @@ pub fn card_background_color(rc: &RegionConfig) -> Rgba {
 
 /// RGB of the text shadow: parsed from `shadow_color`, an invalid colour
 /// falls back to the contract default (black).
+/// RGB of the per-word lyric highlight (Windows `highlight_rgb`).
+pub fn highlight_rgb(rc: &RegionConfig) -> (f32, f32, f32) {
+    parse_hex_color(&rc.highlight_color)
+        .or_else(|| parse_hex_color(crate::config::DEFAULT_HIGHLIGHT_COLOR))
+        .unwrap_or((1.0, 209.0 / 255.0, 102.0 / 255.0))
+}
+
 pub fn shadow_rgb(rc: &RegionConfig) -> (f32, f32, f32) {
     parse_hex_color(&rc.shadow_color)
         .or_else(|| parse_hex_color(DEFAULT_SHADOW_COLOR))

@@ -29,6 +29,16 @@ const COL_SETTINGS_TEXT: Color = theme::rgba(0xDF, 0xE7, 0xF2, 1.0);
 const COL_ALERT_ICON: Color = theme::rgba(0xFF, 0x9D, 0x9D, 1.0);
 const COL_INK: Color = theme::rgba(0x21, 0x15, 0x06, 1.0);
 
+/// 解析 `#RRGGBB` 亮起颜色；配置已 sanitize，解析失败时回退默认金色。
+fn parse_highlight_color(hex: &str) -> Color {
+    let s = hex.trim().strip_prefix('#').unwrap_or("");
+    if s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let ch = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0);
+        return theme::rgba(ch(0), ch(2), ch(4), 1.0);
+    }
+    theme::AMBER
+}
+
 fn pill_label(status: &BackendStatus) -> &'static str {
     match status {
         BackendStatus::Idle => "未启动",
@@ -706,6 +716,82 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
             tc_dim,
             draw::ALIGN_LEFT,
             true,
+        );
+    }
+    // 逐字亮起开关 + 亮起颜色色块：开关仿预设 segment，active 时 tint 用
+    // 当前亮起颜色；色块直接填充该颜色。运行中可改，退出/编辑器打开时变暗。
+    {
+        let enabled = !exiting && !ctx.editor_open;
+        let dim = if enabled { 1.0 } else { 0.42 };
+        let hl = parse_highlight_color(&ctx.config.regions.music.highlight_color);
+        let active = ctx.config.regions.music.estimated_highlight;
+        let (x, y, bw, bh) = phys(theme::BTN_HIGHLIGHT, s);
+        let hov = enabled && hover("main.highlight");
+        let tint = if active { hl } else { theme::TEXT1 };
+        let bg_a = if active {
+            0.17
+        } else if hov {
+            0.12
+        } else {
+            0.04
+        };
+        let bd_a = if active {
+            0.48
+        } else if hov {
+            0.22
+        } else {
+            0.12
+        };
+        let ink = if active {
+            theme::mix(hl, theme::WHITE, 0.35)
+        } else {
+            theme::TEXT1
+        };
+        let font = if active {
+            draw::bold(13.0 * s)
+        } else {
+            draw::reg(13.0 * s)
+        };
+        draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(tint, bg_a * dim));
+        draw::stroke_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            16.0 * s,
+            theme::with_a(tint, bd_a * dim),
+            1.0 * s,
+        );
+        draw::draw_text(
+            rt,
+            "逐字亮起",
+            x,
+            y,
+            bw,
+            bh,
+            font,
+            theme::with_a(ink, dim),
+            draw::ALIGN_CENTER,
+            true,
+        );
+        let (x, y, bw, bh) = phys(theme::BTN_HIGHLIGHT_COLOR, s);
+        let hov = enabled && hover("main.highlight.color");
+        let fill = if hov {
+            theme::mix(hl, theme::WHITE, 0.18)
+        } else {
+            hl
+        };
+        draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(fill, dim));
+        draw::stroke_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            16.0 * s,
+            theme::white(if hov { 0.35 } else { 0.18 } * dim),
+            1.0 * s,
         );
     }
     {

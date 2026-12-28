@@ -25,6 +25,19 @@ fn preset_hit_id(preset: config::RecognitionPreset) -> &'static str {
     }
 }
 
+/// 主窗口“亮起颜色”色块点击循环的调色板（`#RRGGBB`）。
+const HIGHLIGHT_PALETTE: [&str; 8] = [
+    "#FFD166", "#FF9F6E", "#FF6B9D", "#7BDDF2", "#9DB7FF", "#8CE99A", "#FFFFFF", "#FFE4A3",
+];
+
+/// 调色板中的下一个颜色；当前值不在表内（编辑器里自定义过）则回到第一个。
+fn next_highlight_color(current: &str) -> &'static str {
+    match HIGHLIGHT_PALETTE.iter().position(|c| c.eq_ignore_ascii_case(current.trim())) {
+        Some(i) => HIGHLIGHT_PALETTE[(i + 1) % HIGHLIGHT_PALETTE.len()],
+        None => HIGHLIGHT_PALETTE[0],
+    }
+}
+
 fn preset_from_hit(id: &str) -> Option<config::RecognitionPreset> {
     match id {
         "main.preset.music" => Some(config::RecognitionPreset::Music),
@@ -255,6 +268,29 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         None,
         busy || exiting,
     ));
+    // 逐字亮起开关 + 亮起颜色：运行中也可改（apply_config 实时生效），
+    // 仅退出中/编辑器打开时不可用（编辑器拥有配置草稿）。
+    let highlight_disabled = exiting || ctx.editor_open;
+    hits.push(scaled_hit(
+        "main.highlight",
+        theme::BTN_HIGHLIGHT,
+        s,
+        "逐字亮起",
+        "segment",
+        Some(&ctx.config.regions.music.highlight_color),
+        Some(ctx.config.regions.music.estimated_highlight),
+        highlight_disabled,
+    ));
+    hits.push(scaled_hit(
+        "main.highlight.color",
+        theme::BTN_HIGHLIGHT_COLOR,
+        s,
+        "亮起颜色",
+        "swatch",
+        Some(&ctx.config.regions.music.highlight_color),
+        None,
+        highlight_disabled,
+    ));
     hits.push(scaled_hit(
         "main.exit",
         theme::BTN_EXIT,
@@ -408,6 +444,8 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     ctx.config.resource_dir.hash(&mut h);
     ctx.config.enabled_kinds.hash(&mut h);
     ctx.config.performance.hash(&mut h);
+    ctx.config.regions.music.estimated_highlight.hash(&mut h);
+    ctx.config.regions.music.highlight_color.hash(&mut h);
     snap.performance.hash(&mut h);
     ctx.resource_import.is_some().hash(&mut h);
     if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).hash(&mut h); }
@@ -587,6 +625,49 @@ fn save_recognition_settings(window: MainWindow<'_>, path: PathBuf, cfg: config:
             ctx.local_error = None;
             ctx.config_stamp = stamp;
         });
+    }
+    refresh_settings(window);
+}
+
+/// 主窗口逐字亮起开关：翻转 music 区域的 estimated_highlight 并保存；
+/// 运行中通过 apply_config 实时生效，不重启核心。
+fn toggle_highlight(window: MainWindow<'_>) {
+    if with_ctx(|ctx| ctx.exiting || ctx.editor_open) {
+        return;
+    }
+    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    cfg.regions.music.estimated_highlight = !cfg.regions.music.estimated_highlight;
+    save_highlight_settings(window, path, cfg);
+}
+
+/// 主窗口亮起颜色色块：在调色板中切到下一个颜色并保存，运行中实时生效。
+fn cycle_highlight_color(window: MainWindow<'_>) {
+    if with_ctx(|ctx| ctx.exiting || ctx.editor_open) {
+        return;
+    }
+    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    cfg.regions.music.highlight_color =
+        next_highlight_color(&cfg.regions.music.highlight_color).to_string();
+    save_highlight_settings(window, path, cfg);
+}
+
+fn save_highlight_settings(window: MainWindow<'_>, path: PathBuf, cfg: config::Config) {
+    if let Err(err) = config::save(&path, &cfg) {
+        with_ctx(|ctx| {
+            ctx.local_error = Some(format!("保存逐字亮起设置失败：{err}"));
+        });
+    } else {
+        let stamp = file_stamp(&path);
+        let running = with_ctx(|ctx| {
+            ctx.config = cfg.clone();
+            ctx.local_error = None;
+            ctx.config_stamp = stamp;
+            matches!(ctx.snapshot.status, BackendStatus::Running)
+        });
+        if running {
+            let backend = with_ctx(|ctx| ctx.backend.clone());
+            backend.apply_config(cfg);
+        }
     }
     refresh_settings(window);
 }
@@ -841,6 +922,8 @@ fn dispatch_click(win: MainWindow<'_>, x: f32, y: f32, drag: impl FnOnce()) {
                     "main.tray" | "main.hide_tray" => hide_to_tray(win),
                     "main.start_stop" | "main.stop" => primary_click(win),
                     "main.settings" => open_settings(win),
+                    "main.highlight" => toggle_highlight(win),
+                    "main.highlight.color" => cycle_highlight_color(win),
                     "main.device" => toggle_dropdown(win),
                     "main.resources.choose" => choose_resource_dir(win),
                     "main.profile" | "main.monitor" => change_performance(win, id == "main.monitor"),
@@ -948,5 +1031,25 @@ mod dropdown_tests {
             assert!(empty.rows.is_empty() && empty.status.is_some());
             assert!(empty.thumb.is_none() && empty.track.is_none());
         }
+    }
+
+    #[test]
+    fn highlight_palette_cycles_and_wraps() {
+        assert_eq!(next_highlight_color("#FFD166"), "#FF9F6E");
+        assert_eq!(next_highlight_color("#ffd166"), "#FF9F6E");
+        assert_eq!(next_highlight_color("#FFE4A3"), "#FFD166");
+        // 走完一整圈回到起点。
+        let mut c = HIGHLIGHT_PALETTE[0];
+        for _ in 0..HIGHLIGHT_PALETTE.len() {
+            c = next_highlight_color(c);
+        }
+        assert_eq!(c, HIGHLIGHT_PALETTE[0]);
+    }
+
+    #[test]
+    fn highlight_palette_unknown_value_resets_to_first() {
+        assert_eq!(next_highlight_color("#123456"), HIGHLIGHT_PALETTE[0]);
+        assert_eq!(next_highlight_color(""), HIGHLIGHT_PALETTE[0]);
+        assert_eq!(next_highlight_color("gold"), HIGHLIGHT_PALETTE[0]);
     }
 }

@@ -188,6 +188,10 @@ pub const BTN_PRESET_MUSIC: (f32, f32, f32, f32) = (232.0, 322.0, 96.0, 58.0);
 pub const BTN_PRESET_GAME: (f32, f32, f32, f32) = (336.0, 322.0, 96.0, 58.0);
 /// “设置”排在两个模式按钮之后（与上一个按钮间距 12 px）。
 pub const BTN_SETTINGS: (f32, f32, f32, f32) = (444.0, 322.0, 132.0, 58.0);
+/// 逐字亮起开关 + 亮起颜色色块：填在“设置”(444..576) 与“隐藏到托盘”(756)
+/// 之间的空档，间距与动作行一致（12 / 8 / 12 px）。
+pub const BTN_HIGHLIGHT: (f32, f32, f32, f32) = (588.0, 322.0, 96.0, 58.0);
+pub const BTN_HIGHLIGHT_COLOR: (f32, f32, f32, f32) = (692.0, 322.0, 52.0, 58.0);
 pub const BTN_EXIT: (f32, f32, f32, f32) = (896.0, 322.0, 108.0, 58.0);
 /// "隐藏到托盘" sits directly left of the exit button with a 12 px gap and
 /// shares its height/baseline. 128 x 58 fits the 16 px tray glyph, a 9 px gap

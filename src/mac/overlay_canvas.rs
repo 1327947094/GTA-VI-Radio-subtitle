@@ -239,20 +239,27 @@ impl Canvas {
 
     /// 绘制一个文本布局块：`(x, y)` 是布局框左上角（顶左坐标），
     /// `rgb` 为文字颜色，`alpha` 为文字自身的不透明度（未乘整窗淡入系数）。
-    pub fn highlight(&self, layout: &TextLayout, x: f32, cursor: crate::music::Cursor, alpha: f32) {
+    pub fn highlight(
+        &self,
+        layout: &TextLayout,
+        x: f32,
+        cursor: crate::music::Cursor,
+        alpha: f32,
+        rgb: (f32, f32, f32),
+    ) {
         use objc2_core_graphics::{CGGradient, CGGradientDrawingOptions, CGTextDrawingMode};
         let Some(space) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })) else {
             return;
         };
         let opacity = (alpha * self.alpha).clamp(0., 1.) as CGFloat;
         let colors = [
-            1.,
-            209. / 255.,
-            102. / 255.,
+            rgb.0 as CGFloat,
+            rgb.1 as CGFloat,
+            rgb.2 as CGFloat,
             opacity,
-            1.,
-            209. / 255.,
-            102. / 255.,
+            rgb.0 as CGFloat,
+            rgb.1 as CGFloat,
+            rgb.2 as CGFloat,
             0.,
         ];
         let Some(gradient) = (unsafe {
@@ -273,7 +280,13 @@ impl Canvas {
                 ty: 0.,
             },
         );
-        CGContext::set_rgb_fill_color(ctx, 1., 209. / 255., 102. / 255., opacity);
+        CGContext::set_rgb_fill_color(
+            ctx,
+            rgb.0 as CGFloat,
+            rgb.1 as CGFloat,
+            rgb.2 as CGFloat,
+            opacity,
+        );
         for (i, row) in layout.lines.iter().enumerate() {
             let range = unsafe { row.line.string_range() };
             let start = cursor.start as isize;

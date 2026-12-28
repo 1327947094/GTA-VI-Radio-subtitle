@@ -120,6 +120,8 @@ pub const DEFAULT_LYRIC_LINES: u32 = 3;
 pub const MIN_LYRIC_LINES: u32 = 1;
 pub const MAX_LYRIC_LINES: u32 = 7;
 pub const DEFAULT_ENABLED_KINDS: [&str; 4] = ["radio", "music", "npc", "police"];
+/// Default per-word lyric highlight colour (the previous hard-coded gold).
+pub const DEFAULT_HIGHLIGHT_COLOR: &str = "#FFD166";
 
 /// Shared card/shadow style defaults (identical for all regions).
 pub const DEFAULT_BACKGROUND_COLOR: &str = "#0B0E17";
@@ -168,6 +170,8 @@ pub struct RegionConfig {
     /// The other regions ignore this value.
     pub lyric_lines: u32,
     pub estimated_highlight: bool,
+    /// Per-word lyric highlight colour, `#RRGGBB` (music region only).
+    pub highlight_color: String,
 }
 
 impl RegionConfig {
@@ -191,6 +195,7 @@ impl RegionConfig {
             shadow_offset_y: DEFAULT_SHADOW_OFFSET_Y,
             lyric_lines: DEFAULT_LYRIC_LINES,
             estimated_highlight: false,
+            highlight_color: DEFAULT_HIGHLIGHT_COLOR.to_string(),
         }
     }
 
@@ -295,6 +300,7 @@ fn sanitize_region(region: &mut RegionConfig, defaults: &RegionConfig) {
         MIN_SHADOW_OFFSET,
         MAX_SHADOW_OFFSET,
     );
+    region.highlight_color = normalize_color(&region.highlight_color, DEFAULT_HIGHLIGHT_COLOR);
     region.lyric_lines = if region.lyric_lines == 0 {
         defaults.lyric_lines
     } else {
@@ -392,6 +398,8 @@ struct RawRegion {
     lyric_lines: Option<u32>,
     #[serde(default)]
     estimated_highlight: Option<bool>,
+    #[serde(default)]
+    highlight_color: Option<String>,
 }
 
 impl RawRegion {
@@ -416,6 +424,7 @@ impl RawRegion {
             shadow_offset_y: self.shadow_offset_y.unwrap_or(defaults.shadow_offset_y),
             lyric_lines: self.lyric_lines.unwrap_or(defaults.lyric_lines),
             estimated_highlight: self.estimated_highlight.unwrap_or(false),
+            highlight_color: self.highlight_color.unwrap_or(defaults.highlight_color),
         }
     }
 }
@@ -625,7 +634,12 @@ pub fn validate_wire(value: &serde_json::Value) -> std::result::Result<(), Strin
                     return Err(format!("regions.{key}.{field} 必须是数字"));
                 }
             }
-            for field in ["color", "background_color", "shadow_color"] {
+            for field in [
+                "color",
+                "background_color",
+                "shadow_color",
+                "highlight_color",
+            ] {
                 if let Some(v) = rmap.get(field)
                     && !v.is_string()
                 {
@@ -1487,6 +1501,23 @@ mod tests {
             serde_json::to_string(&CaptionMode::Bilingual).unwrap(),
             "\"bilingual\""
         );
+    }
+
+    #[test]
+    fn highlight_color_defaults_to_gold_and_sanitizes() {
+        let cfg = Config::default();
+        assert_eq!(cfg.regions.music.highlight_color, DEFAULT_HIGHLIGHT_COLOR);
+        let old: Config = serde_json::from_value(json!({"regions": {"music": {"x": 10}}})).unwrap();
+        assert_eq!(old.regions.music.highlight_color, DEFAULT_HIGHLIGHT_COLOR);
+        let partial: Config =
+            serde_json::from_value(json!({"regions": {"music": {"highlight_color": "#7bddf2"}}}))
+                .unwrap();
+        assert_eq!(partial.regions.music.highlight_color, "#7BDDF2");
+        assert!(validate_wire(&json!({"regions": {"music": {"highlight_color": 7}}})).is_err());
+        let mut bad = Config::default();
+        bad.regions.music.highlight_color = "gold".to_string();
+        bad.sanitize();
+        assert_eq!(bad.regions.music.highlight_color, DEFAULT_HIGHLIGHT_COLOR);
     }
 
     #[test]

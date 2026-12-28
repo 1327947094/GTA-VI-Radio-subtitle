@@ -265,6 +265,14 @@ pub fn card_background_color(rc: &RegionConfig) -> D2D1_COLOR_F {
 
 /// RGB of the text shadow: parsed from `shadow_color`, an invalid colour
 /// falls back to the contract default (black).
+/// RGB of the per-word lyric highlight: parsed from `highlight_color`,
+/// an invalid colour falls back to the default gold.
+pub fn highlight_rgb(rc: &RegionConfig) -> (f32, f32, f32) {
+    parse_hex_color(&rc.highlight_color)
+        .or_else(|| parse_hex_color(crate::config::DEFAULT_HIGHLIGHT_COLOR))
+        .unwrap_or((1.0, 209.0 / 255.0, 102.0 / 255.0))
+}
+
 pub fn shadow_rgb(rc: &RegionConfig) -> (f32, f32, f32) {
     parse_hex_color(&rc.shadow_color)
         .or_else(|| parse_hex_color(DEFAULT_SHADOW_COLOR))
@@ -1302,6 +1310,7 @@ impl Overlay {
         text_w: f32,
         block: &LyricBlock,
         highlight: Option<crate::music::Highlight>,
+        highlight_rgb: (f32, f32, f32),
         rect: LyricBox,
         emphasis: f32,
         exit_fade: f32,
@@ -1338,7 +1347,14 @@ impl Overlay {
             });
             shadow.draw_with_opacity(rt, &block.main.layout, pad_x, 0.0, main_brush, fade);
             if let Some(cursor) = main {
-                rt.highlight(&block.main.layout, pad_x, text_w, cursor, opacity);
+                rt.highlight(
+                    &block.main.layout,
+                    pad_x,
+                    text_w,
+                    cursor,
+                    opacity,
+                    highlight_rgb,
+                );
             }
             if let Some((sec, sec_scale, _, gap)) = sec_state {
                 let sec_alpha = FOCUS_SECONDARY_ALPHA * e * fade;
@@ -1359,7 +1375,7 @@ impl Overlay {
                     });
                     shadow.draw_with_opacity(rt, &sec.layout, pad_x, 0.0, sec_brush, fade);
                     if let Some(cursor) = secondary {
-                        rt.highlight(&sec.layout, pad_x, text_w, cursor, sec_alpha);
+                        rt.highlight(&sec.layout, pad_x, text_w, cursor, sec_alpha, highlight_rgb);
                     }
                 }
             }
@@ -1626,6 +1642,7 @@ impl Overlay {
                     text_w,
                     block,
                     frame.highlight_for(slot),
+                    highlight_rgb(rc),
                     rect,
                     emphasis,
                     exit_fade,

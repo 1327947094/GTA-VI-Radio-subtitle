@@ -13,8 +13,8 @@ use super::OverlayFonts;
 use super::overlay_canvas::{Canvas, TextLayout};
 use super::overlay_layout::{
     FOCUS_SECONDARY_ALPHA, LyricBox, Rgba, ShadowSample, card_background_color, color,
-    compose_lyric, lyric_adaptive_scale, lyric_emphasis, lyric_main_alpha, lyric_role_scale,
-    lyric_slot_layout, music_placeholder, region_rgb, shadow_rgb, shadow_samples,
+    compose_lyric, highlight_rgb, lyric_adaptive_scale, lyric_emphasis, lyric_main_alpha,
+    lyric_role_scale, lyric_slot_layout, music_placeholder, region_rgb, shadow_rgb, shadow_samples,
 };
 use crate::font::Weight;
 
@@ -302,6 +302,7 @@ fn draw_lyric_block(
     text_w: f32,
     block: &LyricBlock,
     highlight: Option<crate::music::Highlight>,
+    highlight_rgb: (f32, f32, f32),
     rect: LyricBox,
     emphasis: f32,
     exit_fade: f32,
@@ -350,7 +351,7 @@ fn draw_lyric_block(
         fade,
     );
     if let Some(cursor) = main {
-        canvas.highlight(&block.main, pad_x, cursor, main_brush_alpha);
+        canvas.highlight(&block.main, pad_x, cursor, main_brush_alpha, highlight_rgb);
     }
     canvas.restore();
 
@@ -365,7 +366,7 @@ fn draw_lyric_block(
             let dim = if secondary.is_some() { 0.6 } else { 1. };
             shadow.draw_with_opacity(canvas, sec, pad_x, 0.0, rgb, sec_alpha * dim, fade);
             if let Some(cursor) = secondary {
-                canvas.highlight(sec, pad_x, cursor, sec_alpha);
+                canvas.highlight(sec, pad_x, cursor, sec_alpha, highlight_rgb);
             }
             canvas.restore();
         }
@@ -590,6 +591,7 @@ pub fn draw_music(
             text_w,
             block,
             frame.highlight_for(slot),
+            highlight_rgb(rc),
             rect,
             emphasis,
             exit_fade,
