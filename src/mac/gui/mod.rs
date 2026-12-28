@@ -85,31 +85,31 @@ impl Cli {
             };
             match name {
                 "--app-dir" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.app_dir = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.app_dir = Some(PathBuf::from(v));
                     }
                 }
                 "--config" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.config = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.config = Some(PathBuf::from(v));
                     }
                 }
                 "--manifest" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.manifest = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.manifest = Some(PathBuf::from(v));
                     }
                 }
                 "--core" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.core = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.core = Some(PathBuf::from(v));
                     }
                 }
                 "--device-id" => cli.device_id = take_value(inline, &mut i),
@@ -215,7 +215,14 @@ mod tests {
 
     #[test]
     fn parses_core_override_and_device_flags() {
-        let cli = Cli::parse(&os(&["--core", "x", "--device-id", "id-1", "--device-label=Speakers", "-v"]));
+        let cli = Cli::parse(&os(&[
+            "--core",
+            "x",
+            "--device-id",
+            "id-1",
+            "--device-label=Speakers",
+            "-v",
+        ]));
         assert_eq!(cli.core, Some(PathBuf::from("x")));
         assert_eq!(cli.device_id.as_deref(), Some("id-1"));
         assert_eq!(cli.device_label.as_deref(), Some("Speakers"));

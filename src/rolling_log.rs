@@ -24,7 +24,14 @@ pub fn timestamp() -> String {
                 return "UTC unavailable".into();
             }
             let t = t.assume_init();
-            (t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec)
+            (
+                t.tm_year + 1900,
+                t.tm_mon + 1,
+                t.tm_mday,
+                t.tm_hour,
+                t.tm_min,
+                t.tm_sec,
+            )
         }
     };
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
@@ -45,7 +52,11 @@ fn backup(path: &Path, n: u8) -> PathBuf {
 
 fn rotate(path: &Path) -> io::Result<()> {
     for n in (1..=3).rev() {
-        let from = if n == 1 { path.to_owned() } else { backup(path, n - 1) };
+        let from = if n == 1 {
+            path.to_owned()
+        } else {
+            backup(path, n - 1)
+        };
         if from.try_exists()? {
             fs::rename(from, backup(path, n))?;
         }
@@ -60,15 +71,31 @@ impl RollingLog {
             Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
             Err(e) => return Err(e),
         };
-        if len > 0 && (new_session || len + 128 >= LIMIT) { rotate(&path)?; }
-        let mut log = Self { path, file: None, size: 0, limit: LIMIT };
+        if len > 0 && (new_session || len + 128 >= LIMIT) {
+            rotate(&path)?;
+        }
+        let mut log = Self {
+            path,
+            file: None,
+            size: 0,
+            limit: LIMIT,
+        };
         log.reopen()?;
         Ok(log)
     }
 
     fn reopen(&mut self) -> io::Result<()> {
-        let mut file = OpenOptions::new().create(true).append(true).open(&self.path)?;
-        writeln!(file, "[{}] VeyraSub {} pid={}", timestamp(), env!("CARGO_PKG_VERSION"), std::process::id())?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        writeln!(
+            file,
+            "[{}] VeyraSub {} pid={}",
+            timestamp(),
+            env!("CARGO_PKG_VERSION"),
+            std::process::id()
+        )?;
         self.size = file.metadata()?.len();
         self.file = Some(file);
         Ok(())
@@ -81,7 +108,10 @@ impl RollingLog {
                 rotate(&self.path)?;
                 self.reopen()?;
             }
-            let file = self.file.as_mut().ok_or_else(|| io::Error::other("log closed"))?;
+            let file = self
+                .file
+                .as_mut()
+                .ok_or_else(|| io::Error::other("log closed"))?;
             file.write_all(chunk)?;
             self.size += chunk.len() as u64;
         }
@@ -96,7 +126,9 @@ fn log_rotation_keeps_three_generations_and_previous_session() {
     let path = root.join("core.log");
     let mut log = RollingLog::open(path.clone(), false).unwrap();
     log.limit = 200;
-    for i in 0..5 { log.append(&[b'0' + i; 100]).unwrap(); }
+    for i in 0..5 {
+        log.append(&[b'0' + i; 100]).unwrap();
+    }
     drop(log);
     drop(RollingLog::open(path.clone(), true).unwrap());
     for n in 1..=3 {

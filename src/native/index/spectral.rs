@@ -76,7 +76,7 @@ impl Bank {
         table.read_exact(&mut data)?;
         let mut entries = Vec::with_capacity(meta.tracks);
         let (mut prev, mut end) = (0, 0u64);
-        for row in data.chunks_exact(12) {
+        for row in data.as_chunks::<12>().0 {
             let id = u32::from_le_bytes(row[..4].try_into()?);
             let offset = u32::from_le_bytes(row[4..8].try_into()?);
             let len = u32::from_le_bytes(row[8..].try_into()?);

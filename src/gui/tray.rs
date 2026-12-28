@@ -10,17 +10,17 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::OnceLock;
 
-use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, PostMessageW,
-    RegisterWindowMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, HICON, MF_SEPARATOR,
-    MF_STRING, SM_CXSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetSystemMetrics, HICON, MF_SEPARATOR,
+    MF_STRING, PostMessageW, RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow,
+    SetMenuDefaultItem, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP,
+    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
 };
+use windows::core::w;
 
 /// Callback message the shell posts to the main window for this icon.
 /// Distinct from `WM_APP_DESTROY` (`WM_APP + 0x51`) in `main_window`.
@@ -43,21 +43,13 @@ static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 pub fn taskbar_created_message() -> u32 {
     *TASKBAR_CREATED.get_or_init(|| unsafe {
         let id = RegisterWindowMessageW(w!("TaskbarCreated"));
-        if id != 0 {
-            id
-        } else {
-            u32::MAX
-        }
+        if id != 0 { id } else { u32::MAX }
     })
 }
 
 fn icon_size() -> i32 {
     let cx = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    if cx > 0 {
-        cx
-    } else {
-        16
-    }
+    if cx > 0 { cx } else { 16 }
 }
 
 static TRAY_HICON: OnceLock<isize> = OnceLock::new();
@@ -146,7 +138,12 @@ fn show_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW as usize, w!("显示主窗口"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_CAPTIONS as usize, w!("显示 / 隐藏字幕"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_TOGGLE_CAPTIONS as usize,
+            w!("显示 / 隐藏字幕"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, w!(""));
         let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("退出 VeyraSub"));
         let _ = SetMenuDefaultItem(menu, CMD_SHOW, 0);

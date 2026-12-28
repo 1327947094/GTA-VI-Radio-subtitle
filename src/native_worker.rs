@@ -1,6 +1,6 @@
-mod resample;
 mod backlog;
 mod monitor;
+mod resample;
 use crate::config::PerformanceSettings;
 
 #[cfg(test)]
@@ -17,7 +17,8 @@ fn failed_open_reports_exit_and_retry_can_stop() {
         stop.clone(),
         out,
         rx,
-    ).unwrap();
+    )
+    .unwrap();
     assert!(matches!(
         events.recv_timeout(Duration::from_secs(2)),
         Ok(AppEvent::WorkerStarting)
@@ -55,7 +56,9 @@ fn replay_capture_packets() {
     let filtered =
         std::env::temp_dir().join(format!("veyrasub-replay-{}.json", std::process::id()));
     crate::manifest::prepare_selected(&source, &filtered, &crate::config::RegionKey::ALL).unwrap();
-    assert!(crate::native_compatible(&serde_json::from_slice(&std::fs::read(&filtered).unwrap()).unwrap()));
+    assert!(crate::native_compatible(
+        &serde_json::from_slice(&std::fs::read(&filtered).unwrap()).unwrap()
+    ));
     let profile = std::env::var("VEYRA_TEST_PROFILE").unwrap_or_else(|_| "balanced".into());
     let settings = PerformanceSettings {
         monitor: true,
@@ -88,8 +91,10 @@ fn replay_capture_packets() {
                 continue;
             }
             let samples = bytes
-                .chunks_exact(4)
-                .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| f32::from_le_bytes(*v))
                 .collect();
             tx.send(AudioPacket {
                 dropped_frames: if burst && i == 5502 { 960 } else { 0 },
@@ -153,13 +158,13 @@ fn replay_capture_packets() {
             AppEvent::Music(None) if burst && (5500..5600).contains(&sent) => {
                 panic!("short queue loss cleared the song");
             }
-            AppEvent::Music(None) => { lyrics.clear(); }
+            AppEvent::Music(None) => {
+                lyrics.clear();
+            }
             AppEvent::Caption(Some(c)) if c.source_kind == "police" && c.has_translation => {
                 police += 1;
-                if (5900..6300).contains(&sent) {
-                    if c.translation.contains("空中支援") {
-                        air_support.get_or_insert(sent);
-                    }
+                if (5900..6300).contains(&sent) && c.translation.contains("空中支援") {
+                    air_support.get_or_insert(sent);
                 }
             }
             _ => {}
@@ -177,7 +182,10 @@ fn replay_capture_packets() {
     if burst {
         assert!(held_song, "no lyric update after short queue loss");
     }
-    assert!(air_support.is_some_and(|t| t <= 6025), "first air support: {air_support:?}");
+    assert!(
+        air_support.is_some_and(|t| t <= 6025),
+        "first air support: {air_support:?}"
+    );
 }
 use crate::{
     AppEvent,
@@ -212,13 +220,22 @@ impl Performance {
     fn report(&mut self) -> String {
         self.queries_us.sort_unstable();
         let count = self.queries_us.len();
-        let p95 = self.queries_us.get((count * 95).div_ceil(100).saturating_sub(1))
-            .copied().unwrap_or(0);
+        let p95 = self
+            .queries_us
+            .get((count * 95).div_ceil(100).saturating_sub(1))
+            .copied()
+            .unwrap_or(0);
         let msg = format!(
             "识别统计：查询批次={count}，P95={:.1}ms，峰值音频积压={:.1}ms，音频重置={}，警频分声道初查={}，补查={}，分级跳过={}，合并包={}，队列丢帧={}，短缺口补齐={}",
-            p95 as f64 / 1000., self.peak_lag_us as f64 / 1000., self.resets,
-            self.stats.police_probes, self.stats.rescues, self.stats.skipped,
-            self.merged, self.dropped_frames, self.bridged,
+            p95 as f64 / 1000.,
+            self.peak_lag_us as f64 / 1000.,
+            self.resets,
+            self.stats.police_probes,
+            self.stats.rescues,
+            self.stats.skipped,
+            self.merged,
+            self.dropped_frames,
+            self.bridged,
         );
         self.queries_us.clear();
         self.stats = QueryStats::default();
@@ -256,13 +273,21 @@ struct WorkerEvents {
 }
 
 impl WorkerEvents {
-    fn send(&self, event: AppEvent) -> std::result::Result<(), std::sync::mpsc::SendError<AppEvent>> {
+    // SendError carries the unsent AppEvent; boxing it would change every
+    // call site for a cold error path (receiver already gone).
+    #[allow(clippy::result_large_err)]
+    fn send(
+        &self,
+        event: AppEvent,
+    ) -> std::result::Result<(), std::sync::mpsc::SendError<AppEvent>> {
         if matches!(event, AppEvent::WorkerReady { .. }) {
             self.ready.set(Some(std::time::Instant::now()));
         }
         let wake = !matches!(event, AppEvent::AudioSent { .. } | AppEvent::WorkerLog(_));
         self.tx.send(event)?;
-        if wake { self.overlay.unpark(); }
+        if wake {
+            self.overlay.unpark();
+        }
         Ok(())
     }
 }
@@ -271,15 +296,20 @@ fn guarded_run(f: impl FnOnce() -> Result<()>) -> std::result::Result<(), String
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
         Ok(result) => result.map_err(|e| e.to_string()),
         Err(payload) => {
-            let msg = payload.downcast_ref::<String>().map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("未知异常");
+            let msg = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("未知异常");
             Err(format!("识别线程发生内部错误：{msg}"))
         }
     }
 }
 
 fn retry_delay(failures: &mut u32, healthy: Duration) -> Duration {
-    if healthy >= Duration::from_secs(60) { *failures = 0; }
+    if healthy >= Duration::from_secs(60) {
+        *failures = 0;
+    }
     let seconds = (2u64 << (*failures).min(4)).min(30);
     *failures = failures.saturating_add(1);
     Duration::from_secs(seconds)
@@ -295,8 +325,17 @@ fn packet_accounting_does_not_wake_idle_overlay_but_captions_do() {
         thread::park_timeout(Duration::from_secs(3));
         start.elapsed()
     });
-    let events = WorkerEvents { tx, overlay: waiting.recv().unwrap(), ready: std::cell::Cell::new(None) };
-    events.send(AppEvent::AudioSent { epoch: 1, bytes: 16 }).unwrap();
+    let events = WorkerEvents {
+        tx,
+        overlay: waiting.recv().unwrap(),
+        ready: std::cell::Cell::new(None),
+    };
+    events
+        .send(AppEvent::AudioSent {
+            epoch: 1,
+            bytes: 16,
+        })
+        .unwrap();
     thread::sleep(Duration::from_millis(20));
     assert!(!waiter.is_finished());
     events.send(AppEvent::Caption(None)).unwrap();
@@ -305,11 +344,21 @@ fn packet_accounting_does_not_wake_idle_overlay_but_captions_do() {
 
 #[test]
 fn worker_panic_is_reported_and_retry_delay_resets() {
-    assert!(guarded_run(|| panic!("worker-test")).unwrap_err().contains("worker-test"));
+    assert!(
+        guarded_run(|| panic!("worker-test"))
+            .unwrap_err()
+            .contains("worker-test")
+    );
     assert!(guarded_run(|| Ok(())).is_ok());
     let mut count = 0;
-    assert_eq!([0; 6].map(|_| retry_delay(&mut count, Duration::ZERO).as_secs()), [2,4,8,16,30,30]);
-    assert_eq!(retry_delay(&mut count, Duration::from_secs(60)).as_secs(), 2);
+    assert_eq!(
+        [0; 6].map(|_| retry_delay(&mut count, Duration::ZERO).as_secs()),
+        [2, 4, 8, 16, 30, 30]
+    );
+    assert_eq!(
+        retry_delay(&mut count, Duration::from_secs(60)).as_secs(),
+        2
+    );
 }
 
 pub fn spawn(
@@ -334,13 +383,21 @@ pub fn spawn(
                     break;
                 }
                 events.ready.set(None);
-                let result = guarded_run(|| run(path.clone(), music_only, settings, &stop, &events, &audio));
+                let result =
+                    guarded_run(|| run(path.clone(), music_only, settings, &stop, &events, &audio));
                 clear(&events);
                 let Err(e) = result else { break };
-                if stop.load(Ordering::Relaxed) { break; }
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let ready = events.ready.take();
-                let delay = retry_delay(&mut failures, ready.map_or(Duration::ZERO, |t| t.elapsed()));
-                let phase = if ready.is_some() { "识别中断" } else { "资源加载失败" };
+                let delay =
+                    retry_delay(&mut failures, ready.map_or(Duration::ZERO, |t| t.elapsed()));
+                let phase = if ready.is_some() {
+                    "识别中断"
+                } else {
+                    "资源加载失败"
+                };
                 let detail = format!("{phase}，{} 秒后重试：{e}", delay.as_secs());
                 let _ = events.send(AppEvent::WorkerError(detail.clone()));
                 if events.send(AppEvent::WorkerExited { detail }).is_err() {
@@ -403,7 +460,9 @@ fn run(
     let mut since_report = std::time::Instant::now();
     let mut pending = None;
     while !stop.load(Ordering::Relaxed) {
-        let mut p = match pending.take().map(Ok)
+        let mut p = match pending
+            .take()
+            .map(Ok)
             .unwrap_or_else(|| audio.recv_timeout(Duration::from_millis(30)))
         {
             Ok(p) => p,
@@ -417,7 +476,9 @@ fn run(
             return Err("incomplete capture frame".into());
         }
         #[cfg(not(test))]
-        let backlog = crate::audio::qpc_now_us().saturating_sub(backlog::end_us(&p)).max(0) as u64;
+        let backlog = crate::audio::qpc_now_us()
+            .saturating_sub(backlog::end_us(&p))
+            .max(0) as u64;
         #[cfg(test)]
         let backlog = if burst && (54_000_000..62_000_000).contains(&p.playout_us) {
             lag.max(400_000)
@@ -475,7 +536,9 @@ fn run(
                 m.observe(&row);
             }
             #[cfg(test)]
-            if row.channel == "police_unified" && row.cues.iter().any(|c| c.translation.contains("空中支援")) {
+            if row.channel == "police_unified"
+                && row.cues.iter().any(|c| c.translation.contains("空中支援"))
+            {
                 let at = origin + micros(row.end_sample as f64 / RATE as f64);
                 if (59_000_000..63_000_000).contains(&at) {
                     first_air_us.get_or_insert(at);
@@ -493,7 +556,9 @@ fn run(
                 m.record(us);
             }
         }
-        if let Some(m) = &mut monitor && m.due() {
+        if let Some(m) = &mut monitor
+            && m.due()
+        {
             events.send(AppEvent::Performance(m.summary(backlog, policy.current)))?;
         }
         if since_report.elapsed() >= Duration::from_secs(30) || perf.queries_us.len() >= 1024 {
@@ -511,7 +576,10 @@ fn run(
             peak = peak.max(lag);
         }
         for &bytes in &batch.bytes[..batch.count] {
-            events.send(AppEvent::AudioSent { epoch: p.epoch, bytes })?;
+            events.send(AppEvent::AudioSent {
+                epoch: p.epoch,
+                bytes,
+            })?;
         }
     }
     #[cfg(test)]
@@ -611,7 +679,10 @@ impl Display {
             // duplicate A on the card when the previous snapshot was A.
             for cue in row.cues {
                 let until = deadline.min(now + cue.end - position);
-                events.send(AppEvent::Caption(Some(police_caption(cue, origin + micros(until)))))?;
+                events.send(AppEvent::Caption(Some(police_caption(
+                    cue,
+                    origin + micros(until),
+                ))))?;
             }
         } else if !row.cues.is_empty() {
             let kind = &row.channel;
@@ -658,7 +729,11 @@ impl Display {
 fn police_caption(cue: veyra_dsp::native::Cue, valid_until_us: i64) -> CaptionEvent {
     let has_translation = !cue.translation.trim().is_empty() && cue.translation != cue.source;
     CaptionEvent {
-        translation: if has_translation { cue.translation } else { cue.source.clone() },
+        translation: if has_translation {
+            cue.translation
+        } else {
+            cue.source.clone()
+        },
         source: cue.source,
         has_translation,
         valid_until_us,
@@ -672,15 +747,29 @@ fn overlapping_police_snapshots_do_not_repeat_shared_cues() {
     use crate::config::{Config, RegionKey};
     let mut state = crate::caption::CaptionState::new();
     let cfg = Config::default();
-    for (at, lines) in [(0, vec!["A"]), (250_000, vec!["A", "B"]), (500_000, vec!["B"])] {
+    for (at, lines) in [
+        (0, vec!["A"]),
+        (250_000, vec!["A", "B"]),
+        (500_000, vec!["B"]),
+    ] {
         for text in lines {
             let cue = veyra_dsp::native::Cue {
-                start: 0., end: 1., source: text.into(), translation: String::new(), speaker: String::new(),
+                start: 0.,
+                end: 1.,
+                source: text.into(),
+                translation: String::new(),
+                speaker: String::new(),
             };
             state.on_event(Some(police_caption(cue, 800_000)), at, &cfg);
         }
     }
-    assert_eq!(state.active_for(RegionKey::Police).unwrap().content.main, "A\nB");
+    assert_eq!(
+        state.active_for(RegionKey::Police).unwrap().content.main,
+        "A\nB"
+    );
     state.tick(1_000_000, &cfg);
-    assert_eq!(state.active_for(RegionKey::Police).unwrap().content.main, "B");
+    assert_eq!(
+        state.active_for(RegionKey::Police).unwrap().content.main,
+        "B"
+    );
 }

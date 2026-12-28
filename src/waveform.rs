@@ -19,7 +19,7 @@ pub unsafe extern "C" fn veyra_zero_phase_v1(
     let sos = unsafe { slice::from_raw_parts(coeff, 18) };
     for _ in 0..2 {
         let mut level = x[0];
-        for b in sos.chunks_exact(6) {
+        for b in sos.as_chunks::<6>().0 {
             // Initialize this section at its steady response to the endpoint.
             let dc = level * (b[0] + b[1] + b[2]) / (1. + b[4] + b[5]);
             let mut z0 = dc - b[0] * level;
@@ -106,7 +106,7 @@ pub unsafe extern "C" fn veyra_bandpass_v1(
     let mut prev = 0.;
     for (&sample, result) in input.iter().zip(dst) {
         let mut v = sample;
-        for (b, z) in sos.chunks_exact(6).zip(&mut state) {
+        for (b, z) in sos.as_chunks::<6>().0.iter().zip(&mut state) {
             let y = b[0] * v + z[0];
             z[0] = (b[1] * v - b[4] * y) + z[1];
             z[1] = b[2] * v - b[5] * y;
@@ -324,7 +324,12 @@ pub unsafe extern "C" fn veyra_overlap_v1(src: *const f64, frames: usize, out: *
     let out = unsafe { slice::from_raw_parts_mut(out, frames * 256) };
     out.fill(0);
     let mut contrast = vec![0.; src.len()];
-    for (row, dst) in src.chunks_exact(256).zip(contrast.chunks_exact_mut(256)) {
+    for (row, dst) in src
+        .as_chunks::<256>()
+        .0
+        .iter()
+        .zip(contrast.as_chunks_mut::<256>().0.iter_mut())
+    {
         let mut sum: f64 = (-6..=6).map(|i| row[reflect(i, 256)]).sum();
         for j in 0..256 {
             if j > 0 {

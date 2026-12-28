@@ -20,16 +20,21 @@ use std::rc::{Rc, Weak};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationActivationOptions, NSApplicationDelegate,
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSCursor, NSEvent, NSEventModifierFlags,
-    NSGraphicsContext, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSScreen,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
-use objc2_core_foundation::{CFRetained, CGRect, CGPoint, CGSize};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy,
+    NSApplicationDelegate, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSCursor,
+    NSEvent, NSEventModifierFlags, NSGraphicsContext, NSMenu, NSMenuItem, NSPasteboard,
+    NSPasteboardTypeString, NSRunningApplication, NSScreen, NSTrackingArea, NSTrackingAreaOptions,
+    NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGContext, CGImage, CGInterpolationQuality};
-use objc2_foundation::{NSNotification, NSTimer, NSArray, NSObject, NSRunLoop, NSRunLoopCommonModes, NSString};
+use objc2_foundation::{
+    NSArray, NSNotification, NSObject, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
+};
 
 use super::draw::Target;
 use super::theme;
@@ -65,10 +70,7 @@ pub enum UiEvent {
     /// 定时器触发（默认每 80ms；见 [`WindowOptions::timer_ms`]）。对应 `WM_TIMER`。
     Tick,
     /// 鼠标移动（物理像素，左上原点）。对应 `WM_MOUSEMOVE`（未按键）。
-    MouseMove {
-        x: f32,
-        y: f32,
-    },
+    MouseMove { x: f32, y: f32 },
     /// 鼠标离开窗口客户区。对应 `WM_MOUSELEAVE`（`TrackMouseEvent(TME_LEAVE)`）。
     MouseLeave,
     /// 鼠标按下。`click_count` 同 `NSEvent.clickCount`（1=单击，2=双击）。
@@ -96,12 +98,7 @@ pub enum UiEvent {
     },
     /// 滚轮/触控板纵向滚动。`dy` 是 **步数**（正 = 向上滚，一次一格 = 1.0；
     /// 触控板/高精度滚轮按累积像素折算成 ±1 的整数步）。对应 `WM_MOUSEWHEEL`。
-    Scroll {
-        x: f32,
-        y: f32,
-        dy: f32,
-        mods: Mods,
-    },
+    Scroll { x: f32, y: f32, dy: f32, mods: Mods },
     /// 键按下。`key_code` 是 macOS 虚拟键码（`NSEvent.keyCode`，如 Esc=53、Return=36/76、
     /// Tab=48、Delete(前向)=117、Backspace=51、方向键 123/124/125/126、Home=115、End=119、
     /// PageUp=116、PageDown=121），`chars` 是已解码的字符（可能为空串或控制字符）。
@@ -122,11 +119,7 @@ pub enum UiEvent {
     SelectAll,
     /// 窗口内容区尺寸/缩放变化（`width`/`height` 为逻辑点，`scale` 为 backing scale）。
     /// 收到后调用 [`MacWindow::resize_target`] 重建位图并重绘。对应 `WM_SIZE` / `WM_DPICHANGED`。
-    Resize {
-        width: f32,
-        height: f32,
-        scale: f32,
-    },
+    Resize { width: f32, height: f32, scale: f32 },
     /// 窗口成为/失去 key 窗口（键盘焦点）。对应 `WM_ACTIVATE` / `WM_SETFOCUS` / `WM_KILLFOCUS`。
     FocusChanged(bool),
     /// 用户点了窗口关闭按钮 / 按了 ⌘W（`windowShouldClose:` 已被拦截，窗口不会自动关闭）。
@@ -164,13 +157,18 @@ pub struct ScreenRect {
 
 impl ScreenRect {
     fn from_nsrect(r: CGRect) -> ScreenRect {
-        ScreenRect { x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height }
+        ScreenRect {
+            x: r.origin.x,
+            y: r.origin.y,
+            width: r.size.width,
+            height: r.size.height,
+        }
     }
 }
 
 /// 主屏的可见工作区（`NSScreen.visibleFrame`：扣掉菜单栏和 Dock，点坐标）。
 pub fn main_work_area() -> ScreenRect {
-    match MainThreadMarker::new().and_then(|mtm| NSScreen::mainScreen(mtm)) {
+    match MainThreadMarker::new().and_then(NSScreen::mainScreen) {
         Some(screen) => ScreenRect::from_nsrect(screen.visibleFrame()),
         None => ScreenRect::default(),
     }
@@ -178,7 +176,7 @@ pub fn main_work_area() -> ScreenRect {
 
 /// 主屏的完整 frame（点坐标）。
 pub fn main_screen_bounds() -> ScreenRect {
-    match MainThreadMarker::new().and_then(|mtm| NSScreen::mainScreen(mtm)) {
+    match MainThreadMarker::new().and_then(NSScreen::mainScreen) {
         Some(screen) => ScreenRect::from_nsrect(screen.frame()),
         None => ScreenRect::default(),
     }
@@ -187,7 +185,7 @@ pub fn main_screen_bounds() -> ScreenRect {
 /// 主屏的 backingScaleFactor（Retina 通常为 2.0；没有屏幕时为 1.0）。
 pub fn main_screen_scale() -> f32 {
     MainThreadMarker::new()
-        .and_then(|mtm| NSScreen::mainScreen(mtm))
+        .and_then(NSScreen::mainScreen)
         .map(|s| s.backingScaleFactor() as f32)
         .filter(|s| s.is_finite() && *s > 0.0)
         .unwrap_or(1.0)
@@ -211,7 +209,8 @@ pub fn set_hand_cursor(hand: bool) {
 pub fn clipboard_text() -> Option<String> {
     let pb = NSPasteboard::generalPasteboard();
     // SAFETY: NSPasteboardTypeString 是 AppKit 的全局常量（extern static）。
-    pb.stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
+    pb.stringForType(unsafe { NSPasteboardTypeString })
+        .map(|s| s.to_string())
 }
 
 /// 写剪贴板纯文本。
@@ -285,7 +284,12 @@ impl Default for WindowOptions {
 impl WindowOptions {
     /// 无边框窗口（自绘标题栏），不可调整大小，80ms tick，轮询热键。
     pub fn borderless(logical_w: u32, logical_h: u32, title: &str) -> WindowOptions {
-        WindowOptions { logical_w, logical_h, title: title.to_string(), ..WindowOptions::default() }
+        WindowOptions {
+            logical_w,
+            logical_h,
+            title: title.to_string(),
+            ..WindowOptions::default()
+        }
     }
 
     /// 标准标题栏窗口，可调整大小，**不**轮询热键，33ms tick。
@@ -338,6 +342,8 @@ impl WindowOptions {
 // 内部：窗口状态
 // ---------------------------------------------------------------------------
 
+type EventHandler = Box<dyn FnMut(&MacWindow, UiEvent)>;
+
 struct WindowInner {
     mtm: MainThreadMarker,
     window: RefCell<Option<Retained<VeyraWindow>>>,
@@ -345,7 +351,7 @@ struct WindowInner {
     delegate: RefCell<Option<Retained<WindowDelegate>>>,
     timer: RefCell<Option<Retained<NSTimer>>>,
     timer_target: RefCell<Option<Retained<TimerTarget>>>,
-    handler: RefCell<Option<Box<dyn FnMut(&MacWindow, UiEvent)>>>,
+    handler: RefCell<Option<EventHandler>>,
     queue: RefCell<VecDeque<UiEvent>>,
     depth: Cell<u32>,
     closed: Cell<bool>,
@@ -358,7 +364,12 @@ struct WindowInner {
 
 impl WindowInner {
     fn scale(&self) -> f32 {
-        let s = self.window.borrow().as_ref().map(|w| w.backingScaleFactor() as f32).unwrap_or(1.0);
+        let s = self
+            .window
+            .borrow()
+            .as_ref()
+            .map(|w| w.backingScaleFactor() as f32)
+            .unwrap_or(1.0);
         if s.is_finite() && s > 0.0 { s } else { 1.0 }
     }
 
@@ -375,11 +386,16 @@ impl WindowInner {
     fn content_px(&self) -> (u32, u32) {
         let (w, h) = self.content_points();
         let s = self.scale() as f64;
-        (((w * s).round().max(1.0)) as u32, ((h * s).round().max(1.0)) as u32)
+        (
+            ((w * s).round().max(1.0)) as u32,
+            ((h * s).round().max(1.0)) as u32,
+        )
     }
 
     fn make_handle(this: &Rc<WindowInner>) -> MacWindow {
-        MacWindow { inner: Rc::clone(this) }
+        MacWindow {
+            inner: Rc::clone(this),
+        }
     }
 
     /// 入队并（若当前不在派发中）同步派发给 handler。`Rc<WindowInner>` 便于在
@@ -398,7 +414,14 @@ impl WindowInner {
     fn post_resize(this: &Rc<WindowInner>) {
         let (w, h) = this.content_points();
         let scale = this.scale();
-        WindowInner::post(this, UiEvent::Resize { width: w as f32, height: h as f32, scale });
+        WindowInner::post(
+            this,
+            UiEvent::Resize {
+                width: w as f32,
+                height: h as f32,
+                scale,
+            },
+        );
     }
 }
 
@@ -418,7 +441,11 @@ fn clone_cf<T: objc2_core_foundation::Type>(value: &CFRetained<T>) -> CFRetained
 }
 
 fn view_inner(view: &CanvasView) -> Option<Rc<WindowInner>> {
-    view.ivars().inner.borrow().as_ref().and_then(|w| w.upgrade())
+    view.ivars()
+        .inner
+        .borrow()
+        .as_ref()
+        .and_then(|w| w.upgrade())
 }
 
 fn mods_from(flags: NSEventModifierFlags) -> Mods {
@@ -627,7 +654,10 @@ impl CanvasView {
     }
 
     fn current_scale(&self) -> f32 {
-        let s = self.window().map(|w| w.backingScaleFactor() as f32).unwrap_or(1.0);
+        let s = self
+            .window()
+            .map(|w| w.backingScaleFactor() as f32)
+            .unwrap_or(1.0);
         if s.is_finite() && s > 0.0 { s } else { 1.0 }
     }
 
@@ -640,7 +670,9 @@ impl CanvasView {
     }
 
     fn on_mouse(&self, event: &NSEvent, button: MouseButton, phase: MousePhase) {
-        let Some(inner) = view_inner(self) else { return };
+        let Some(inner) = view_inner(self) else {
+            return;
+        };
         if phase == MousePhase::Down {
             if let Some(w) = self.window() {
                 let _ = w.makeFirstResponder(Some(self));
@@ -655,8 +687,20 @@ impl CanvasView {
         let mods = mods_from(event.modifierFlags());
         let click_count = event.clickCount() as i32;
         let ev = match phase {
-            MousePhase::Down => UiEvent::MouseDown { button, x, y, click_count, mods },
-            MousePhase::Up => UiEvent::MouseUp { button, x, y, click_count, mods },
+            MousePhase::Down => UiEvent::MouseDown {
+                button,
+                x,
+                y,
+                click_count,
+                mods,
+            },
+            MousePhase::Up => UiEvent::MouseUp {
+                button,
+                x,
+                y,
+                click_count,
+                mods,
+            },
             MousePhase::Drag => UiEvent::MouseDrag { button, x, y, mods },
         };
         WindowInner::post(&inner, ev);
@@ -664,11 +708,13 @@ impl CanvasView {
 
     /// 滚轮映射：Windows 的 `WM_MOUSEWHEEL` 每格 delta=±120，handler 只判断符号（±1 步）。
     /// 这里把 NSEvent 的 `scrollingDeltaY` 折算成同样的“步数”：
-    ///   * 普通滚轮（非精确）：`scrollingDeltaY` 本身就是行数（通常 ±1），四舍五入成步数；
-    ///   * 触控板/高精度滚轮（`hasPreciseScrollingDeltas`）：按像素累积，每满 18px = 1 步。
-    /// 正值 = 向上滚动（与 Windows 正 delta 一致）。
+    /// - 普通滚轮（非精确）：`scrollingDeltaY` 本身就是行数（通常 ±1），四舍五入成步数；
+    /// - 触控板/高精度滚轮（`hasPreciseScrollingDeltas`）：按像素累积，每满 18px = 1 步。
+    ///   正值 = 向上滚动（与 Windows 正 delta 一致）。
     fn on_scroll(&self, event: &NSEvent) {
-        let Some(inner) = view_inner(self) else { return };
+        let Some(inner) = view_inner(self) else {
+            return;
+        };
         let (x, y) = self.point_px(event);
         let raw_y = event.scrollingDeltaY() as f32;
         let steps: f32 = if event.hasPreciseScrollingDeltas() {
@@ -686,13 +732,25 @@ impl CanvasView {
             n
         } else {
             let s = raw_y.round();
-            if s == 0.0 && raw_y != 0.0 { raw_y.signum() } else { s }
+            if s == 0.0 && raw_y != 0.0 {
+                raw_y.signum()
+            } else {
+                s
+            }
         };
         if steps == 0.0 {
             return;
         }
         let mods = mods_from(event.modifierFlags());
-        WindowInner::post(&inner, UiEvent::Scroll { x, y, dy: steps, mods });
+        WindowInner::post(
+            &inner,
+            UiEvent::Scroll {
+                x,
+                y,
+                dy: steps,
+                mods,
+            },
+        );
     }
 }
 
@@ -786,7 +844,12 @@ define_class!(
 );
 
 fn delegate_inner(delegate: &WindowDelegate) -> Option<Rc<WindowInner>> {
-    delegate.ivars().inner.borrow().as_ref().and_then(|w| w.upgrade())
+    delegate
+        .ivars()
+        .inner
+        .borrow()
+        .as_ref()
+        .and_then(|w| w.upgrade())
 }
 
 struct TimerIvars {
@@ -834,7 +897,9 @@ pub struct MacWindow {
 impl MacWindow {
     pub fn defer_tick(&self, ms: u32) {
         if let Some(timer) = self.inner.timer.borrow().as_ref() {
-            timer.setFireDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(ms as f64 / 1000.));
+            timer.setFireDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(
+                ms as f64 / 1000.,
+            ));
         }
     }
 
@@ -871,7 +936,9 @@ impl MacWindow {
                 mask |= NSWindowStyleMask::Borderless;
             }
             WindowStyle::Titled => {
-                mask |= NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+                mask |= NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::Miniaturizable;
                 if options.resizable {
                     mask |= NSWindowStyleMask::Resizable;
                 }
@@ -912,20 +979,28 @@ impl MacWindow {
             });
             msg_send![super(this), initWithFrame: content_rect]
         };
-        view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
         window.setContentView(Some(&view));
         window.makeFirstResponder(Some(&view));
 
         // 4) NSWindowDelegate（弱引用 inner）
         let delegate: Retained<WindowDelegate> = unsafe {
-            let this = WindowDelegate::alloc(mtm).set_ivars(DelegateIvars { inner: RefCell::new(Some(Rc::downgrade(&inner))) });
+            let this = WindowDelegate::alloc(mtm).set_ivars(DelegateIvars {
+                inner: RefCell::new(Some(Rc::downgrade(&inner))),
+            });
             msg_send![super(this), init]
         };
         window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*delegate)));
 
         // 5) 初始位置/尺寸
         if let Some((x, y)) = options.frame_origin {
-            window.setFrame_display(CGRect::new(CGPoint::new(x, y), CGSize::new(w_pts, h_pts)), false);
+            window.setFrame_display(
+                CGRect::new(CGPoint::new(x, y), CGSize::new(w_pts, h_pts)),
+                false,
+            );
         } else if options.center {
             window.center();
         }
@@ -938,7 +1013,9 @@ impl MacWindow {
         if options.timer_ms > 0 {
             let interval = options.timer_ms as f64 / 1000.0;
             let target: Retained<TimerTarget> = unsafe {
-                let this = TimerTarget::alloc(mtm).set_ivars(TimerIvars { inner: RefCell::new(Some(Rc::downgrade(&inner))) });
+                let this = TimerTarget::alloc(mtm).set_ivars(TimerIvars {
+                    inner: RefCell::new(Some(Rc::downgrade(&inner))),
+                });
                 msg_send![super(this), init]
             };
             let timer = unsafe {
@@ -1074,12 +1151,20 @@ impl MacWindow {
 
     /// 是否可见（`NSWindow.isVisible`）。
     pub fn is_visible(&self) -> bool {
-        self.inner.window.borrow().as_ref().is_some_and(|w| w.isVisible())
+        self.inner
+            .window
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.isVisible())
     }
 
     /// 当前是否 key window（键盘焦点）。
     pub fn is_key(&self) -> bool {
-        self.inner.window.borrow().as_ref().is_some_and(|w| w.isKeyWindow())
+        self.inner
+            .window
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.isKeyWindow())
     }
 
     /// 当前 backing scale（物理像素 / 逻辑点）。Retina 2.0；普通屏 1.0。
@@ -1147,7 +1232,10 @@ impl MacWindow {
     /// 设置窗口 frame（屏幕坐标，点，左下原点）。
     pub fn set_frame(&self, x: f64, y: f64, width: f64, height: f64) {
         if let Some(window) = self.inner.window.borrow().clone() {
-            window.setFrame_display(CGRect::new(CGPoint::new(x, y), CGSize::new(width, height)), true);
+            window.setFrame_display(
+                CGRect::new(CGPoint::new(x, y), CGSize::new(width, height)),
+                true,
+            );
         }
     }
 
@@ -1204,7 +1292,6 @@ impl MacWindow {
             window.makeKeyWindow();
         }
     }
-
 }
 
 // ---------------------------------------------------------------------------
@@ -1305,7 +1392,8 @@ pub fn activate_app() {
 /// 查找指定 bundle identifier 的其它运行中实例并激活（best-effort；开发态没有 bundle id 时返回 false）。
 pub fn activate_running_instances(bundle_id: &str) -> bool {
     let id = NSString::from_str(bundle_id);
-    let apps: Retained<NSArray<NSRunningApplication>> = NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+    let apps: Retained<NSArray<NSRunningApplication>> =
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
     let me = std::process::id();
     let mut activated = false;
     for i in 0..apps.count() {
@@ -1318,7 +1406,12 @@ pub fn activate_running_instances(bundle_id: &str) -> bool {
     activated
 }
 
-fn menu_item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::Sel>, key: &str) -> Retained<NSMenuItem> {
+fn menu_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<objc2::runtime::Sel>,
+    key: &str,
+) -> Retained<NSMenuItem> {
     unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -1338,13 +1431,33 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     // --- App 菜单（必须是主菜单第一项）
     let app_item = NSMenuItem::new(mtm);
     let app_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("VeyraSub"));
-    app_menu.addItem(&menu_item(mtm, "关于 VeyraSub", Some(sel!(orderFrontStandardAboutPanel:)), ""));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "关于 VeyraSub",
+        Some(sel!(orderFrontStandardAboutPanel:)),
+        "",
+    ));
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
     app_menu.addItem(&menu_item(mtm, "隐藏 VeyraSub", Some(sel!(hide:)), "h"));
-    app_menu.addItem(&menu_item(mtm, "隐藏其他", Some(sel!(hideOtherApplications:)), "h"));
-    app_menu.addItem(&menu_item(mtm, "显示全部", Some(sel!(unhideAllApplications:)), ""));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "隐藏其他",
+        Some(sel!(hideOtherApplications:)),
+        "h",
+    ));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "显示全部",
+        Some(sel!(unhideAllApplications:)),
+        "",
+    ));
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    app_menu.addItem(&menu_item(mtm, "退出 VeyraSub", Some(sel!(terminate:)), "q"));
+    app_menu.addItem(&menu_item(
+        mtm,
+        "退出 VeyraSub",
+        Some(sel!(terminate:)),
+        "q",
+    ));
     app_item.setSubmenu(Some(&app_menu));
     main.addItem(&app_item);
 
@@ -1364,7 +1477,12 @@ fn main_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     // --- 窗口菜单（⌘W 关闭 → windowShouldClose: → UiEvent::CloseRequested；⌘M 最小化）
     let window_item = NSMenuItem::new(mtm);
     let window_menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("窗口"));
-    window_menu.addItem(&menu_item(mtm, "最小化", Some(sel!(performMiniaturize:)), "m"));
+    window_menu.addItem(&menu_item(
+        mtm,
+        "最小化",
+        Some(sel!(performMiniaturize:)),
+        "m",
+    ));
     window_menu.addItem(&menu_item(mtm, "缩放", Some(sel!(performZoom:)), ""));
     window_menu.addItem(&NSMenuItem::separatorItem(mtm));
     window_menu.addItem(&menu_item(mtm, "关闭窗口", Some(sel!(performClose:)), "w"));

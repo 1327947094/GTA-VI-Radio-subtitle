@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::backend::Device;
 use super::editor;
@@ -42,7 +42,17 @@ pub struct Hit {
 
 impl Hit {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(id: impl Into<String>, x: i32, y: i32, w: i32, h: i32, label: impl Into<String>, kind: &str, color: Option<&str>, disabled: bool) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        label: impl Into<String>,
+        kind: &str,
+        color: Option<&str>,
+        disabled: bool,
+    ) -> Self {
         Hit {
             id: id.into(),
             window: "main".to_string(),
@@ -94,6 +104,7 @@ pub struct SharedGuiState {
 /// Handle to the running test server. Dropping it stops the accept loop and
 /// deletes the port file.
 pub struct TestApi {
+    #[allow(dead_code)] // QA handle: port is also published via the port file
     pub port: u16,
     port_file: PathBuf,
     stop: Arc<AtomicBool>,
@@ -132,28 +143,35 @@ fn start(app_dir: &Path, shared: Arc<Mutex<SharedGuiState>>) -> std::io::Result<
     listener.set_nonblocking(true)?;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = Arc::clone(&stop);
-    let result = thread::Builder::new().name("veyrasub-gui-test-api".into()).spawn(move || {
-        while !stop_thread.load(Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _addr)) => {
-                    handle_connection(stream, &shared);
+    let result = thread::Builder::new()
+        .name("veyrasub-gui-test-api".into())
+        .spawn(move || {
+            while !stop_thread.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _addr)) => {
+                        handle_connection(stream, &shared);
+                    }
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
                 }
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => thread::sleep(Duration::from_millis(20)),
             }
-        }
-    });
+        });
     if result.is_err() {
         let _ = std::fs::remove_file(&port_file);
-        return Err(std::io::Error::new(ErrorKind::Other, "failed to spawn test api thread"));
+        return Err(std::io::Error::other("failed to spawn test api thread"));
     }
-    Ok(TestApi { port, port_file, stop })
+    Ok(TestApi {
+        port,
+        port_file,
+        stop,
+    })
 }
 
 #[cfg(test)]
 impl TestApi {
+    #[allow(dead_code)] // test-only inspection helper
     pub fn stop_requested(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -200,7 +218,7 @@ fn handle_connection(mut stream: TcpStream, shared: &Arc<Mutex<SharedGuiState>>)
 fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-        body.as_bytes().len()
+        body.len()
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
@@ -211,7 +229,11 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
 /// plus the editor's live snapshot (rect/hwnd/draft/hits).
 pub fn build_state(shared: &Arc<Mutex<SharedGuiState>>) -> String {
     let st = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let mut hits: Vec<Value> = st.hits.iter().filter_map(|h| serde_json::to_value(h).ok()).collect();
+    let mut hits: Vec<Value> = st
+        .hits
+        .iter()
+        .filter_map(|h| serde_json::to_value(h).ok())
+        .collect();
 
     let mut editor_open = false;
     let mut editor_rect: Value = Value::Null;
@@ -275,7 +297,10 @@ pub fn build_state(shared: &Arc<Mutex<SharedGuiState>>) -> String {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -284,7 +309,17 @@ mod tests {
 
     #[test]
     fn hit_serializes_optional_fields_only_when_present() {
-        let hit = Hit::new("main.exit", 10, 20, 30, 40, "退出", "button", Some("#FF7A7A"), false);
+        let hit = Hit::new(
+            "main.exit",
+            10,
+            20,
+            30,
+            40,
+            "退出",
+            "button",
+            Some("#FF7A7A"),
+            false,
+        );
         let v = serde_json::to_value(&hit).unwrap();
         assert_eq!(v["window"], "main");
         assert_eq!(v["id"], "main.exit");

@@ -219,7 +219,13 @@ impl Index {
         let mut used = 0;
         self.reader
             .gather(
-                |h| if h < SLOTS { Ok(layout.run(h)) } else { Err(-1) },
+                |h| {
+                    if h < SLOTS {
+                        Ok(layout.run(h))
+                    } else {
+                        Err(-1)
+                    }
+                },
                 marks,
                 cfg.max_postings,
                 self.bits,
@@ -227,7 +233,9 @@ impl Index {
                 sizes,
             )
             .map_err(|status| format!("posting lookup failed ({status})"))?;
-        let n = self.reader.rank_hits(self.bits, minimum, &mut centers, hits, &mut used);
+        let n = self
+            .reader
+            .rank_hits(self.bits, minimum, &mut centers, hits, &mut used);
         if n < 0 {
             return Err(format!("posting probe failed ({n})").into());
         }
@@ -307,7 +315,8 @@ impl Index {
                     votes,
                     position,
                 };
-                if !weak && votes >= cfg.min_votes && best.as_ref().is_none_or(|b| votes > b.votes) {
+                if !weak && votes >= cfg.min_votes && best.as_ref().is_none_or(|b| votes > b.votes)
+                {
                     best = Some(Candidate {
                         position: position.min(length),
                         ..candidate.clone()
@@ -317,7 +326,9 @@ impl Index {
                 let score = hashes
                     .iter()
                     // Only stored runs below or at the cap can produce a hit.
-                    .map(|&h| 1. + (cap / (1. + layout.run(h as usize).1 as f64)).ln_1p() / cap.ln_1p())
+                    .map(|&h| {
+                        1. + (cap / (1. + layout.run(h as usize).1 as f64)).ln_1p() / cap.ln_1p()
+                    })
                     .sum();
                 pool.push(Nominee {
                     key: *key,
@@ -414,12 +425,16 @@ impl Index {
             e.split = v.opening;
             // Waiting for the next query would lose the last active cue.
             let remaining = winner.length - v.position;
-            if !e.split && cfg.confirm == 2 && pending.is_none()
-                && remaining > 0. && remaining <= cfg.interval.min(0.25)
+            if !e.split
+                && cfg.confirm == 2
+                && pending.is_none()
+                && remaining > 0.
+                && remaining <= cfg.interval.min(0.25)
                 && v.correlation >= 0.30
             {
                 let reference = templates.get(winner.candidate.track, winner.length)?;
-                e.split = verify::confirm_tail(&query, reference, winner.candidate.position, v.position)?;
+                e.split =
+                    verify::confirm_tail(&query, reference, winner.candidate.position, v.position)?;
             }
         }
         winner.candidate.position = v.position.min(winner.length);

@@ -140,10 +140,10 @@ impl Catalog {
                 return Err("invalid resource database schema".into());
             }
             let stmt = Statement(raw);
-            if let Some(id) = id {
-                if sqlite3_bind_int64(stmt.0, 1, id) != 0 {
-                    return Err("track binding failed".into());
-                }
+            if let Some(id) = id
+                && sqlite3_bind_int64(stmt.0, 1, id) != 0
+            {
+                return Err("track binding failed".into());
             }
             if sqlite3_step(stmt.0) != 100 {
                 return Err(format!("missing catalog record {id:?}").into());

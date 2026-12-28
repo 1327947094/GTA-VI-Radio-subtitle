@@ -35,15 +35,18 @@ const ERROR_ALREADY_EXISTS: u32 = 183;
 const INSTANCE_MUTEX_NAME: &str =
     "Local\\VeyraSub.Desktop.SingleInstance.{7F3D8B52-6F7B-4E9C-9A41-9A0A0D14B6E1}.v1";
 
-use std::ffi::{c_void, OsString};
+use std::ffi::{OsString, c_void};
 use std::path::PathBuf;
 
-use windows::core::w;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    ShowWindow,
+};
+use windows::core::w;
 
 /// Parsed desktop-app command line (also accepts the core passthrough options
 /// so `--app-dir DIR --manifest FILE` launches the GUI, per the CLI ruling).
@@ -77,7 +80,7 @@ impl Cli {
             let text = args[i].to_string_lossy().into_owned();
             i += 1;
             let (name, inline) = split_flag(&text);
-            let mut take_value = |inline: Option<&str>, i: &mut usize| -> Option<String> {
+            let take_value = |inline: Option<&str>, i: &mut usize| -> Option<String> {
                 if let Some(v) = inline {
                     return Some(v.to_string());
                 }
@@ -91,31 +94,31 @@ impl Cli {
             };
             match name {
                 "--app-dir" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.app_dir = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.app_dir = Some(PathBuf::from(v));
                     }
                 }
                 "--config" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.config = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.config = Some(PathBuf::from(v));
                     }
                 }
                 "--manifest" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.manifest = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.manifest = Some(PathBuf::from(v));
                     }
                 }
                 "--core" => {
-                    if let Some(v) = take_value(inline, &mut i) {
-                        if !v.is_empty() {
-                            cli.core = Some(PathBuf::from(v));
-                        }
+                    if let Some(v) = take_value(inline, &mut i)
+                        && !v.is_empty()
+                    {
+                        cli.core = Some(PathBuf::from(v));
                     }
                 }
                 "--device-id" => {
@@ -253,7 +256,14 @@ mod tests {
 
     #[test]
     fn parses_core_override_and_device_flags() {
-        let cli = Cli::parse(&os(&["--core", "x.exe", "--device-id", "id-1", "--device-label=Speakers", "-v"]));
+        let cli = Cli::parse(&os(&[
+            "--core",
+            "x.exe",
+            "--device-id",
+            "id-1",
+            "--device-label=Speakers",
+            "-v",
+        ]));
         assert_eq!(cli.core, Some(PathBuf::from("x.exe")));
         assert_eq!(cli.device_id.as_deref(), Some("id-1"));
         assert_eq!(cli.device_label.as_deref(), Some("Speakers"));

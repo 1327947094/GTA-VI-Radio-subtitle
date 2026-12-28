@@ -3,18 +3,21 @@
 //! Header (little endian): magic u32, kind u32, epoch u64, playout_us i64,
 //! payload_size u32, reserved u32. Audio payload is interleaved f32le.
 
-use crate::error::{Context, Result};
 use crate::bail;
 use crate::config::RegionKey;
+use crate::error::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Write;
 
 pub const MAGIC: u32 = 0x5253_4156;
+#[allow(dead_code)] // VASR wire-protocol constant, used by config_json below
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const HEADER_SIZE: usize = 32;
 pub const MAX_PAYLOAD: usize = 16_384;
 
+// VASR wire-protocol kinds; only Gap is constructed in-process today.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum FrameKind {
@@ -51,15 +54,18 @@ impl AudioFormat {
         Ok(())
     }
 
+    #[allow(dead_code)] // VASR protocol helper, kept with the framing code
     pub fn bytes_per_frame(&self) -> usize {
         usize::from(self.channels) * 4
     }
 
     /// 128 ms of PCM, matching the upstream controller's in-flight window.
+    #[allow(dead_code)] // VASR protocol helper, kept with the framing code
     pub fn credit_bytes(&self) -> usize {
         (self.sample_rate as usize * self.bytes_per_frame() * 128 / 1000).max(4096)
     }
 
+    #[allow(dead_code)] // VASR CONFIG payload builder, kept with the framing code
     pub fn config_json(&self) -> String {
         serde_json::json!({
             "protocol": PROTOCOL_VERSION,
@@ -77,9 +83,18 @@ impl AudioFormat {
     }
 }
 
-pub fn encode_frame(kind: FrameKind, epoch: u64, playout_us: i64, payload: &[u8]) -> Result<Vec<u8>> {
+pub fn encode_frame(
+    kind: FrameKind,
+    epoch: u64,
+    playout_us: i64,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
     if payload.len() > MAX_PAYLOAD {
-        bail!("VASR payload {} bytes exceeds {}", payload.len(), MAX_PAYLOAD);
+        bail!(
+            "VASR payload {} bytes exceeds {}",
+            payload.len(),
+            MAX_PAYLOAD
+        );
     }
     // AUDIO carries PCM and CONFIG carries the JSON audio format. RESET, QUIT
     // and GAP must stay empty, mirroring upstream `_read_frame`.
@@ -97,7 +112,14 @@ pub fn encode_frame(kind: FrameKind, epoch: u64, playout_us: i64, payload: &[u8]
     Ok(buf)
 }
 
-pub fn write_frame<W: Write>(writer: &mut W, kind: FrameKind, epoch: u64, playout_us: i64, payload: &[u8]) -> Result<()> {
+#[allow(dead_code)] // VASR framing writer; native worker writes via encode_frame
+pub fn write_frame<W: Write>(
+    writer: &mut W,
+    kind: FrameKind,
+    epoch: u64,
+    playout_us: i64,
+    payload: &[u8],
+) -> Result<()> {
     let frame = encode_frame(kind, epoch, playout_us, payload)?;
     writer.write_all(&frame).context("写入 VASR 帧失败")?;
     writer.flush().context("刷新 VASR 管道失败")?;
@@ -271,6 +293,7 @@ impl MusicState {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)] // NDJSON wire shape for parse_*_line (tests + protocol API)
 struct RawMusicCue {
     #[serde(default)]
     index: Option<i64>,
@@ -285,6 +308,7 @@ struct RawMusicCue {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)] // NDJSON wire shape for parse_*_line (tests + protocol API)
 struct RawMusic {
     #[serde(default)]
     title: Option<String>,
@@ -307,6 +331,7 @@ struct RawMusic {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)] // NDJSON wire shape for parse_*_line (tests + protocol API)
 struct RawMusicEvent {
     #[serde(rename = "event", alias = "type")]
     kind: String,
@@ -316,6 +341,7 @@ struct RawMusicEvent {
 
 /// Parse one upstream `music` NDJSON line. `Ok(None)` means the music was
 /// cleared (`"music": null`); `Err` means this was not a valid music event.
+#[allow(dead_code)] // upstream NDJSON parser, exercised by tests
 pub fn parse_music_line(line: &str) -> Result<Option<MusicState>, String> {
     let raw: RawMusicEvent = serde_json::from_str(line).map_err(|e| e.to_string())?;
     if raw.kind != "music" {
@@ -352,6 +378,7 @@ pub fn parse_music_line(line: &str) -> Result<Option<MusicState>, String> {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)] // NDJSON wire shape for parse_*_line (tests + protocol API)
 struct RawChannel {
     #[serde(default)]
     source_text: Option<String>,
@@ -362,6 +389,7 @@ struct RawChannel {
 }
 
 #[derive(Debug, Deserialize)]
+#[allow(dead_code)] // NDJSON wire shape for parse_*_line (tests + protocol API)
 struct RawCaption {
     // Upstream NDJSON events are `{"event": "caption", ...}`; `type` is kept as
     // an alias for older mock/recording fixtures.
@@ -384,6 +412,7 @@ struct RawCaption {
 
 /// Parse one NDJSON line from the worker. `Ok(None)` means a valid caption
 /// clear event; `Err` means the line was not a caption event at all.
+#[allow(dead_code)] // upstream NDJSON parser, exercised by tests
 pub fn parse_caption_line(line: &str) -> Result<Option<CaptionEvent>, String> {
     let raw: RawCaption = serde_json::from_str(line).map_err(|e| e.to_string())?;
     if raw.kind != "caption" {
@@ -428,9 +457,11 @@ pub fn parse_caption_line(line: &str) -> Result<Option<CaptionEvent>, String> {
             .filter(|s| !s.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n");
-        let has_translation = channels
-            .iter()
-            .any(|c| c.translated_text.as_deref().is_some_and(|t| !t.trim().is_empty()));
+        let has_translation = channels.iter().any(|c| {
+            c.translated_text
+                .as_deref()
+                .is_some_and(|t| !t.trim().is_empty())
+        });
         let translation = channels
             .iter()
             .map(|c| match c.translated_text.as_deref() {
@@ -469,7 +500,11 @@ pub fn parse_caption_line(line: &str) -> Result<Option<CaptionEvent>, String> {
     }
     Ok(Some(CaptionEvent {
         source,
-        translation: if has_translation { translation } else { String::new() },
+        translation: if has_translation {
+            translation
+        } else {
+            String::new()
+        },
         has_translation,
         valid_until_us,
         source_kind,
@@ -503,9 +538,33 @@ mod tests {
 
     #[test]
     fn format_validation_matches_worker() {
-        assert!(AudioFormat { sample_rate: 48000, channels: 2, channel_mask: 3 }.validate().is_ok());
-        assert!(AudioFormat { sample_rate: 48000, channels: 2, channel_mask: 7 }.validate().is_err());
-        assert!(AudioFormat { sample_rate: 100, channels: 1, channel_mask: 4 }.validate().is_err());
+        assert!(
+            AudioFormat {
+                sample_rate: 48000,
+                channels: 2,
+                channel_mask: 3
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            AudioFormat {
+                sample_rate: 48000,
+                channels: 2,
+                channel_mask: 7
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            AudioFormat {
+                sample_rate: 100,
+                channels: 1,
+                channel_mask: 4
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]
@@ -624,9 +683,15 @@ mod tests {
         assert!(split[0].1.channels.is_empty());
         assert_eq!(split[0].1.valid_until_us, 42);
 
-        let unknown = CaptionEvent { source_kind: "weird".into(), ..ev };
+        let unknown = CaptionEvent {
+            source_kind: "weird".into(),
+            ..ev
+        };
         assert_eq!(unknown.split_by_region()[0].0, RegionKey::Talk);
-        let mixed = CaptionEvent { source_kind: "mixed".into(), ..unknown.clone() };
+        let mixed = CaptionEvent {
+            source_kind: "mixed".into(),
+            ..unknown.clone()
+        };
         assert_eq!(mixed.split_by_region()[0].0, RegionKey::Talk);
     }
 
@@ -671,7 +736,10 @@ mod tests {
         // Two police channels stay one Police caption with original order and
         // a uniform police kind.
         let stacked = r#"{"event":"caption","source":"One.\nTwo.","translation":"一。\n二。","source_kind":"police","valid_until_us":99,"channels":[{"source_kind":"police","source_text":"One.","translated_text":"一。"},{"source_kind":"police","source_text":"Two.","translated_text":"二。"}]}"#;
-        let split = parse_caption_line(stacked).unwrap().unwrap().split_by_region();
+        let split = parse_caption_line(stacked)
+            .unwrap()
+            .unwrap()
+            .split_by_region();
         assert_eq!(split.len(), 1);
         assert_eq!(split[0].0, RegionKey::Police);
         assert_eq!(split[0].1.source, "One.\nTwo.");
@@ -722,7 +790,10 @@ mod tests {
         assert!(!music.instrumental);
         assert_eq!(music.audio_id, "demo-neon-rain");
         assert_eq!(music.current_index, 1);
-        assert_eq!(music.cues.iter().map(|c| c.index).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            music.cues.iter().map(|c| c.index).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
         assert_eq!(music.cues[0].original, "First line");
         assert_eq!(music.cues[1].translation, "第二句");
         assert_eq!(music.cues[2].end_seconds, 24.0);
@@ -750,13 +821,24 @@ mod tests {
         assert_eq!(music.first_cue_index(), Some(5));
         assert!(!music.is_translated());
         assert!(!music.cues[0].is_translated());
-        let copied = MusicCue { index: 0, start_seconds: 0.0, end_seconds: 1.0, original: "Same".into(), translation: "Same".into() };
-        assert!(!copied.is_translated(), "translation copied from source is not a real translation");
+        let copied = MusicCue {
+            index: 0,
+            start_seconds: 0.0,
+            end_seconds: 1.0,
+            original: "Same".into(),
+            translation: "Same".into(),
+        };
+        assert!(
+            !copied.is_translated(),
+            "translation copied from source is not a real translation"
+        );
     }
 
     #[test]
     fn music_event_without_object_or_fields_uses_defaults() {
-        let music = parse_music_line(r#"{"event":"music","music":{}}"#).unwrap().unwrap();
+        let music = parse_music_line(r#"{"event":"music","music":{}}"#)
+            .unwrap()
+            .unwrap();
         assert_eq!(music.current_index, -1);
         assert!(music.cues.is_empty());
         assert_eq!(music.valid_until_us, 0);

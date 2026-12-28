@@ -11,10 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use super::Cli;
 use super::backend::{BackendConfig, BackendHandle};
 use super::main_window::{self, AppInit};
 use super::test_api::SharedGuiState;
-use super::Cli;
 use crate::config;
 use crate::resources;
 
@@ -58,8 +58,14 @@ pub fn resolve_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf, Option<PathBuf>) 
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
     let app_dir = cli.app_dir.clone().unwrap_or_else(config::default_app_dir);
-    let config_path = cli.config.clone().unwrap_or_else(|| app_dir.join("config.json"));
-    let core_exe = cli.core.clone().unwrap_or_else(|| default_core_executable(&exe_dir, &app_dir));
+    let config_path = cli
+        .config
+        .clone()
+        .unwrap_or_else(|| app_dir.join("config.json"));
+    let core_exe = cli
+        .core
+        .clone()
+        .unwrap_or_else(|| default_core_executable(&exe_dir, &app_dir));
     (app_dir, config_path, core_exe, cli.manifest.clone())
 }
 
@@ -73,7 +79,10 @@ pub fn run(cli: Cli) -> i32 {
     // one is reported in the window and left untouched on disk until saved.
     let (config, load_error) = match config::load(&config_path) {
         Ok(cfg) => (cfg, None),
-        Err(err) => (config::Config::default(), Some(format!("读取配置失败：{err}"))),
+        Err(err) => (
+            config::Config::default(),
+            Some(format!("读取配置失败：{err}")),
+        ),
     };
     // Always hand the backend an absolute selection root: an empty value means
     // the app-managed `<app_dir>/data`, relative values resolve against
@@ -120,7 +129,8 @@ mod tests {
     #[test]
     fn default_core_prefers_sibling_then_install_bin() {
         // 只验证同目录优先与“都不存在时回落同目录”两条不触碰真实 install_root 的规则。
-        let base = std::env::temp_dir().join(format!("veyrasub-mac-app-core-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("veyrasub-mac-app-core-{}", std::process::id()));
         let exe_dir = base.join("MacOS");
         let app_dir = base.join("app");
         let _ = std::fs::create_dir_all(&exe_dir);

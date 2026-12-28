@@ -14,8 +14,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSSquareStatusItemLength};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSMenu, NSMenuItem, NSSquareStatusItemLength, NSStatusBar, NSStatusItem};
 use objc2_foundation::{NSObject, NSString};
 
 use super::icon;
@@ -86,7 +86,12 @@ fn dispatch(action: TrayAction) {
     }
 }
 
-fn make_item(mtm: MainThreadMarker, title: &str, tag: u32, target: &TrayTarget) -> objc2::rc::Retained<NSMenuItem> {
+fn make_item(
+    mtm: MainThreadMarker,
+    title: &str,
+    tag: u32,
+    target: &TrayTarget,
+) -> objc2::rc::Retained<NSMenuItem> {
     let item = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
@@ -118,7 +123,9 @@ where
     F: Fn(TrayAction) + 'static,
 {
     remove();
-    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
 
     let target: objc2::rc::Retained<TrayTarget> = unsafe {
         let this = TrayTarget::alloc(mtm).set_ivars(TrayTargetIvars {});
@@ -170,12 +177,12 @@ pub fn install_for_window(win: &MacWindow) -> bool {
 /// 移除菜单栏状态项并卸载 handler。
 pub fn remove() {
     let state = TRAY.with(|cell| cell.borrow_mut().take());
-    if let Some(state) = state {
-        if let Some(item) = state.item.borrow_mut().take() {
-            NSStatusBar::systemStatusBar().removeStatusItem(&item);
-        }
-        // state 的 _menu/_target 随 state 一起释放（NSMenu 的 target 是弱引用，菜单已随状态项移除）。
+    if let Some(state) = state
+        && let Some(item) = state.item.borrow_mut().take()
+    {
+        NSStatusBar::systemStatusBar().removeStatusItem(&item);
     }
+    // state 的 _menu/_target 随 state 一起释放（NSMenu 的 target 是弱引用，菜单已随状态项移除）。
 }
 
 /// 是否已安装状态项。
@@ -186,14 +193,12 @@ pub fn is_installed() -> bool {
 /// 更新状态项 tooltip。
 pub fn set_tooltip(text: &str) {
     TRAY.with(|cell| {
-        if let Some(state) = cell.borrow().as_ref() {
-            if let Some(item) = state.item.borrow().as_ref() {
-                if let Some(mtm) = MainThreadMarker::new() {
-                    if let Some(button) = item.button(mtm) {
-                        button.setToolTip(Some(&NSString::from_str(text)));
-                    }
-                }
-            }
+        if let Some(state) = cell.borrow().as_ref()
+            && let Some(item) = state.item.borrow().as_ref()
+            && let Some(mtm) = MainThreadMarker::new()
+            && let Some(button) = item.button(mtm)
+        {
+            button.setToolTip(Some(&NSString::from_str(text)));
         }
     });
 }
@@ -201,10 +206,10 @@ pub fn set_tooltip(text: &str) {
 /// 显示/隐藏状态项图标（不卸载菜单与 handler）。
 pub fn set_visible(visible: bool) {
     TRAY.with(|cell| {
-        if let Some(state) = cell.borrow().as_ref() {
-            if let Some(item) = state.item.borrow().as_ref() {
-                item.setVisible(visible);
-            }
+        if let Some(state) = cell.borrow().as_ref()
+            && let Some(item) = state.item.borrow().as_ref()
+        {
+            item.setVisible(visible);
         }
     });
 }

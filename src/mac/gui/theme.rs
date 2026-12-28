@@ -17,12 +17,22 @@ pub struct Color {
 impl Color {
     /// 以 0-255 的通道值构造（alpha 0.0-1.0）。
     pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
-        Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
+        Color {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: 1.0,
+        }
     }
 
     /// 替换 alpha。
     pub const fn alpha(self, a: f32) -> Color {
-        Color { r: self.r, g: self.g, b: self.b, a }
+        Color {
+            r: self.r,
+            g: self.g,
+            b: self.b,
+            a,
+        }
     }
 
     /// 线性混合：`t = 0` 得到 `a`，`t = 1` 得到 `b`。
@@ -43,12 +53,22 @@ impl Color {
 
 /// Build an sRGB colour from 0-255 channels and a 0.0-1.0 alpha.
 pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
-    Color { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
+    Color {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a,
+    }
 }
 
 /// Replace the alpha of a colour.
 pub const fn with_a(c: Color, a: f32) -> Color {
-    Color { r: c.r, g: c.g, b: c.b, a }
+    Color {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a,
+    }
 }
 
 /// Linear mix of two colours (`t` = 0 gives `a`, `t` = 1 gives `b`).

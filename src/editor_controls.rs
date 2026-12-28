@@ -99,13 +99,11 @@ fn begin_number(ed: &mut Editor, number: Number) {
 }
 
 fn commit_number(ed: &mut Editor) {
-    if let Some(input) = ed.input.take() {
-        if !input.selected {
-            if let Some(v) = input.parsed() {
+    if let Some(input) = ed.input.take()
+        && !input.selected
+            && let Some(v) = input.parsed() {
                 input.number.apply(&mut ed.draft, v);
             }
-        }
-    }
 }
 
 // Return false only when Escape should close the whole editor.

@@ -15,18 +15,18 @@ mod events;
 #[cfg_attr(target_os = "macos", path = "mac/font.rs")]
 mod font;
 mod layout_cache;
+#[cfg(target_os = "macos")]
+#[path = "mac/sys.rs"]
+mod mac_sys;
 mod manifest;
 mod music;
+mod native_worker;
 #[cfg_attr(target_os = "macos", path = "mac/overlay.rs")]
 mod overlay;
 mod protocol;
 mod resources;
-mod settings;
 mod rolling_log;
-mod native_worker;
-#[cfg(target_os = "macos")]
-#[path = "mac/sys.rs"]
-mod mac_sys;
+mod settings;
 
 use crate::caption::CaptionState;
 use crate::config::{Config, RegionKey};
@@ -44,21 +44,21 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 #[cfg(windows)]
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
 #[cfg(windows)]
 use windows::Win32::System::Threading::CreateMutexW;
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_H, VK_Q,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_H, VK_Q,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT,
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_HOTKEY, WM_QUIT,
 };
 #[cfg(windows)]
-use windows::core::{w, BOOL};
+use windows::core::{BOOL, w};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(windows)]
@@ -100,13 +100,12 @@ impl Logger {
     fn write(&self, message: &str) {
         let elapsed = self.start.elapsed().as_secs_f64();
         let stamp = format!("[{} +{elapsed:.3}s]", rolling_log::timestamp());
-        if let Ok(mut guard) = self.file.lock() {
-            if let Some(file) = guard.as_mut() {
-                if let Err(err) = file.append(format!("{stamp} {message}\n").as_bytes()) {
-                    eprintln!("写入日志失败：{err}");
-                    *guard = None;
-                }
-            }
+        if let Ok(mut guard) = self.file.lock()
+            && let Some(file) = guard.as_mut()
+            && let Err(err) = file.append(format!("{stamp} {message}\n").as_bytes())
+        {
+            eprintln!("写入日志失败：{err}");
+            *guard = None;
         }
         if self.verbose {
             eprintln!("{stamp} {message}");
@@ -132,7 +131,11 @@ fn init_logging(app_dir: &Path, verbose: bool) {
             None
         }
     };
-    let logger = Logger { file: Mutex::new(file), verbose, start: Instant::now() };
+    let logger = Logger {
+        file: Mutex::new(file),
+        verbose,
+        start: Instant::now(),
+    };
     let _ = LOGGER.set(logger);
 }
 
@@ -290,7 +293,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Cl
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         let (name, inline) = match arg.split_once('=') {
-            Some((name, value)) if name.starts_with('-') => (name.to_string(), Some(value.to_string())),
+            Some((name, value)) if name.starts_with('-') => {
+                (name.to_string(), Some(value.to_string()))
+            }
             _ => (arg.clone(), None),
         };
         match name.as_str() {
@@ -298,7 +303,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Cl
             "--device-label" => cli.device_label = Some(take_value(&name, inline, &mut iter)?),
             "--config" => cli.config = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
             "--app-dir" => cli.app_dir = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
-            "--manifest" => cli.manifest = Some(PathBuf::from(take_value(&name, inline, &mut iter)?)),
+            "--manifest" => {
+                cli.manifest = Some(PathBuf::from(take_value(&name, inline, &mut iter)?))
+            }
             "--no-settings-server" if inline.is_none() => cli.no_settings_server = true,
             "--no-capture" if inline.is_none() => cli.no_capture = true,
             "--no-hotkeys" if inline.is_none() => cli.no_hotkeys = true,
@@ -321,9 +328,6 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Cl
 
 struct AppPaths {
     app_dir: PathBuf,
-    /// 只读安装目录：macOS 下为 .app/Contents/Resources（assets/、runtime/ 所在处）；
-    /// Windows 下与 app_dir 相同。
-    install_dir: PathBuf,
     config: PathBuf,
     manifest: Option<PathBuf>,
     filtered_manifest: PathBuf,
@@ -351,13 +355,15 @@ fn resolve_paths(cli: &Cli) -> AppPaths {
         Some(path) => absolute_path(path),
         None => app_dir.join("config.json"),
     };
-    let install_dir = default_install_dir();
     let manifest = cli.manifest.as_ref().map(|path| absolute_path(path));
     let filtered_manifest = app_dir.join(manifest::FILTERED_RELATIVE_OUTPUT);
     let instance = app_dir.join("runtime").join("instance.json");
     AppPaths {
-        app_dir, install_dir, config: config_path,
-        manifest, filtered_manifest, instance,
+        app_dir,
+        config: config_path,
+        manifest,
+        filtered_manifest,
+        instance,
     }
 }
 
@@ -382,31 +388,38 @@ fn locate_bundled_font(app_dir: &Path) -> Option<PathBuf> {
         roots.push(parent.to_path_buf());
     }
     roots.push(default_install_dir());
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-            if let Some(parent) = dir.parent() {
-                roots.push(parent.to_path_buf());
-                if let Some(grandparent) = parent.parent() {
-                    roots.push(grandparent.to_path_buf());
-                }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        roots.push(dir.to_path_buf());
+        if let Some(parent) = dir.parent() {
+            roots.push(parent.to_path_buf());
+            if let Some(grandparent) = parent.parent() {
+                roots.push(grandparent.to_path_buf());
             }
         }
     }
-    roots.into_iter().map(|root| root.join(&rel)).find(|candidate| candidate.is_file())
+    roots
+        .into_iter()
+        .map(|root| root.join(&rel))
+        .find(|candidate| candidate.is_file())
 }
 
 fn resolve_device_label(cli: &Cli) -> String {
-    if let Some(label) = cli.device_label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(label) = cli
+        .device_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return label.to_string();
     }
     if let Some(id) = cli.device_id.as_deref().filter(|s| !s.is_empty()) {
-        if let Ok(devices) = audio::list_devices() {
-            if let Some(device) = devices.into_iter().find(|d| d.id == id) {
-                if !device.name.trim().is_empty() {
-                    return device.name;
-                }
-            }
+        if let Ok(devices) = audio::list_devices()
+            && let Some(device) = devices.into_iter().find(|d| d.id == id)
+            && !device.name.trim().is_empty()
+        {
+            return device.name;
         }
         return format!("指定的音频输出设备（{id}）");
     }
@@ -430,7 +443,10 @@ fn prepare_manifest(
                 resources::default_resource_root(&paths.app_dir).display()
             )
         } else {
-            format!("已配置的资源目录：{}（其中未找到识别资源清单 resources.json）", resource_hint.trim())
+            format!(
+                "已配置的资源目录：{}（其中未找到识别资源清单 resources.json）",
+                resource_hint.trim()
+            )
         };
         crate::bail!(
             "未找到原始识别资源清单。{hint}。请在 VeyraSub 桌面应用中“选择资源目录”或“导入资源”，或用 --manifest 指定 resources.json"
@@ -438,7 +454,11 @@ fn prepare_manifest(
     };
     match manifest::prepare_selected(source, &paths.filtered_manifest, selected) {
         Ok(info) => {
-            let excluded = if info.excluded.is_empty() { "无".to_string() } else { info.excluded.join(", ") };
+            let excluded = if info.excluded.is_empty() {
+                "无".to_string()
+            } else {
+                info.excluded.join(", ")
+            };
             log_line(&format!(
                 "识别资源清单已过滤：启用 [{}]，排除 [{}]；{} → {}",
                 info.enabled.join(", "),
@@ -579,7 +599,13 @@ fn toggle_visible(shared: &Arc<settings::Shared>) {
     }
 }
 
-fn initialize_status(shared: &Arc<settings::Shared>, demo: bool, no_capture: bool, expected: u32, device_label: &str) {
+fn initialize_status(
+    shared: &Arc<settings::Shared>,
+    demo: bool,
+    no_capture: bool,
+    expected: u32,
+    device_label: &str,
+) {
     let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
     if demo {
         status.worker = "演示模式".into();
@@ -634,11 +660,19 @@ fn handle_event(
             } else {
                 format!("通道：{}", channels.join("、"))
             };
-            shared.status.lock().unwrap_or_else(|e| e.into_inner()).worker_detail = detail;
+            shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .worker_detail = detail;
             shared.notify_state_changed();
             log_line(&format!("识别引擎就绪，通道：[{}]", channels.join(", ")));
         }
-        AppEvent::WorkerResources { loaded, loading, issues } => {
+        AppEvent::WorkerResources {
+            loaded,
+            loading,
+            issues,
+        } => {
             let total = loaded.saturating_add(loading).max(expected);
             let all_ready = loading == 0 && issues.is_empty() && loaded >= expected;
             {
@@ -651,7 +685,11 @@ fn handle_event(
                     status.worker_detail = format!("已加载 {loaded} 个本地资源");
                     status.last_error = None;
                 } else {
-                    status.worker = if loading > 0 { "加载资源中…".into() } else { "加载中…".into() };
+                    status.worker = if loading > 0 {
+                        "加载资源中…".into()
+                    } else {
+                        "加载中…".into()
+                    };
                     status.worker_detail = if issues.is_empty() {
                         format!("已加载 {loaded} / {total} 个本地资源")
                     } else {
@@ -666,7 +704,11 @@ fn handle_event(
             ));
         }
         AppEvent::WorkerError(message) => {
-            shared.status.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(message.clone());
+            shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .last_error = Some(message.clone());
             shared.notify_state_changed();
             log_line(&format!("识别引擎错误：{message}"));
         }
@@ -686,7 +728,11 @@ fn handle_event(
             // WorkerError already logged the cause and retry interval.
         }
         AppEvent::Performance(summary) => {
-            shared.status.lock().unwrap_or_else(|e| e.into_inner()).performance = Some(summary);
+            shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .performance = Some(summary);
             // ~1 Hz: also carries the latest packets_sent to the GUI.
             shared.notify_state_changed();
         }
@@ -721,10 +767,15 @@ fn handle_event(
                         log_line(&format!(
                             "收到已过期的音乐快照（valid_until_us={valid_until_us}，now_us={now_us}），忽略"
                         ));
-                    } else if let Some(song) = music.active().filter(|_| music.revision() != revision) {
+                    } else if let Some(song) =
+                        music.active().filter(|_| music.revision() != revision)
+                    {
                         log_line(&format!(
                             "收到音乐歌词快照：{} · {}；current_index={}，cues={}，valid_until_us={valid_until_us}",
-                            song.title, song.artist, song.current_index, song.cues.len()
+                            song.title,
+                            song.artist,
+                            song.current_index,
+                            song.cues.len()
                         ));
                     }
                 }
@@ -744,7 +795,12 @@ fn handle_event(
             }
         }
         AppEvent::AudioSent { .. } => {} // Batched when draining the queue.
-        AppEvent::CaptureStarted { format, bits, float, device_label } => {
+        AppEvent::CaptureStarted {
+            format,
+            bits,
+            float,
+            device_label,
+        } => {
             let description = audio_format_description(format, bits, float);
             {
                 let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -754,7 +810,9 @@ fn handle_event(
                 status.last_error = None;
             }
             shared.notify_state_changed();
-            log_line(&format!("音频采集已开始：设备={device_label}，格式={description}"));
+            log_line(&format!(
+                "音频采集已开始：设备={device_label}，格式={description}"
+            ));
         }
         AppEvent::CaptureError(message) => {
             {
@@ -849,7 +907,10 @@ fn remove_instance_if_ours(path: &Path, pid: u32, our_url: &str) {
             Err(err) => log_line(&format!("移除实例描述文件失败：{err}")),
         }
     } else {
-        log_line(&format!("实例描述文件已属于其他实例或已变更，保留不动：{}", path.display()));
+        log_line(&format!(
+            "实例描述文件已属于其他实例或已变更，保留不动：{}",
+            path.display()
+        ));
     }
 }
 
@@ -929,7 +990,10 @@ const DEMO_LYRICS: [DemoLyric; 4] = [
 enum DemoStep {
     Caption(&'static str),
     CaptionClear,
-    Music { current_index: i64, cues: &'static [usize] },
+    Music {
+        current_index: i64,
+        cues: &'static [usize],
+    },
     MusicClear,
     RoundEnd,
 }
@@ -943,11 +1007,41 @@ const DEMO_MUSIC_WINDOW_23: &[usize] = &[2, 3];
 const DEMO_TIMELINE: [(u64, DemoStep); 11] = [
     (0, DemoStep::Caption("radio")),
     (2_400, DemoStep::Caption("npc")),
-    (4_800, DemoStep::Music { current_index: -1, cues: &[0] }),
-    (5_300, DemoStep::Music { current_index: 0, cues: DEMO_MUSIC_WINDOW_01 }),
-    (6_100, DemoStep::Music { current_index: 1, cues: DEMO_MUSIC_WINDOW_012 }),
-    (6_900, DemoStep::Music { current_index: 2, cues: DEMO_MUSIC_WINDOW_123 }),
-    (7_700, DemoStep::Music { current_index: 3, cues: DEMO_MUSIC_WINDOW_23 }),
+    (
+        4_800,
+        DemoStep::Music {
+            current_index: -1,
+            cues: &[0],
+        },
+    ),
+    (
+        5_300,
+        DemoStep::Music {
+            current_index: 0,
+            cues: DEMO_MUSIC_WINDOW_01,
+        },
+    ),
+    (
+        6_100,
+        DemoStep::Music {
+            current_index: 1,
+            cues: DEMO_MUSIC_WINDOW_012,
+        },
+    ),
+    (
+        6_900,
+        DemoStep::Music {
+            current_index: 2,
+            cues: DEMO_MUSIC_WINDOW_123,
+        },
+    ),
+    (
+        7_700,
+        DemoStep::Music {
+            current_index: 3,
+            cues: DEMO_MUSIC_WINDOW_23,
+        },
+    ),
     (8_950, DemoStep::MusicClear),
     (9_250, DemoStep::Caption("podcast")),
     (11_350, DemoStep::CaptionClear),
@@ -966,12 +1060,11 @@ fn demo_cue(index: usize) -> MusicCue {
 }
 
 fn demo_music_snapshot(current_index: i64, cues: &[usize], now_us: i64) -> MusicState {
-    let position_seconds =
-        if current_index >= 0 && (current_index as usize) < DEMO_LYRICS.len() {
-            DEMO_LYRICS[current_index as usize].start_seconds
-        } else {
-            0.0
-        };
+    let position_seconds = if current_index >= 0 && (current_index as usize) < DEMO_LYRICS.len() {
+        DEMO_LYRICS[current_index as usize].start_seconds
+    } else {
+        0.0
+    };
     MusicState {
         title: DEMO_TITLE.to_string(),
         artist: DEMO_ARTIST.to_string(),
@@ -1009,9 +1102,14 @@ fn demo_app_event(step: DemoStep, now_us: i64) -> Option<AppEvent> {
     match step {
         DemoStep::Caption(kind) => Some(AppEvent::Caption(demo_caption_event(kind, now_us))),
         DemoStep::CaptionClear => Some(AppEvent::Caption(None)),
-        DemoStep::Music { current_index, cues } => {
-            Some(AppEvent::Music(Some(demo_music_snapshot(current_index, cues, now_us))))
-        }
+        DemoStep::Music {
+            current_index,
+            cues,
+        } => Some(AppEvent::Music(Some(demo_music_snapshot(
+            current_index,
+            cues,
+            now_us,
+        )))),
         DemoStep::MusicClear => Some(AppEvent::Music(None)),
         DemoStep::RoundEnd => None,
     }
@@ -1026,7 +1124,12 @@ struct DemoState {
 
 impl DemoState {
     fn new() -> Self {
-        Self { round_start: Instant::now(), next_step: 0, round: 0, finished: false }
+        Self {
+            round_start: Instant::now(),
+            next_step: 0,
+            round: 0,
+            finished: false,
+        }
     }
 
     /// Called once per main-loop iteration. Sends the timeline's AppEvents
@@ -1075,14 +1178,18 @@ impl DemoState {
                         cue.is_translated(),
                         cue.valid_until_us
                     )),
-                    AppEvent::Caption(None) => log_line(&format!("DEMO 时间线 +{at_ms}ms：caption 清空")),
+                    AppEvent::Caption(None) => {
+                        log_line(&format!("DEMO 时间线 +{at_ms}ms：caption 清空"))
+                    }
                     AppEvent::Music(Some(snapshot)) => log_line(&format!(
                         "DEMO 时间线 +{at_ms}ms：music current_index={} cues={:?} valid_until_us={}",
                         snapshot.current_index,
                         snapshot.cues.iter().map(|c| c.index).collect::<Vec<_>>(),
                         snapshot.valid_until_us
                     )),
-                    AppEvent::Music(None) => log_line(&format!("DEMO 时间线 +{at_ms}ms：music:null")),
+                    AppEvent::Music(None) => {
+                        log_line(&format!("DEMO 时间线 +{at_ms}ms：music:null"))
+                    }
                     _ => {}
                 }
                 let _ = events_tx.send(event);
@@ -1096,9 +1203,9 @@ impl DemoState {
 // Application run
 // ---------------------------------------------------------------------------
 
+// Winmm's timer-resolution API (the windows crate does not project these
+// legacy exports). Linking winmm.lib directly keeps the call tiny.
 #[cfg(windows)]
-/// Winmm's timer-resolution API (the windows crate does not project these
-/// legacy exports). Linking winmm.lib directly keeps the call tiny.
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn timeBeginPeriod(period: u32) -> u32;
@@ -1120,7 +1227,9 @@ impl TimerResolutionGuard {
 #[cfg(windows)]
 impl Drop for TimerResolutionGuard {
     fn drop(&mut self) {
-        if !self.0 { return; }
+        if !self.0 {
+            return;
+        }
         unsafe {
             let _ = timeEndPeriod(1);
         }
@@ -1139,17 +1248,22 @@ impl TimerResolutionGuard {
 }
 
 fn native_compatible(doc: &serde_json::Value) -> bool {
-    doc["version"] == 1 && doc["resources"].as_array().is_some_and(|rows| {
-        let mut enabled = rows.iter().filter(|r| r["enabled"] != false).peekable();
-        enabled.peek().is_some() && enabled.all(|r| {
-            r["index"].is_string() && r["database"].is_string() &&
-            match r["id"].as_str() {
-                Some("radio" | "music" | "npc") => r["backend"] == "compact",
-                Some("police_unified") => r["backend"] == "police_unified" && r["templates"].is_string(),
-                _ => false,
-            }
+    doc["version"] == 1
+        && doc["resources"].as_array().is_some_and(|rows| {
+            let mut enabled = rows.iter().filter(|r| r["enabled"] != false).peekable();
+            enabled.peek().is_some()
+                && enabled.all(|r| {
+                    r["index"].is_string()
+                        && r["database"].is_string()
+                        && match r["id"].as_str() {
+                            Some("radio" | "music" | "npc") => r["backend"] == "compact",
+                            Some("police_unified") => {
+                                r["backend"] == "police_unified" && r["templates"].is_string()
+                            }
+                            _ => false,
+                        }
+                })
         })
-    })
 }
 
 fn run_app(cli: Cli) -> Result<i32> {
@@ -1163,7 +1277,10 @@ fn run_app(cli: Cli) -> Result<i32> {
     };
     let _instance_lock = instance_lock;
     init_logging(&paths.app_dir, cli.verbose);
-    log_line(&format!("VeyraSub {VERSION} 启动（app_dir={}）", paths.app_dir.display()));
+    log_line(&format!(
+        "VeyraSub {VERSION} 启动（app_dir={}）",
+        paths.app_dir.display()
+    ));
 
     if !install_ctrl_handler() {
         log_line("警告：安装控制台 Ctrl+C 处理器失败（不影响界面退出）");
@@ -1199,7 +1316,11 @@ fn run_app(cli: Cli) -> Result<i32> {
                 } else {
                     "使用配置的识别资源目录"
                 };
-                log_line(&format!("{label}：{}（清单 {}）", root.display(), found.display()));
+                log_line(&format!(
+                    "{label}：{}（清单 {}）",
+                    root.display(),
+                    found.display()
+                ));
             }
             (None, _) if !configured.is_empty() => {
                 log_line(&format!(
@@ -1212,7 +1333,11 @@ fn run_app(cli: Cli) -> Result<i32> {
     }
     let selected_regions = cfg.enabled_region_keys();
     let filtered = prepare_manifest(&paths, demo, &cfg.resource_dir, &selected_regions)?;
-    if !demo && !native_compatible(&serde_json::from_slice(&fs::read(&paths.filtered_manifest)?)?) {
+    if !demo
+        && !native_compatible(&serde_json::from_slice(&fs::read(
+            &paths.filtered_manifest,
+        )?)?)
+    {
         crate::bail!("所选资源格式不受 Rust 便携版支持，请选择支持的资源包");
     }
     let expected = if demo {
@@ -1233,20 +1358,31 @@ fn run_app(cli: Cli) -> Result<i32> {
         }
         None => {
             log_line("警告：未找到内置字体文件 NotoSansSC-VF.ttf，将使用系统字体");
-            paths.app_dir.join("assets").join("fonts").join("NotoSansSC-VF.ttf")
+            paths
+                .app_dir
+                .join("assets")
+                .join("fonts")
+                .join("NotoSansSC-VF.ttf")
         }
     };
     let mut overlay = Overlay::create(&font_arg).context("创建字幕叠加窗口失败")?;
     let font_desc = overlay.font_description();
     log_line(&format!("字幕字体：{font_desc}"));
     let work_area = overlay.work_area_logical();
-    log_line(&format!("主显示器工作区（逻辑像素）：{} × {}", work_area.0, work_area.1));
+    log_line(&format!(
+        "主显示器工作区（逻辑像素）：{} × {}",
+        work_area.0, work_area.1
+    ));
     // Give the two initially-hidden regions their configured rectangle right
     // away; otherwise Windows leaves them at the default 400x125 placeholder
     // until their first paint.
     overlay.sync_layout(&cfg);
 
-    let device_label = if demo || cli.no_capture { String::new() } else { resolve_device_label(&cli) };
+    let device_label = if demo || cli.no_capture {
+        String::new()
+    } else {
+        resolve_device_label(&cli)
+    };
     initialize_status(&shared, demo, cli.no_capture, expected, &device_label);
     if demo {
         log_line(if cli.demo_once {
@@ -1265,10 +1401,19 @@ fn run_app(cli: Cli) -> Result<i32> {
     } else {
         match settings::start_server(shared.clone()) {
             Ok(port) => {
-                let url = shared.settings_url.lock().map(|guard| guard.clone()).unwrap_or_default();
+                let url = shared
+                    .settings_url
+                    .lock()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
                 log_line(&format!("本地控制服务已启动：{url}（端口 {port}）"));
                 if !url.is_empty() {
-                    match settings::write_instance_file(&paths.instance, &url, &font_desc, &shared.token) {
+                    match settings::write_instance_file(
+                        &paths.instance,
+                        &url,
+                        &font_desc,
+                        &shared.token,
+                    ) {
                         Ok(()) => {
                             our_instance_url = Some(url.clone());
                             log_line(&format!("实例描述文件已写入：{}", paths.instance.display()));
@@ -1279,7 +1424,11 @@ fn run_app(cli: Cli) -> Result<i32> {
             }
             Err(err) => {
                 log_line(&format!("启动本地控制服务失败：{err:#}"));
-                shared.status.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(format!("本地控制服务启动失败：{err:#}"));
+                shared
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .last_error = Some(format!("本地控制服务启动失败：{err:#}"));
             }
         }
     }
@@ -1319,9 +1468,20 @@ fn run_app(cli: Cli) -> Result<i32> {
             .as_ref()
             .map(|info| info.path.clone())
             .unwrap_or_else(|| paths.filtered_manifest.clone());
-        let music_only = filtered.as_ref().is_some_and(|m| m.enabled.iter().all(|id| matches!(id.as_str(), "radio" | "music")));
+        let music_only = filtered.as_ref().is_some_and(|m| {
+            m.enabled
+                .iter()
+                .all(|id| matches!(id.as_str(), "radio" | "music"))
+        });
         if cli.no_capture || capture_handle.is_some() {
-            match native_worker::spawn(manifest_path, music_only, cfg.performance, stop.clone(), events_tx.clone(), audio_rx) {
+            match native_worker::spawn(
+                manifest_path,
+                music_only,
+                cfg.performance,
+                stop.clone(),
+                events_tx.clone(),
+                audio_rx,
+            ) {
                 Ok(handle) => manager_handle = Some(handle),
                 Err(err) => {
                     startup_error = Some(format!("无法启动识别线程，请重新开始识别：{err}"));
@@ -1386,7 +1546,11 @@ fn run_app(cli: Cli) -> Result<i32> {
 
         let rev = shared.config_rev.load(Ordering::SeqCst);
         if rev != last_rev {
-            let new_cfg = shared.config.lock().map(|guard| guard.clone()).unwrap_or_else(|_| cfg.clone());
+            let new_cfg = shared
+                .config
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_else(|_| cfg.clone());
             let old = std::mem::replace(&mut cfg, new_cfg);
             last_rev = rev;
             captions.on_config_change(&old, &cfg, audio::qpc_now_us());
@@ -1425,7 +1589,11 @@ fn run_app(cli: Cli) -> Result<i32> {
                 cfg.mode,
                 cfg.delay_ms,
                 cfg.visible,
-                cfg.enabled_region_keys().iter().map(|key| key.key()).collect::<Vec<_>>().join(","),
+                cfg.enabled_region_keys()
+                    .iter()
+                    .map(|key| key.key())
+                    .collect::<Vec<_>>()
+                    .join(","),
             ));
         }
 
@@ -1435,13 +1603,18 @@ fn run_app(cli: Cli) -> Result<i32> {
         if demo {
             demo_finished = demo_state.tick(&events_tx, cli.demo_once);
         }
-        music.set_highlight(cfg.visible && cfg.regions.music.estimated_highlight
-            && cfg.is_region_enabled(RegionKey::Music));
+        music.set_highlight(
+            cfg.visible
+                && cfg.regions.music.estimated_highlight
+                && cfg.is_region_enabled(RegionKey::Music),
+        );
         let mut sent = 0u64;
         for _ in 0..1024 {
             match events_rx.try_recv() {
                 Ok(AppEvent::AudioSent { .. }) => sent += 1,
-                Ok(event) => handle_event(event, &shared, &mut captions, &mut music, &cfg, expected),
+                Ok(event) => {
+                    handle_event(event, &shared, &mut captions, &mut music, &cfg, expected)
+                }
                 Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
             }
         }
@@ -1485,11 +1658,11 @@ fn run_app(cli: Cli) -> Result<i32> {
                 continue;
             }
             let idx = key.index();
-            if let Some(active) = captions.active_for(key) {
-                if caption_display[idx].as_ref() != Some(&active.content) {
-                    caption_display[idx] = Some(active.content.clone());
-                    needs_draw[idx] = true;
-                }
+            if let Some(active) = captions.active_for(key)
+                && caption_display[idx].as_ref() != Some(&active.content)
+            {
+                caption_display[idx] = Some(active.content.clone());
+                needs_draw[idx] = true;
             }
         }
 
@@ -1510,10 +1683,8 @@ fn run_app(cli: Cli) -> Result<i32> {
             }
         }
         let music_scene = music.is_active();
-        if music_scene {
-            if music.revision() != last_music_rev || music.is_animating(now) {
-                needs_draw[mi] = true;
-            }
+        if music_scene && (music.revision() != last_music_rev || music.is_animating(now)) {
+            needs_draw[mi] = true;
         }
         for i in 0..REGION_COUNT {
             if targets[i] > alpha[i] {
@@ -1553,12 +1724,9 @@ fn run_app(cli: Cli) -> Result<i32> {
                 result
             } else if i == mi && music_scene {
                 match music.active() {
-                    Some(snapshot) => overlay.render_music(
-                        snapshot,
-                        &music.lyric_frame(now),
-                        &cfg,
-                        alpha[i],
-                    ),
+                    Some(snapshot) => {
+                        overlay.render_music(snapshot, &music.lyric_frame(now), &cfg, alpha[i])
+                    }
                     None => Ok(()),
                 }
             } else if let Some(content) = caption_display[i].as_ref() {
@@ -1588,7 +1756,8 @@ fn run_app(cli: Cli) -> Result<i32> {
                     let text = format!("{err:#}");
                     let now = Instant::now();
                     let should_log = last_render_error.as_deref() != Some(text.as_str())
-                        || last_render_error_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(2));
+                        || last_render_error_at
+                            .is_none_or(|at| now.duration_since(at) >= Duration::from_secs(2));
                     if should_log {
                         log_line(&format!("绘制字幕失败（{}）：{text}", key.key()));
                         last_render_error = Some(text);
@@ -1629,10 +1798,13 @@ fn run_app(cli: Cli) -> Result<i32> {
         }
         // Keep frame pacing for fades and scheduled captions. An unpark
         // token survives an event arriving just before we start waiting.
-        if !demo && !captions.needs_frame() && !music.is_active()
-            && !region_visible.iter().any(|v| *v) && alpha.iter().all(|a| *a == 0.)
+        if !demo
+            && !captions.needs_frame()
+            && !music.is_active()
+            && !region_visible.iter().any(|v| *v)
+            && alpha.iter().all(|a| *a == 0.)
         {
-            drop(timer_resolution.take());
+            timer_resolution = None; // drop the guard (restore timer resolution)
             thread::park_timeout(Duration::from_millis(80));
             next_frame = Instant::now();
             last_tick = next_frame - FRAME_INTERVAL;
@@ -1658,7 +1830,10 @@ fn run_app(cli: Cli) -> Result<i32> {
     if let Some(handle) = capture_handle.take() {
         let started = Instant::now();
         match handle.join() {
-            Ok(()) => log_line(&format!("音频采集线程已停止（{} ms）", started.elapsed().as_millis())),
+            Ok(()) => log_line(&format!(
+                "音频采集线程已停止（{} ms）",
+                started.elapsed().as_millis()
+            )),
             Err(_) => log_line("音频采集线程异常结束"),
         }
     }
@@ -1666,7 +1841,10 @@ fn run_app(cli: Cli) -> Result<i32> {
         log_line("等待识别引擎退出（发送 QUIT，最多约 1.8 秒）…");
         let started = Instant::now();
         match handle.join() {
-            Ok(()) => log_line(&format!("识别引擎管理线程已停止（{} ms）", started.elapsed().as_millis())),
+            Ok(()) => log_line(&format!(
+                "识别引擎管理线程已停止（{} ms）",
+                started.elapsed().as_millis()
+            )),
             Err(_) => log_line("识别引擎管理线程异常结束"),
         }
     }
@@ -1805,7 +1983,10 @@ mod tests {
 
     fn temp_file(tag: &str, content: &str) -> PathBuf {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let path = std::env::temp_dir().join(format!(
             "veyrasub-main-{tag}-{}-{nanos}-{}.json",
             std::process::id(),
@@ -1837,13 +2018,29 @@ mod tests {
 
     #[test]
     fn cli_no_hotkeys_defaults_off_and_rejects_values() {
-        assert!(!Cli::default().no_hotkeys, "core CLI keeps registering hotkeys by default");
+        assert!(
+            !Cli::default().no_hotkeys,
+            "core CLI keeps registering hotkeys by default"
+        );
         let cli = parse(&["--no-hotkeys"]).unwrap();
         assert!(cli.no_hotkeys);
-        assert_eq!(cli, Cli { no_hotkeys: true, ..Cli::default() });
+        assert_eq!(
+            cli,
+            Cli {
+                no_hotkeys: true,
+                ..Cli::default()
+            }
+        );
         assert!(parse(&["--no-hotkeys=1"]).is_err());
         assert!(parse(&["--no-hotkeys", "--bogus"]).is_err());
-        let cli = parse(&["--app-dir", "C:\\App", "--no-hotkeys", "--no-settings-server", "--demo"]).unwrap();
+        let cli = parse(&[
+            "--app-dir",
+            "C:\\App",
+            "--no-hotkeys",
+            "--no-settings-server",
+            "--demo",
+        ])
+        .unwrap();
         assert!(cli.no_hotkeys && cli.no_settings_server && cli.demo);
         assert_eq!(cli.app_dir.as_deref(), Some(Path::new("C:\\App")));
     }
@@ -1878,11 +2075,25 @@ mod tests {
 
     #[test]
     fn cli_value_options_accept_separate_and_equals_forms() {
-        let cli = parse(&["--config", "cfg.json", "--app-dir", "C:\\App", "--manifest=raw.json"]).unwrap();
+        let cli = parse(&[
+            "--config",
+            "cfg.json",
+            "--app-dir",
+            "C:\\App",
+            "--manifest=raw.json",
+        ])
+        .unwrap();
         assert_eq!(cli.config.as_deref(), Some(Path::new("cfg.json")));
         assert_eq!(cli.app_dir.as_deref(), Some(Path::new("C:\\App")));
         assert_eq!(cli.manifest.as_deref(), Some(Path::new("raw.json")));
-        let cli = parse(&["--device-id", "{0.0.0.00000000}.{abc}", "--device-label", "扬声器", "--device-id={x}"]).unwrap();
+        let cli = parse(&[
+            "--device-id",
+            "{0.0.0.00000000}.{abc}",
+            "--device-label",
+            "扬声器",
+            "--device-id={x}",
+        ])
+        .unwrap();
         assert_eq!(cli.device_id.as_deref(), Some("{x}"));
         assert_eq!(cli.device_label.as_deref(), Some("扬声器"));
     }
@@ -1899,9 +2110,19 @@ mod tests {
 
     #[test]
     fn format_description_matches_status_contract() {
-        let format = AudioFormat { sample_rate: 48000, channels: 2, channel_mask: 0x3 };
-        assert_eq!(audio_format_description(format, 32, true), "48000 Hz · 2 声道 · 32-bit float（mask 0x3）");
-        assert_eq!(audio_format_description(format, 16, false), "48000 Hz · 2 声道 · 16-bit int（mask 0x3）");
+        let format = AudioFormat {
+            sample_rate: 48000,
+            channels: 2,
+            channel_mask: 0x3,
+        };
+        assert_eq!(
+            audio_format_description(format, 32, true),
+            "48000 Hz · 2 声道 · 32-bit float（mask 0x3）"
+        );
+        assert_eq!(
+            audio_format_description(format, 16, false),
+            "48000 Hz · 2 声道 · 16-bit int（mask 0x3）"
+        );
     }
 
     #[test]
@@ -1911,9 +2132,18 @@ mod tests {
             assert!(at >= last, "timeline must be ordered");
             last = at;
         }
-        assert_eq!(last, 11_950, "round duration stays within the 10-13 s contract");
-        assert_eq!(DEMO_TIMELINE.first().map(|(_, step)| *step), Some(DemoStep::Caption("radio")));
-        assert_eq!(DEMO_TIMELINE.last().map(|(_, step)| *step), Some(DemoStep::RoundEnd));
+        assert_eq!(
+            last, 11_950,
+            "round duration stays within the 10-13 s contract"
+        );
+        assert_eq!(
+            DEMO_TIMELINE.first().map(|(_, step)| *step),
+            Some(DemoStep::Caption("radio"))
+        );
+        assert_eq!(
+            DEMO_TIMELINE.last().map(|(_, step)| *step),
+            Some(DemoStep::RoundEnd)
+        );
 
         // Captions: radio at 0, npc at 2.4 s, podcast at 9.25 s; one explicit
         // caption clear at 11.35 s after podcast.
@@ -1924,16 +2154,34 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(captions, vec![(0, "radio"), (2_400, "npc"), (9_250, "podcast")]);
-        assert_eq!(DEMO_TIMELINE.iter().filter(|(_, s)| *s == DemoStep::CaptionClear).count(), 1);
-        assert_eq!(DEMO_TIMELINE.iter().filter(|(_, s)| *s == DemoStep::MusicClear).count(), 1);
+        assert_eq!(
+            captions,
+            vec![(0, "radio"), (2_400, "npc"), (9_250, "podcast")]
+        );
+        assert_eq!(
+            DEMO_TIMELINE
+                .iter()
+                .filter(|(_, s)| *s == DemoStep::CaptionClear)
+                .count(),
+            1
+        );
+        assert_eq!(
+            DEMO_TIMELINE
+                .iter()
+                .filter(|(_, s)| *s == DemoStep::MusicClear)
+                .count(),
+            1
+        );
 
         // Music snapshots: intro -1 followed by current indices 0..=3, each
         // window sorted and at most three cues (previous / current / next).
         let music: Vec<(u64, i64, Vec<i64>)> = DEMO_TIMELINE
             .iter()
             .filter_map(|(at, step)| match step {
-                DemoStep::Music { current_index, cues } => Some((
+                DemoStep::Music {
+                    current_index,
+                    cues,
+                } => Some((
                     *at,
                     *current_index,
                     cues.iter().map(|&i| DEMO_LYRICS[i].index).collect(),
@@ -1941,13 +2189,19 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(music.iter().map(|m| m.1).collect::<Vec<_>>(), vec![-1, 0, 1, 2, 3]);
+        assert_eq!(
+            music.iter().map(|m| m.1).collect::<Vec<_>>(),
+            vec![-1, 0, 1, 2, 3]
+        );
         assert_eq!(
             music.iter().map(|m| m.0).collect::<Vec<_>>(),
             vec![4_800, 5_300, 6_100, 6_900, 7_700]
         );
         for (_, current, cues) in &music {
-            assert!(cues.windows(2).all(|w| w[0] < w[1]), "cues must be sorted by index");
+            assert!(
+                cues.windows(2).all(|w| w[0] < w[1]),
+                "cues must be sorted by index"
+            );
             assert!(cues.len() <= 3, "at most previous/current/next");
             if *current >= 0 {
                 assert!(cues.contains(current), "current cue is inside the window");
@@ -1955,7 +2209,13 @@ mod tests {
         }
         assert_eq!(
             music.iter().map(|m| m.2.clone()).collect::<Vec<_>>(),
-            vec![vec![0], vec![0, 1], vec![0, 1, 2], vec![1, 2, 3], vec![2, 3]]
+            vec![
+                vec![0],
+                vec![0, 1],
+                vec![0, 1, 2],
+                vec![1, 2, 3],
+                vec![2, 3]
+            ]
         );
     }
 
@@ -1988,15 +2248,32 @@ mod tests {
                 assert!(cue.is_translated());
                 assert_eq!(cue.label(), "播客");
                 // Podcast shares the talk region.
-                assert_eq!(RegionKey::from_source_kind(&cue.source_kind), RegionKey::Talk);
+                assert_eq!(
+                    RegionKey::from_source_kind(&cue.source_kind),
+                    RegionKey::Talk
+                );
             }
             other => panic!("expected podcast caption, got {other:?}"),
         }
-        assert!(matches!(demo_app_event(DemoStep::CaptionClear, now_us), Some(AppEvent::Caption(None))));
-        assert!(matches!(demo_app_event(DemoStep::MusicClear, now_us), Some(AppEvent::Music(None))));
+        assert!(matches!(
+            demo_app_event(DemoStep::CaptionClear, now_us),
+            Some(AppEvent::Caption(None))
+        ));
+        assert!(matches!(
+            demo_app_event(DemoStep::MusicClear, now_us),
+            Some(AppEvent::Music(None))
+        ));
         assert!(demo_app_event(DemoStep::RoundEnd, now_us).is_none());
 
-        match demo_app_event(DemoStep::Music { current_index: -1, cues: &[0] }, now_us).unwrap() {
+        match demo_app_event(
+            DemoStep::Music {
+                current_index: -1,
+                cues: &[0],
+            },
+            now_us,
+        )
+        .unwrap()
+        {
             AppEvent::Music(Some(snapshot)) => {
                 assert_eq!(snapshot.title, DEMO_TITLE);
                 assert_eq!(snapshot.artist, DEMO_ARTIST);
@@ -2013,10 +2290,21 @@ mod tests {
             }
             other => panic!("expected music snapshot, got {other:?}"),
         }
-        match demo_app_event(DemoStep::Music { current_index: 3, cues: &[2, 3] }, now_us).unwrap() {
+        match demo_app_event(
+            DemoStep::Music {
+                current_index: 3,
+                cues: &[2, 3],
+            },
+            now_us,
+        )
+        .unwrap()
+        {
             AppEvent::Music(Some(snapshot)) => {
                 assert_eq!(snapshot.current_index, 3);
-                assert_eq!(snapshot.cues.iter().map(|c| c.index).collect::<Vec<_>>(), vec![2, 3]);
+                assert_eq!(
+                    snapshot.cues.iter().map(|c| c.index).collect::<Vec<_>>(),
+                    vec![2, 3]
+                );
                 assert_eq!(snapshot.cues[1].original, DEMO_LYRICS[3].original);
                 assert_eq!(snapshot.cues[1].translation, DEMO_LYRICS[3].translation);
                 assert_eq!(snapshot.cues[0].index, 2);
@@ -2029,7 +2317,10 @@ mod tests {
     fn instance_cleanup_removes_only_our_own_file() {
         let pid = std::process::id();
         let url = "http://127.0.0.1:5000/";
-        let ours = temp_file("ours", &json!({"pid": pid, "settings_url": url, "font": "x"}).to_string());
+        let ours = temp_file(
+            "ours",
+            &json!({"pid": pid, "settings_url": url, "font": "x"}).to_string(),
+        );
         remove_instance_if_ours(&ours, pid, url);
         assert!(!ours.exists(), "our matching instance file must be removed");
 
@@ -2038,18 +2329,27 @@ mod tests {
             &json!({"pid": pid.wrapping_add(1), "settings_url": url}).to_string(),
         );
         remove_instance_if_ours(&foreign_pid, pid, url);
-        assert!(foreign_pid.exists(), "file from another pid must be preserved");
+        assert!(
+            foreign_pid.exists(),
+            "file from another pid must be preserved"
+        );
 
         let foreign_url = temp_file(
             "foreign-url",
             &json!({"pid": pid, "settings_url": "http://127.0.0.1:5001/"}).to_string(),
         );
         remove_instance_if_ours(&foreign_url, pid, url);
-        assert!(foreign_url.exists(), "file with another URL must be preserved");
+        assert!(
+            foreign_url.exists(),
+            "file with another URL must be preserved"
+        );
 
         let corrupt = temp_file("corrupt", "{not json");
         remove_instance_if_ours(&corrupt, pid, url);
-        assert!(corrupt.exists(), "unparseable file must not be deleted blindly");
+        assert!(
+            corrupt.exists(),
+            "unparseable file must not be deleted blindly"
+        );
 
         // A missing file is a quiet no-op.
         remove_instance_if_ours(&ours, pid, url);
@@ -2060,8 +2360,12 @@ mod tests {
 
     #[test]
     fn bundled_font_lookup_prefers_app_dir_assets() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("veyrasub-font-{}-{nanos}", std::process::id()));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("veyrasub-font-{}-{nanos}", std::process::id()));
         let font = dir.join("assets").join("fonts").join("NotoSansSC-VF.ttf");
         fs::create_dir_all(font.parent().unwrap()).unwrap();
         fs::write(&font, b"fake font").unwrap();
@@ -2079,7 +2383,12 @@ mod tests {
         settings::Shared::new(path, cfg.clone()).unwrap()
     }
 
-    fn test_caption(kind: &str, source: &str, translation: &str, valid_until_us: i64) -> CaptionEvent {
+    fn test_caption(
+        kind: &str,
+        source: &str,
+        translation: &str,
+        valid_until_us: i64,
+    ) -> CaptionEvent {
         CaptionEvent {
             source: source.to_string(),
             translation: translation.to_string(),
@@ -2114,8 +2423,16 @@ mod tests {
         let mut music = MusicController::new();
         let now_us = audio::qpc_now_us();
         let valid = now_us + 10_000_000;
-        captions.on_event(Some(test_caption("radio", "Good morning.", "早上好。", valid)), now_us, &cfg);
-        captions.on_event(Some(test_caption("npc", "The market closes at dusk.", "", valid)), now_us, &cfg);
+        captions.on_event(
+            Some(test_caption("radio", "Good morning.", "早上好。", valid)),
+            now_us,
+            &cfg,
+        );
+        captions.on_event(
+            Some(test_caption("npc", "The market closes at dusk.", "", valid)),
+            now_us,
+            &cfg,
+        );
         assert!(captions.active_for(RegionKey::Talk).is_some());
         assert!(captions.active_for(RegionKey::Npc).is_some());
 
@@ -2172,7 +2489,13 @@ mod tests {
         assert!(!music.on_event(None, now_us + 5_000_001, now, 1_000));
         assert!(music.is_active(), "music lingers on a clear event");
         sync_caption_status(&shared, &captions, &music, [true, true, true, true]);
-        assert!(!shared.status.lock().unwrap_or_else(|e| e.into_inner()).caption_active);
+        assert!(
+            !shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .caption_active
+        );
         let now = Instant::now();
         assert!(
             !music.tick(now_us + 5_000_001 + 1_000_000, now, 1_000),
@@ -2198,36 +2521,99 @@ mod tests {
         let mut music = MusicController::new();
         let valid = audio::qpc_now_us() + 10_000_000;
 
-        handle_event(AppEvent::Caption(Some(test_caption("radio", "On the road.", "在路上。", valid))), &shared, &mut captions, &mut music, &cfg, 4);
+        handle_event(
+            AppEvent::Caption(Some(test_caption(
+                "radio",
+                "On the road.",
+                "在路上。",
+                valid,
+            ))),
+            &shared,
+            &mut captions,
+            &mut music,
+            &cfg,
+            4,
+        );
         assert!(captions.active_for(RegionKey::Talk).is_some());
 
         // A valid music snapshot starts music but must not clear the radio cue
         // in the talk region.
         let now_us = audio::qpc_now_us();
-        handle_event(AppEvent::Music(Some(test_music_snapshot(now_us))), &shared, &mut captions, &mut music, &cfg, 4);
+        handle_event(
+            AppEvent::Music(Some(test_music_snapshot(now_us))),
+            &shared,
+            &mut captions,
+            &mut music,
+            &cfg,
+            4,
+        );
         assert!(music.is_active());
-        assert!(captions.active_for(RegionKey::Talk).is_some(), "music must not clear talk");
+        assert!(
+            captions.active_for(RegionKey::Talk).is_some(),
+            "music must not clear talk"
+        );
 
         // A music-kind caption is not used as a fallback: it neither clears
         // talk nor makes the music region active through CaptionState.
-        handle_event(AppEvent::Caption(Some(test_caption("music", "Fallback lyric", "备用歌词", valid))), &shared, &mut captions, &mut music, &cfg, 4);
+        handle_event(
+            AppEvent::Caption(Some(test_caption(
+                "music",
+                "Fallback lyric",
+                "备用歌词",
+                valid,
+            ))),
+            &shared,
+            &mut captions,
+            &mut music,
+            &cfg,
+            4,
+        );
         assert!(captions.active_for(RegionKey::Music).is_none());
         assert!(captions.active_for(RegionKey::Talk).is_some());
 
         // Npc joins talk independently while music stays active.
-        handle_event(AppEvent::Caption(Some(test_caption("npc", "Market closes at dusk.", "", valid))), &shared, &mut captions, &mut music, &cfg, 4);
+        handle_event(
+            AppEvent::Caption(Some(test_caption(
+                "npc",
+                "Market closes at dusk.",
+                "",
+                valid,
+            ))),
+            &shared,
+            &mut captions,
+            &mut music,
+            &cfg,
+            4,
+        );
         assert!(captions.active_for(RegionKey::Talk).is_some());
         assert!(captions.active_for(RegionKey::Npc).is_some());
         assert!(music.is_active());
 
         // A music:null with the default 1000 ms linger keeps music_active;
         // the region clears only after the linger deadline.
-        handle_event(AppEvent::Music(None), &shared, &mut captions, &mut music, &cfg, 4);
+        handle_event(
+            AppEvent::Music(None),
+            &shared,
+            &mut captions,
+            &mut music,
+            &cfg,
+            4,
+        );
         assert!(music.is_active(), "music:null lingers by default");
-        assert!(captions.active_for(RegionKey::Talk).is_some(), "clearing music leaves talk alone");
-        assert!(captions.active_for(RegionKey::Npc).is_some(), "clearing music leaves npc alone");
+        assert!(
+            captions.active_for(RegionKey::Talk).is_some(),
+            "clearing music leaves talk alone"
+        );
+        assert!(
+            captions.active_for(RegionKey::Npc).is_some(),
+            "clearing music leaves npc alone"
+        );
         let clear_now = Instant::now();
-        assert!(music.tick(audio::qpc_now_us() + 2_000_000, clear_now, cfg.regions.get(RegionKey::Music).linger_ms));
+        assert!(music.tick(
+            audio::qpc_now_us() + 2_000_000,
+            clear_now,
+            cfg.regions.get(RegionKey::Music).linger_ms
+        ));
         assert!(!music.is_active());
 
         // Disabled categories: their events are ignored and any active music
@@ -2239,9 +2625,26 @@ mod tests {
         let mut captions = CaptionState::new();
         let mut music = MusicController::new();
         let now_us = audio::qpc_now_us();
-        handle_event(AppEvent::Caption(Some(test_caption("npc", "Hidden npc", "", valid))), &shared, &mut captions, &mut music, &talk_only, 1);
+        handle_event(
+            AppEvent::Caption(Some(test_caption("npc", "Hidden npc", "", valid))),
+            &shared,
+            &mut captions,
+            &mut music,
+            &talk_only,
+            1,
+        );
         assert!(captions.active_for(RegionKey::Npc).is_none());
-        handle_event(AppEvent::Music(Some(test_music_snapshot(now_us))), &shared, &mut captions, &mut music, &talk_only, 1);
-        assert!(!music.is_active(), "disabled music category ignores snapshots");
+        handle_event(
+            AppEvent::Music(Some(test_music_snapshot(now_us))),
+            &shared,
+            &mut captions,
+            &mut music,
+            &talk_only,
+            1,
+        );
+        assert!(
+            !music.is_active(),
+            "disabled music category ignores snapshots"
+        );
     }
 }

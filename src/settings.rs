@@ -7,11 +7,11 @@
 //! core just by finding the port. `GET /api/state` supports long polling:
 //! `?since=<rev>&wait_ms=<ms>` blocks until the status revision moves.
 
-use crate::config::{self, Config};
-use crate::events::RuntimeStatus;
 use crate::bail;
+use crate::config::{self, Config};
 use crate::error::{Context, Result};
-use serde_json::{json, Value};
+use crate::events::RuntimeStatus;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -79,7 +79,8 @@ impl Shared {
 
     fn wait_applied(&self, rev: u64, timeout: Duration) -> bool {
         let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
-        let (applied, _) = self.applied_changed
+        let (applied, _) = self
+            .applied_changed
             .wait_timeout_while(applied, timeout, |current| *current < rev)
             .unwrap_or_else(|e| e.into_inner());
         *applied >= rev
@@ -135,7 +136,7 @@ fn generate_token() -> Result<String> {
 #[cfg(windows)]
 fn fill_random(bytes: &mut [u8]) -> bool {
     use windows::Win32::Security::Cryptography::{
-        BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
     };
     // SAFETY: BCryptGenRandom with a null algorithm handle and the
     // system-preferred RNG flag fills the caller-provided buffer.
@@ -199,7 +200,10 @@ pub fn start_server(shared: Arc<Shared>) -> Result<u16> {
     let port = listener.local_addr()?.port();
     shared.port.store(port, Ordering::SeqCst);
     let url = format!("http://127.0.0.1:{port}/");
-    *shared.settings_url.lock().unwrap_or_else(|e| e.into_inner()) = url;
+    *shared
+        .settings_url
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = url;
     thread::Builder::new()
         .name("settings-http".into())
         .spawn(move || {
@@ -207,7 +211,9 @@ pub fn start_server(shared: Arc<Shared>) -> Result<u16> {
                 let Ok(stream) = incoming else { continue };
                 // Long polls hold a thread while waiting; cap concurrency so
                 // a port scanner cannot exhaust threads.
-                let Some(slot) = ConnectionSlot::acquire(&shared) else { continue };
+                let Some(slot) = ConnectionSlot::acquire(&shared) else {
+                    continue;
+                };
                 let _ = thread::Builder::new()
                     .name("settings-request".into())
                     .spawn(move || {
@@ -233,7 +239,9 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let read = |stream: &mut TcpStream, buf: &mut [u8]| -> Result<usize> {
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() { bail!("请求超时"); }
+        if remaining.is_zero() {
+            bail!("请求超时");
+        }
         stream.set_read_timeout(Some(remaining))?;
         Ok(stream.read(buf)?)
     };
@@ -267,16 +275,22 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim();
             if name.trim().eq_ignore_ascii_case("content-length") {
-                if length.replace(value.parse::<usize>()?).is_some() { bail!("重复请求长度"); }
+                if length.replace(value.parse::<usize>()?).is_some() {
+                    bail!("重复请求长度");
+                }
             } else if name.trim().eq_ignore_ascii_case("transfer-encoding") {
                 bail!("不支持的传输编码");
             } else if name.trim().eq_ignore_ascii_case("host") {
-                if host.replace(value.to_string()).is_some() { bail!("重复 Host"); }
+                if host.replace(value.to_string()).is_some() {
+                    bail!("重复 Host");
+                }
             } else if name.trim().eq_ignore_ascii_case("origin") {
                 // Only native clients are supported, including on loopback.
                 has_origin = true;
-            } else if name.trim().eq_ignore_ascii_case("x-veyra-token") {
-                if token.replace(value.to_string()).is_some() { bail!("重复令牌"); }
+            } else if name.trim().eq_ignore_ascii_case("x-veyra-token")
+                && token.replace(value.to_string()).is_some()
+            {
+                bail!("重复令牌");
             }
         }
     }
@@ -293,7 +307,14 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_length);
-    Ok(Request { method, target, body, host, token, has_origin })
+    Ok(Request {
+        method,
+        target,
+        body,
+        host,
+        token,
+        has_origin,
+    })
 }
 
 fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
@@ -318,9 +339,19 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8])
 }
 
 fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
-    let Request { method, target, body, host, token, has_origin } = match read_request(&mut stream) {
+    let Request {
+        method,
+        target,
+        body,
+        host,
+        token,
+        has_origin,
+    } = match read_request(&mut stream) {
         Ok(v) => v,
-        Err(_) => { respond(&mut stream, 400, "text/plain", b"bad request"); return Ok(()); },
+        Err(_) => {
+            respond(&mut stream, 400, "text/plain", b"bad request");
+            return Ok(());
+        }
     };
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path, query),
@@ -332,11 +363,21 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
         .as_deref()
         .is_some_and(|h| h == format!("127.0.0.1:{port}"));
     if path.starts_with("/api/") && (!host_ok || has_origin) {
-        respond(&mut stream, 403, "application/json; charset=utf-8", br#"{"ok":false,"error":"forbidden host"}"#);
+        respond(
+            &mut stream,
+            403,
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"forbidden host"}"#,
+        );
         return Ok(());
     }
     if path.starts_with("/api/") && !token_matches(&shared.token, token.as_deref()) {
-        respond(&mut stream, 401, "application/json; charset=utf-8", br#"{"ok":false,"error":"unauthorized"}"#);
+        respond(
+            &mut stream,
+            401,
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"unauthorized"}"#,
+        );
         return Ok(());
     }
     match (method.as_str(), path) {
@@ -361,7 +402,11 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                 }
                 _ => shared.state_rev(),
             };
-            let status = shared.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let status = shared
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             // Only the fields the desktop app consumes; config/font/work
             // area used to ride along for the retired web settings page.
             let payload = json!({
@@ -380,7 +425,12 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                 },
                 "version": env!("CARGO_PKG_VERSION"),
             });
-            respond(&mut stream, 200, "application/json; charset=utf-8", payload.to_string().as_bytes());
+            respond(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                payload.to_string().as_bytes(),
+            );
         }
         ("POST", "/api/config") => match parse_config_body(&body) {
             Ok(mut cfg) => {
@@ -394,17 +444,32 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                         shared.overlay.unpark();
                         let applied = shared.wait_applied(target_rev, Duration::from_millis(250));
                         let payload = json!({"ok": true, "applied": applied, "config": cfg});
-                        respond(&mut stream, 200, "application/json; charset=utf-8", payload.to_string().as_bytes());
+                        respond(
+                            &mut stream,
+                            200,
+                            "application/json; charset=utf-8",
+                            payload.to_string().as_bytes(),
+                        );
                     }
                     Err(err) => {
                         let payload = json!({"ok": false, "error": format!("{err:#}")});
-                        respond(&mut stream, 500, "application/json; charset=utf-8", payload.to_string().as_bytes());
+                        respond(
+                            &mut stream,
+                            500,
+                            "application/json; charset=utf-8",
+                            payload.to_string().as_bytes(),
+                        );
                     }
                 }
             }
             Err(err) => {
                 let payload = json!({"ok": false, "error": format!("配置无效：{err}")});
-                respond(&mut stream, 400, "application/json; charset=utf-8", payload.to_string().as_bytes());
+                respond(
+                    &mut stream,
+                    400,
+                    "application/json; charset=utf-8",
+                    payload.to_string().as_bytes(),
+                );
             }
         },
         ("POST", "/api/action") => {
@@ -417,14 +482,29 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
             };
             if flag == 0 {
                 let payload = json!({"ok": false, "error": "未知操作"});
-                respond(&mut stream, 400, "application/json; charset=utf-8", payload.to_string().as_bytes());
+                respond(
+                    &mut stream,
+                    400,
+                    "application/json; charset=utf-8",
+                    payload.to_string().as_bytes(),
+                );
             } else {
                 shared.action.fetch_or(flag, Ordering::SeqCst);
                 shared.overlay.unpark();
-                respond(&mut stream, 200, "application/json; charset=utf-8", br#"{"ok":true}"#);
+                respond(
+                    &mut stream,
+                    200,
+                    "application/json; charset=utf-8",
+                    br#"{"ok":true}"#,
+                );
             }
         }
-        _ => respond(&mut stream, 404, "application/json; charset=utf-8", br#"{"ok":false,"error":"not found"}"#),
+        _ => respond(
+            &mut stream,
+            404,
+            "application/json; charset=utf-8",
+            br#"{"ok":false,"error":"not found"}"#,
+        ),
     }
     Ok(())
 }
@@ -435,7 +515,8 @@ pub fn write_instance_file(path: &PathBuf, url: &str, font: &str, token: &str) -
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let data = json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token});
+    let data =
+        json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token});
     // Publish in one rename so readers never observe a partial token.
     let temp = path.with_extension(format!("{}.tmp", generate_token()?));
     let mut options = fs::OpenOptions::new();
@@ -478,9 +559,15 @@ mod tests {
     fn config_api_rejects_json_arrays_in_every_object_position() {
         assert!(parse(json!([])).is_err(), "top-level array");
         assert!(parse(json!({"regions": []})).is_err(), "regions as array");
-        assert!(parse(json!({"regions": {"talk": []}})).is_err(), "region as array");
+        assert!(
+            parse(json!({"regions": {"talk": []}})).is_err(),
+            "region as array"
+        );
         assert!(parse(json!({"regions": {"music": ["x"]}})).is_err());
-        assert!(parse(json!({"regions": {"npc": null}})).is_err(), "null region");
+        assert!(
+            parse(json!({"regions": {"npc": null}})).is_err(),
+            "null region"
+        );
         assert!(parse(json!({"regions": null})).is_err(), "null regions");
         assert!(parse(json!(null)).is_err());
         assert!(parse(json!("config")).is_err());
@@ -547,7 +634,8 @@ mod tests {
 
     #[test]
     fn instance_replacement_publishes_only_current_token() {
-        let root = std::env::temp_dir().join(format!("veyra-instance-{}", generate_token().unwrap()));
+        let root =
+            std::env::temp_dir().join(format!("veyra-instance-{}", generate_token().unwrap()));
         let path = root.join("instance.json");
         let url = "http://127.0.0.1:12345/";
         for _ in 0..2 {
@@ -570,7 +658,8 @@ mod tests {
     fn connection_slots_are_bounded_and_reusable() {
         let shared = Shared::new(PathBuf::new(), Config::default()).unwrap();
         let mut slots: Vec<_> = (0..MAX_CONNECTIONS)
-            .map(|_| ConnectionSlot::acquire(&shared).unwrap()).collect();
+            .map(|_| ConnectionSlot::acquire(&shared).unwrap())
+            .collect();
         assert!(ConnectionSlot::acquire(&shared).is_none());
         slots.pop();
         assert!(ConnectionSlot::acquire(&shared).is_some());
@@ -610,7 +699,10 @@ mod tests {
             handle_connection(listener.accept().unwrap().0, shared.clone()).unwrap();
             let mut response = String::new();
             client.read_to_string(&mut response).unwrap();
-            assert!(response.starts_with(&format!("HTTP/1.1 {status} ")), "{response}");
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status} ")),
+                "{response}"
+            );
             assert_eq!(shared.action.load(Ordering::SeqCst) != 0, status == 200);
         }
     }

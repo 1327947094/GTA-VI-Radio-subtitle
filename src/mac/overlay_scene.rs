@@ -5,18 +5,18 @@
 //! 尺寸因子都直接省略；Retina 像素倍率由 [`Canvas`] 的 CTM 负责。
 
 use crate::config::{CaptionMode, RegionConfig};
-use crate::music::{focus_slot, LyricFrame};
+use crate::music::{LyricFrame, focus_slot};
 use crate::protocol::{MusicCue, MusicState};
 
-use crate::font::Weight;
+use super::CaptionContent;
 use super::OverlayFonts;
 use super::overlay_canvas::{Canvas, TextLayout};
 use super::overlay_layout::{
-    card_background_color, color, compose_lyric, lyric_adaptive_scale, lyric_emphasis, lyric_main_alpha,
-    lyric_role_scale, lyric_slot_layout, music_placeholder, region_rgb, shadow_rgb, shadow_samples, LyricBox,
-    Rgba, ShadowSample, FOCUS_SECONDARY_ALPHA,
+    FOCUS_SECONDARY_ALPHA, LyricBox, Rgba, ShadowSample, card_background_color, color,
+    compose_lyric, lyric_adaptive_scale, lyric_emphasis, lyric_main_alpha, lyric_role_scale,
+    lyric_slot_layout, music_placeholder, region_rgb, shadow_rgb, shadow_samples,
 };
-use super::CaptionContent;
+use crate::font::Weight;
 
 /// 一张卡片的文字阴影：颜色 + 采样点（与 Windows `TextShadow` 一致）。
 struct ShadowSpec {
@@ -26,17 +26,31 @@ struct ShadowSpec {
 
 impl ShadowSpec {
     fn for_region(rc: &RegionConfig) -> Self {
-        Self { rgb: shadow_rgb(rc), samples: shadow_samples(rc) }
+        Self {
+            rgb: shadow_rgb(rc),
+            samples: shadow_samples(rc),
+        }
     }
 
     /// 先画阴影采样，再在 `(x, y)` 画文字本身。
-    fn draw(&self, canvas: &Canvas, layout: &TextLayout, x: f32, y: f32, rgb: (f32, f32, f32), text_alpha: f32) {
+    fn draw(
+        &self,
+        canvas: &Canvas,
+        layout: &TextLayout,
+        x: f32,
+        y: f32,
+        rgb: (f32, f32, f32),
+        text_alpha: f32,
+    ) {
         self.draw_with_opacity(canvas, layout, x, y, rgb, text_alpha, 1.0);
     }
 
     /// 带额外不透明度系数绘制文字与阴影。滚动时离开顶部的旧歌词用它让阴影
     /// 随文字一起淡出：阴影采样 alpha 为 `sample.alpha * opacity`，文字颜色
     /// 仍是调用方给的 `text_alpha`（与 Windows 版逐参数一致）。
+    // Drawing primitive mirroring the Windows parameter list; grouping
+    // into a struct would diverge the two backends for no gain.
+    #[allow(clippy::too_many_arguments)]
     fn draw_with_opacity(
         &self,
         canvas: &Canvas,
@@ -47,7 +61,11 @@ impl ShadowSpec {
         text_alpha: f32,
         opacity: f32,
     ) {
-        let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+        let opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if opacity <= 0.0 {
             return;
         }
@@ -93,8 +111,15 @@ pub fn draw_caption(
     let gap_label = 7.0f32;
     let gap_text = 9.0f32;
     let pill_h = label_line + 2.0;
-    let label_layout =
-        TextLayout::build(fonts, content.label, label_size, Weight::SemiBold, text_w, label_line + 2.0, false)?;
+    let label_layout = TextLayout::build(
+        fonts,
+        content.label,
+        label_size,
+        Weight::SemiBold,
+        text_w,
+        label_line + 2.0,
+        false,
+    )?;
     let pill_w = label_layout.width() + 18.0;
     // 以区域颜色着色的标签胶囊。
     canvas.fill_rounded_rect(pad_x, pad_y, pill_w, pill_h, pill_h / 2.0, color(rgb, 0.17));
@@ -119,7 +144,11 @@ pub fn draw_caption(
             main_size,
             Weight::Bold,
             text_w,
-            if stacked { h + main_line_h } else { main_line_h * main_lines as f32 + 2.0 },
+            if stacked {
+                h + main_line_h
+            } else {
+                main_line_h * main_lines as f32 + 2.0
+            },
             true,
         )?;
         secondary_layout = if allow_sec {
@@ -130,7 +159,11 @@ pub fn draw_caption(
                     sec_size,
                     Weight::Normal,
                     text_w,
-                    if stacked { h + sec_line_h } else { sec_line_h * sec_lines as f32 + 2.0 },
+                    if stacked {
+                        h + sec_line_h
+                    } else {
+                        sec_line_h * sec_lines as f32 + 2.0
+                    },
                     true,
                 )?),
                 None => None,
@@ -140,7 +173,8 @@ pub fn draw_caption(
         };
         let main_h = main_layout.height();
         let sec_h = secondary_layout.as_ref().map(TextLayout::height);
-        let needed = pad_y * 2.0 + pill_h + gap_label + main_h + sec_h.map_or(0.0, |sh| gap_text + sh);
+        let needed =
+            pad_y * 2.0 + pill_h + gap_label + main_h + sec_h.map_or(0.0, |sh| gap_text + sh);
         if stacked {
             if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
                 break;
@@ -194,7 +228,10 @@ impl LyricBlock {
     /// 焦点槽位完整块高度（主行 + 译文行 + 行间 gap）。
     fn focus_height(&self) -> f32 {
         self.main.height()
-            + self.secondary.as_ref().map_or(0.0, |sec| self.gap + sec.height())
+            + self
+                .secondary
+                .as_ref()
+                .map_or(0.0, |sec| self.gap + sec.height())
     }
 }
 
@@ -225,12 +262,32 @@ fn build_lyric_blocks(
         };
         // 主行与译文行整次滚动共用一个全尺寸布局；相邻行的强调只通过绘制
         // 变换缩放这个布局，所以换行不会在滚动中变化。
-        let main = TextLayout::build(fonts, &lines.main, main_fs, Weight::Bold, text_w, main_max, true)?;
+        let main = TextLayout::build(
+            fonts,
+            &lines.main,
+            main_fs,
+            Weight::Bold,
+            text_w,
+            main_max,
+            true,
+        )?;
         let secondary = match lines.secondary.as_deref() {
-            Some(text) => Some(TextLayout::build(fonts, text, sec_fs, Weight::Normal, text_w, sec_max, true)?),
+            Some(text) => Some(TextLayout::build(
+                fonts,
+                text,
+                sec_fs,
+                Weight::Normal,
+                text_w,
+                sec_max,
+                true,
+            )?),
             None => None,
         };
-        blocks.push(Some(LyricBlock { main, secondary, gap }));
+        blocks.push(Some(LyricBlock {
+            main,
+            secondary,
+            gap,
+        }));
     }
     Some(blocks)
 }
@@ -249,8 +306,16 @@ fn draw_lyric_block(
     emphasis: f32,
     exit_fade: f32,
 ) {
-    let e = if emphasis.is_finite() { emphasis.clamp(0.0, 1.0) } else { 0.0 };
-    let fade = if exit_fade.is_finite() { exit_fade.clamp(0.0, 1.0) } else { 0.0 };
+    let e = if emphasis.is_finite() {
+        emphasis.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let fade = if exit_fade.is_finite() {
+        exit_fade.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     if fade <= 0.0 {
         return;
     }
@@ -260,7 +325,10 @@ fn draw_lyric_block(
         let sec_scale = s * e;
         (sec, sec_scale, sec.height() * sec_scale, block.gap * e)
     });
-    let content_h = main_h + sec_state.as_ref().map_or(0.0, |(_, _, sec_h, gap)| sec_h + gap);
+    let content_h = main_h
+        + sec_state
+            .as_ref()
+            .map_or(0.0, |(_, _, sec_h, gap)| sec_h + gap);
     let content_top = rect.center_y() - content_h / 2.0;
     let col_cx = pad_x + text_w / 2.0;
 
@@ -272,7 +340,15 @@ fn draw_lyric_block(
     canvas.scale(s);
     let main = highlight.and_then(|h| h.main);
     let dim = if main.is_some() { 0.65 } else { 1. };
-    shadow.draw_with_opacity(canvas, &block.main, pad_x, 0.0, rgb, main_brush_alpha * dim, fade);
+    shadow.draw_with_opacity(
+        canvas,
+        &block.main,
+        pad_x,
+        0.0,
+        rgb,
+        main_brush_alpha * dim,
+        fade,
+    );
     if let Some(cursor) = main {
         canvas.highlight(&block.main, pad_x, cursor, main_brush_alpha);
     }
@@ -316,8 +392,15 @@ pub fn draw_music(
     let text_w = (w - 2.0 * pad_x).max(40.0);
     let label_size = 13.0f32.max(9.0);
     let label_line = label_size * 1.45;
-    let label_layout =
-        TextLayout::build(fonts, "音乐", label_size, Weight::SemiBold, text_w, label_line + 2.0, false)?;
+    let label_layout = TextLayout::build(
+        fonts,
+        "音乐",
+        label_size,
+        Weight::SemiBold,
+        text_w,
+        label_line + 2.0,
+        false,
+    )?;
     let pill_h = label_line + 2.0;
     let pill_w = label_layout.width() + 18.0;
     canvas.fill_rounded_rect(pad_x, pad_y, pill_w, pill_h, pill_h / 2.0, color(rgb, 0.17));
@@ -333,8 +416,15 @@ pub fn draw_music(
     if !title.is_empty() {
         let title_x = pad_x + pill_w + 10.0;
         let title_w = (w - pad_x - title_x).max(10.0);
-        let title_layout =
-            TextLayout::build(fonts, &title, label_size, Weight::Normal, title_w, label_line + 2.0, false)?;
+        let title_layout = TextLayout::build(
+            fonts,
+            &title,
+            label_size,
+            Weight::Normal,
+            title_w,
+            label_line + 2.0,
+            false,
+        )?;
         shadow.draw(canvas, &title_layout, title_x, pad_y + 1.0, rgb, 0.62);
     }
 
@@ -349,7 +439,15 @@ pub fn draw_music(
 
     if let Some(message) = music_placeholder(music, mode) {
         let size = (main_fs * 0.82).max(12.0);
-        let layout = TextLayout::build(fonts, message, size, Weight::Normal, text_w, size * 1.34 * 1.3, true)?;
+        let layout = TextLayout::build(
+            fonts,
+            message,
+            size,
+            Weight::Normal,
+            text_w,
+            size * 1.34 * 1.3,
+            true,
+        )?;
         let y = lyrics_center - layout.height() / 2.0;
         shadow.draw(canvas, &layout, pad_x, y, rgb, 0.52);
         return Some(());
@@ -365,7 +463,10 @@ pub fn draw_music(
         .flatten()
         .any(|cue| compose_lyric(cue, mode).is_some_and(|lines| lines.secondary.is_some()));
     let (main_max, sec_max) = if any_secondary {
-        ((lyric_h * 0.68).max(main_line_h), (lyric_h * 0.32 - base_pair_gap).max(sec_line_h))
+        (
+            (lyric_h * 0.68).max(main_line_h),
+            (lyric_h * 0.32 - base_pair_gap).max(sec_line_h),
+        )
     } else {
         (lyric_h.max(main_line_h), sec_line_h)
     };
@@ -401,17 +502,28 @@ pub fn draw_music(
     let mut source_heights = vec![None; blocks.len()];
     for (slot, block) in blocks.iter().enumerate() {
         if let Some(block) = block {
-            source_heights[slot] = Some(if slot == focus { block.focus_height() } else { block.neighbor_height() });
+            source_heights[slot] = Some(if slot == focus {
+                block.focus_height()
+            } else {
+                block.neighbor_height()
+            });
         }
     }
-    let (source_boxes, _) = lyric_slot_layout(&source_heights, focus, lyrics_center, role_gap, lyrics_bottom, None);
+    let (source_boxes, _) = lyric_slot_layout(
+        &source_heights,
+        focus,
+        lyrics_center,
+        role_gap,
+        lyrics_bottom,
+        None,
+    );
 
     // 滚动中：源行 s 移到目标槽位 s-1；原顶部行额外从上方一格退出；新附加
     // 的底部 cue 要等动画结束后才由控制器写入，所以这里不参与布局。
     let (dest_boxes, exit_box) = if frame.rolling {
         let mut dest_heights = vec![None; blocks.len()];
-        for s in 1..blocks.len() {
-            if let Some(block) = blocks[s].as_ref() {
+        for (s, block) in blocks.iter().enumerate().skip(1) {
+            if let Some(block) = block.as_ref() {
                 let dest_slot = s - 1;
                 dest_heights[dest_slot] = Some(if dest_slot == focus {
                     block.focus_height()
@@ -420,22 +532,41 @@ pub fn draw_music(
                 });
             }
         }
-        let exit_h = blocks.first().and_then(|b| b.as_ref()).map(LyricBlock::neighbor_height);
-        let (boxes, extra) =
-            lyric_slot_layout(&dest_heights, focus, lyrics_center, role_gap, lyrics_bottom, exit_h);
+        let exit_h = blocks
+            .first()
+            .and_then(|b| b.as_ref())
+            .map(LyricBlock::neighbor_height);
+        let (boxes, extra) = lyric_slot_layout(
+            &dest_heights,
+            focus,
+            lyrics_center,
+            role_gap,
+            lyrics_bottom,
+            exit_h,
+        );
         (boxes, extra)
     } else {
         (Vec::new(), None)
     };
 
-    let progress = if frame.progress.is_finite() { frame.progress.clamp(0.0, 1.0) } else { 0.0 };
+    let progress = if frame.progress.is_finite() {
+        frame.progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     canvas.save();
     canvas.clip_rect(0.0, lyrics_top, w, lyrics_bottom - lyrics_top);
     for (slot, block) in blocks.iter().enumerate() {
         let Some(block) = block else { continue };
         let (rect, emphasis, exit_fade) = if frame.rolling {
-            let Some(src) = source_boxes.get(slot).copied().flatten() else { continue };
-            let dst = if slot == 0 { exit_box } else { dest_boxes.get(slot - 1).copied().flatten() };
+            let Some(src) = source_boxes.get(slot).copied().flatten() else {
+                continue;
+            };
+            let dst = if slot == 0 {
+                exit_box
+            } else {
+                dest_boxes.get(slot - 1).copied().flatten()
+            };
             let Some(dst) = dst else { continue };
             (
                 src.lerp(dst, progress),
@@ -443,13 +574,26 @@ pub fn draw_music(
                 if slot == 0 { 1.0 - progress } else { 1.0 },
             )
         } else {
-            let Some(rect) = source_boxes.get(slot).copied().flatten() else { continue };
+            let Some(rect) = source_boxes.get(slot).copied().flatten() else {
+                continue;
+            };
             (rect, lyric_emphasis(slot, focus, 0.0, false), 1.0)
         };
         if rect.top >= lyrics_bottom || rect.bottom <= lyrics_top {
             continue;
         }
-        draw_lyric_block(canvas, &shadow, rgb, pad_x, text_w, block, frame.highlight_for(slot), rect, emphasis, exit_fade);
+        draw_lyric_block(
+            canvas,
+            &shadow,
+            rgb,
+            pad_x,
+            text_w,
+            block,
+            frame.highlight_for(slot),
+            rect,
+            emphasis,
+            exit_fade,
+        );
     }
     canvas.restore();
     Some(())

@@ -8,22 +8,25 @@ use crate::error::{Context, Result};
 use crate::{anyhow, bail};
 use serde::Serialize;
 use std::ffi::c_void;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceCollection, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
-    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE_ACTIVE,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceCollection,
+    IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
+};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::core::{GUID, PCWSTR};
 
 use crate::protocol::AudioFormat;
 
@@ -136,16 +139,27 @@ unsafe fn parse_mix_format(ptr: *const WAVEFORMATEX) -> Result<MixFormat> {
     if block_align < usize::from(channels) * (usize::from(bits) / 8) {
         bail!("混音格式 blockAlign 异常");
     }
-    let format = AudioFormat { sample_rate: rate, channels, channel_mask };
+    let format = AudioFormat {
+        sample_rate: rate,
+        channels,
+        channel_mask,
+    };
     format.validate()?;
-    Ok(MixFormat { format, kind, block_align, bits })
+    Ok(MixFormat {
+        format,
+        kind,
+        block_align,
+        bits,
+    })
 }
 
 fn convert_packet(data: &[u8], frames: u32, fmt: &MixFormat) -> Result<Vec<f32>> {
     let channels = usize::from(fmt.format.channels);
     let bytes_per_sample = usize::from(fmt.bits / 8);
     if fmt.block_align < channels * bytes_per_sample
-        || (frames as usize).checked_mul(fmt.block_align).is_none_or(|n| n > data.len())
+        || (frames as usize)
+            .checked_mul(fmt.block_align)
+            .is_none_or(|n| n > data.len())
     {
         bail!("音频包长度或帧对齐无效");
     }
@@ -163,7 +177,9 @@ fn convert_packet(data: &[u8], frames: u32, fmt: &MixFormat) -> Result<Vec<f32>>
                     let v = f64::from_le_bytes(data[off..off + 8].try_into()?) as f32;
                     if v.is_finite() { v } else { 0.0 }
                 }
-                SampleKind::Pcm16 => f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32768.0,
+                SampleKind::Pcm16 => {
+                    f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32768.0
+                }
                 SampleKind::Pcm24 => {
                     let raw = i32::from(data[off])
                         | (i32::from(data[off + 1]) << 8)
@@ -188,16 +204,23 @@ struct Session {
 
 fn open_session(device_id: Option<&str>) -> Result<Session> {
     unsafe {
-        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-            .context("创建 WASAPI 设备枚举器失败")?;
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .context("创建 WASAPI 设备枚举器失败")?;
         let device: IMMDevice = match device_id {
             Some(id) if !id.is_empty() => {
                 let w = wide(id);
-                enumerator.GetDevice(PCWSTR(w.as_ptr())).with_context(|| format!("找不到所选输出设备：{id}"))?
+                enumerator
+                    .GetDevice(PCWSTR(w.as_ptr()))
+                    .with_context(|| format!("找不到所选输出设备：{id}"))?
             }
-            _ => enumerator.GetDefaultAudioEndpoint(eRender, eConsole).context("没有可用的默认音频输出设备")?,
+            _ => enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .context("没有可用的默认音频输出设备")?,
         };
-        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).context("激活 WASAPI 输出端点失败")?;
+        let client: IAudioClient = device
+            .Activate(CLSCTX_ALL, None)
+            .context("激活 WASAPI 输出端点失败")?;
         let mix_ptr = client.GetMixFormat().context("读取输出设备混音格式失败")?;
         let parsed = parse_mix_format(mix_ptr);
         let init = match &parsed {
@@ -213,10 +236,16 @@ fn open_session(device_id: Option<&str>) -> Result<Session> {
         };
         CoTaskMemFree(Some(mix_ptr as *const c_void));
         init.context("初始化 WASAPI 共享模式回环失败（独占模式端点无法回环）")?;
-        let capture: IAudioCaptureClient = client.GetService().context("获取 IAudioCaptureClient 失败")?;
+        let capture: IAudioCaptureClient = client
+            .GetService()
+            .context("获取 IAudioCaptureClient 失败")?;
         let fmt = parsed?;
         client.Start().context("启动 WASAPI 回环采集失败")?;
-        Ok(Session { client, capture, fmt })
+        Ok(Session {
+            client,
+            capture,
+            fmt,
+        })
     }
 }
 
@@ -224,35 +253,43 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let result = (|| -> Result<Vec<DeviceInfo>> {
-            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let default_id = enumerator
                 .GetDefaultAudioEndpoint(eRender, eConsole)
                 .ok()
                 .and_then(|d| d.GetId().ok())
                 .map(|p| p.to_string().unwrap_or_default())
                 .unwrap_or_default();
-            let collection: IMMDeviceCollection = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            let collection: IMMDeviceCollection =
+                enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
             let count = collection.GetCount()?;
             let mut devices = Vec::new();
             for index in 0..count {
-                let Ok(device) = collection.Item(index) else { continue };
+                let Ok(device) = collection.Item(index) else {
+                    continue;
+                };
                 let Ok(id_ptr) = device.GetId() else { continue };
                 let id = id_ptr.to_string().unwrap_or_default();
                 let mut name = String::new();
-                if let Ok(store) = device.OpenPropertyStore(STGM_READ) {
-                    if let Ok(prop) = store.GetValue(&PKEY_Device_FriendlyName) {
-                        if let Ok(pw) = PropVariantToStringAlloc(&prop) {
-                            name = pw.to_string().unwrap_or_default();
-                            CoTaskMemFree(Some(pw.0 as *const c_void));
-                        }
-                        let mut prop = prop;
-                        let _ = PropVariantClear(&mut prop);
+                if let Ok(store) = device.OpenPropertyStore(STGM_READ)
+                    && let Ok(prop) = store.GetValue(&PKEY_Device_FriendlyName)
+                {
+                    if let Ok(pw) = PropVariantToStringAlloc(&prop) {
+                        name = pw.to_string().unwrap_or_default();
+                        CoTaskMemFree(Some(pw.0 as *const c_void));
                     }
+                    let mut prop = prop;
+                    let _ = PropVariantClear(&mut prop);
                 }
                 if name.trim().is_empty() {
                     name = format!("音频输出 {}", index + 1);
                 }
-                devices.push(DeviceInfo { id: id.clone(), name, is_default: id == default_id });
+                devices.push(DeviceInfo {
+                    id: id.clone(),
+                    name,
+                    is_default: id == default_id,
+                });
             }
             Ok(devices)
         })();
@@ -285,7 +322,8 @@ pub fn spawn_capture(
                         Ok(s) => s,
                         Err(err) => {
                             if !reported_error {
-                                let _ = events.send(crate::AppEvent::CaptureError(format!("{err:#}")));
+                                let _ =
+                                    events.send(crate::AppEvent::CaptureError(format!("{err:#}")));
                                 reported_error = true;
                             }
                             sleep_interruptible(&stop, Duration::from_millis(700));
@@ -342,7 +380,9 @@ pub fn spawn_capture(
                                 break;
                             }
                             let sample_count = frames as usize * usize::from(fmt.format.channels);
-                            let converted = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                            let converted = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0
+                                || data.is_null()
+                            {
                                 Ok(vec![0.0f32; sample_count])
                             } else {
                                 let byte_len = frames as usize * fmt.block_align;
@@ -364,7 +404,8 @@ pub fn spawn_capture(
                             let now = now_us();
                             let rate = i64::from(fmt.format.sample_rate);
                             let duration_us = frames as i64 * 1_000_000 / rate;
-                            let ts_error = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
+                            let ts_error =
+                                flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
                             let ts_valid = qpc_pos != 0 && !ts_error;
                             let base_us = if ts_valid {
                                 (qpc_pos / 10) as i64
@@ -373,9 +414,13 @@ pub fn spawn_capture(
                             } else {
                                 now - duration_us
                             };
-                            let discontinuity = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
-                            let clock_jump = last_end_us.is_some_and(|last| base_us > last + 500_000 || base_us < last - 500_000);
-                            let ts_regression = ts_valid && last_qpc_us.is_some_and(|last| base_us < last);
+                            let discontinuity =
+                                flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                            let clock_jump = last_end_us.is_some_and(|last| {
+                                base_us > last + 500_000 || base_us < last - 500_000
+                            });
+                            let ts_regression =
+                                ts_valid && last_qpc_us.is_some_and(|last| base_us < last);
                             if discontinuity || clock_jump || ts_regression {
                                 epoch = epoch.wrapping_add(1).max(1);
                                 dropped_frames = 0;
@@ -385,14 +430,23 @@ pub fn spawn_capture(
                             if ts_valid {
                                 last_qpc_us = Some(base_us);
                             }
-                            let packet = AudioPacket { dropped_frames, epoch, playout_us: base_us, format: fmt.format, samples };
+                            let packet = AudioPacket {
+                                dropped_frames,
+                                epoch,
+                                playout_us: base_us,
+                                format: fmt.format,
+                                samples,
+                            };
                             match audio_tx.try_send(packet) {
                                 Ok(()) => dropped_frames = 0,
                                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
                                     // Keep the capture clock running, including fallback timestamps.
-                                    dropped_frames = dropped_frames.saturating_add(u64::from(frames));
+                                    dropped_frames =
+                                        dropped_frames.saturating_add(u64::from(frames));
                                 }
-                                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break 'capture,
+                                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                                    break 'capture;
+                                }
                             }
                             packet_frames = match session.capture.GetNextPacketSize() {
                                 Ok(n) => n,
@@ -405,12 +459,12 @@ pub fn spawn_capture(
                     }
                     let _ = session.client.Stop();
                     drop(session);
-                    if let Some(err) = failure {
-                        if !stop.load(Ordering::Relaxed) {
-                            let _ = events.send(crate::AppEvent::CaptureError(format!("{err:#}")));
-                            reported_error = true;
-                            sleep_interruptible(&stop, Duration::from_millis(700));
-                        }
+                    if let Some(err) = failure
+                        && !stop.load(Ordering::Relaxed)
+                    {
+                        let _ = events.send(crate::AppEvent::CaptureError(format!("{err:#}")));
+                        reported_error = true;
+                        sleep_interruptible(&stop, Duration::from_millis(700));
                     }
                 }
                 if init.is_ok() {
@@ -436,7 +490,8 @@ pub fn probe_default_device() -> Result<AudioFormat> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let result = (|| {
-            let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let ptr = client.GetMixFormat()?;
@@ -452,8 +507,14 @@ pub fn probe_default_device() -> Result<AudioFormat> {
 #[test]
 fn truncated_capture_packet_returns_error() {
     let fmt = MixFormat {
-        format: AudioFormat { sample_rate: 48000, channels: 2, channel_mask: 3 },
-        kind: SampleKind::Float32, block_align: 8, bits: 32,
+        format: AudioFormat {
+            sample_rate: 48000,
+            channels: 2,
+            channel_mask: 3,
+        },
+        kind: SampleKind::Float32,
+        block_align: 8,
+        bits: 32,
     };
     assert!(convert_packet(&[0; 7], 1, &fmt).is_err());
     assert_eq!(convert_packet(&[0; 8], 1, &fmt).unwrap(), vec![0., 0.]);

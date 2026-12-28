@@ -30,12 +30,16 @@ fn police_gather_skips_large_and_omitted_runs_and_resets() {
     let offsets = [0u32, 6, 6, 9];
     let lookup = |h: usize| Ok((offsets[h] as u64, (offsets[h + 1] - offsets[h]) as usize));
     let mut sizes = [99; 3];
-    reader.gather(lookup, &[[0, 1], [1, 2], [2, 3]], 3, 6, 3, &mut sizes).unwrap();
+    reader
+        .gather(lookup, &[[0, 1], [1, 2], [2, 3]], 3, 6, 3, &mut sizes)
+        .unwrap();
     assert_eq!(sizes, [0, 0, 3]);
     assert_eq!(reader.ends, [0, 0, 3]);
     assert_eq!(reader.times, [1, 2, 3]);
     assert_eq!(reader.rows, [128, 129, 130]);
-    reader.gather(lookup, &[[1, 7]], 3, 6, 3, &mut sizes[..1]).unwrap();
+    reader
+        .gather(lookup, &[[1, 7]], 3, 6, 3, &mut sizes[..1])
+        .unwrap();
     assert_eq!(reader.ends, [0]);
     assert_eq!(reader.times, [7]);
     assert!(reader.rows.is_empty());
@@ -108,8 +112,12 @@ impl Reader {
         self.rows.clear();
         self.ends.clear();
         self.times.clear();
-        if sizes.len() != pairs.len() || !(2..=30).contains(&bits) || !(1..=65536).contains(&cap)
-            || !(3..=255).contains(&minimum) || pairs.len() > 1_000_000 {
+        if sizes.len() != pairs.len()
+            || !(2..=30).contains(&bits)
+            || !(1..=65536).contains(&cap)
+            || !(3..=255).contains(&minimum)
+            || pairs.len() > 1_000_000
+        {
             return Err(-1);
         }
         for (&[hash, t], size) in pairs.iter().zip(sizes) {
@@ -127,7 +135,7 @@ impl Reader {
         // Bucket collisions can only overestimate support. A track with fewer
         // total votes than the floor cannot qualify at any time offset.
         if self.rows.len() > 8192 {
-            self.support.resize(BUCKETS,0);
+            self.support.resize(BUCKETS, 0);
             self.support.fill(0);
             let bucket = |v: u32| (v >> bits) as usize & (BUCKETS - 1);
             for &v in &self.rows {
@@ -164,9 +172,18 @@ impl Reader {
         assert_eq!(self.ends.len(), self.times.len());
         unsafe {
             super::veyra_rank_v1(
-                self.rows.as_ptr(), self.rows.len(), self.ends.as_ptr(), self.times.as_ptr(),
-                self.ends.len(), bits, minimum, centers.len(), centers.as_mut_ptr(),
-                hits.as_mut_ptr(), hits.len(), used,
+                self.rows.as_ptr(),
+                self.rows.len(),
+                self.ends.as_ptr(),
+                self.times.as_ptr(),
+                self.ends.len(),
+                bits,
+                minimum,
+                centers.len(),
+                centers.as_mut_ptr(),
+                hits.as_mut_ptr(),
+                hits.len(),
+                used,
             )
         }
     }

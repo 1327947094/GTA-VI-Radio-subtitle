@@ -4,39 +4,46 @@
 //! extra crate dependencies and works on every Windows 10/11 desktop without
 //! the WinRT async plumbing of the newer picker.
 
-use std::path::PathBuf;
 use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 
-use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Com::{
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    BROWSEINFOW, SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
-    BIF_RETURNONLYFSDIRS,
+    BIF_EDITBOX, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, SHBrowseForFolderW,
+    SHGetPathFromIDListW,
 };
+use windows::core::{PCWSTR, PWSTR};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 pub fn pick_archives(owner: HWND) -> Option<Vec<PathBuf>> {
-    use windows::core::w;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Shell::{
-        Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog,
-        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
+        Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
     };
+    use windows::core::w;
     unsafe {
         let owned = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
         let result = (|| -> windows::core::Result<Vec<PathBuf>> {
-            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+            let dialog: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(
+                dialog.GetOptions()?
+                    | FOS_ALLOWMULTISELECT
+                    | FOS_FILEMUSTEXIST
+                    | FOS_FORCEFILESYSTEM,
+            )?;
             dialog.SetTitle(w!("选择 GameSub 资源压缩包（可多选）"))?;
             dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-                pszName: w!("资源压缩包 (*.zip)"), pszSpec: w!("*.zip"),
+                pszName: w!("资源压缩包 (*.zip)"),
+                pszSpec: w!("*.zip"),
             }])?;
             dialog.Show(Some(owner))?;
             let items = dialog.GetResults()?;
@@ -48,7 +55,9 @@ pub fn pick_archives(owner: HWND) -> Option<Vec<PathBuf>> {
             }
             Ok(paths)
         })();
-        if owned { CoUninitialize(); }
+        if owned {
+            CoUninitialize();
+        }
         result.ok()
     }
 }
@@ -56,9 +65,8 @@ pub fn pick_archives(owner: HWND) -> Option<Vec<PathBuf>> {
 /// Show the modal folder chooser. Returns `None` on cancel/error.
 pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
     let title_w = wide(title);
-    let com_owned = unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
-    };
+    let com_owned =
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok() };
     let mut display = [0u16; 260];
     let bi = BROWSEINFOW {
         hwndOwner: owner,

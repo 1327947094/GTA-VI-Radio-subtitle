@@ -42,8 +42,10 @@ fn main() -> Result<()> {
         let total = n + pending;
         pending = total % if stereo { 8 } else { 4 };
         let pcm: Vec<_> = buf[..total - pending]
-            .chunks_exact(4)
-            .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|v| f32::from_le_bytes(*v))
             .collect();
         for row in if stereo {
             engine.push_stereo_live(&pcm, u64::from(lag_ms) * 1000, &mut stats)?
@@ -56,8 +58,10 @@ fn main() -> Result<()> {
         buf.copy_within(total - pending..total, 0);
     }
     if stereo {
-        eprintln!("lag_ms={lag_ms} police_probes={} rescues={} skipped={}",
-            stats.police_probes, stats.rescues, stats.skipped);
+        eprintln!(
+            "lag_ms={lag_ms} police_probes={} rescues={} skipped={}",
+            stats.police_probes, stats.rescues, stats.skipped
+        );
     }
     Ok(())
 }

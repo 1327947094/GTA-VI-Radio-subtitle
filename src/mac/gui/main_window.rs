@@ -32,13 +32,13 @@ use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSApplication, NSWindowSt
 use objc2_foundation::NSString;
 
 use super::backend::{
-    BackendConfig, BackendHandle, BackendSnapshot, BackendStatus, Device, DEFAULT_DEVICE_LABEL,
+    BackendConfig, BackendHandle, BackendSnapshot, BackendStatus, DEFAULT_DEVICE_LABEL, Device,
 };
 use super::draw::Target;
 use super::editor::{self, EditorOutcome};
 use super::folder_picker;
 use super::icon;
-use super::mac_window::{self, hotkey, MacWindow, MouseButton, UiEvent, WindowOptions};
+use super::mac_window::{self, MacWindow, MouseButton, UiEvent, WindowOptions, hotkey};
 use super::test_api::{self, Hit, SharedGuiState};
 use super::theme;
 use super::tray::{self, TrayAction};
@@ -67,7 +67,10 @@ struct FileStamp {
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let md = std::fs::metadata(path).ok()?;
-    Some(FileStamp { modified: md.modified().ok(), len: md.len() })
+    Some(FileStamp {
+        modified: md.modified().ok(),
+        len: md.len(),
+    })
 }
 
 struct AppCtx {
@@ -185,7 +188,9 @@ thread_local! {
 fn with_ctx<R>(f: impl FnOnce(&mut AppCtx) -> R) -> R {
     CTX.with(|cell| {
         let mut borrow = cell.borrow_mut();
-        let ctx = borrow.as_mut().expect("VeyraSub main window context missing");
+        let ctx = borrow
+            .as_mut()
+            .expect("VeyraSub main window context missing");
         f(ctx)
     })
 }
@@ -193,8 +198,6 @@ fn with_ctx<R>(f: impl FnOnce(&mut AppCtx) -> R) -> R {
 // ---------------------------------------------------------------------------
 // Small helpers (same semantics as the Windows file)
 // ---------------------------------------------------------------------------
-
-include!("../../main_window_model.rs");
 
 // ---------------------------------------------------------------------------
 // Lifecycle: terminate cleanup, request_exit, public tray helpers
@@ -223,14 +226,14 @@ fn cleanup_on_terminate() {
     });
     tray::remove();
     crate::mac_sys::hotkeys::unregister_all();
-    if let Some(backend) = backend {
-        if !backend.snapshot().shutdown_done {
-            backend.shutdown();
-            // Windows waits up to 340 × 20 ms for the shutdown confirmation.
-            let deadline = Instant::now() + Duration::from_millis(6800);
-            while !backend.snapshot().shutdown_done && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
+    if let Some(backend) = backend
+        && !backend.snapshot().shutdown_done
+    {
+        backend.shutdown();
+        // Windows waits up to 340 × 20 ms for the shutdown confirmation.
+        let deadline = Instant::now() + Duration::from_millis(6800);
+        while !backend.snapshot().shutdown_done && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -256,16 +259,19 @@ fn finish_exit(win: &MacWindow) {
 pub fn request_exit() {
     // Windows: `if already { return; } editor::close(); ...` — close the editor before the
     // exiting state is published, so its "Cancelled" outcome can never be consumed afterwards.
-    let already = CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.exiting).unwrap_or(false));
+    let already = CTX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|ctx| ctx.exiting)
+            .unwrap_or(false)
+    });
     if already {
         return;
     }
     editor::close();
     let action = CTX.with(|cell| {
         let mut borrow = cell.borrow_mut();
-        let Some(ctx) = borrow.as_mut() else {
-            return None;
-        };
+        let ctx = borrow.as_mut()?;
         if ctx.exiting {
             return Some(None);
         }
@@ -276,7 +282,11 @@ pub fn request_exit() {
         ctx.drop_scroll = 0;
         ctx.hover = None;
         ctx.editor_open = false;
-        Some(Some((ctx.snapshot.status.clone(), ctx.backend.clone(), ctx.window.clone())))
+        Some(Some((
+            ctx.snapshot.status.clone(),
+            ctx.backend.clone(),
+            ctx.window.clone(),
+        )))
     });
     match action {
         Some(Some((status, backend, window))) => {
@@ -343,9 +353,10 @@ pub fn run(init: AppInit) -> i32 {
     let shared = init.shared.clone();
     let app_dir = init.app_dir.clone();
 
-    let opts = WindowOptions::borderless(theme::LOGICAL_W as u32, theme::LOGICAL_H as u32, "VeyraSub")
-        .with_timer_ms(80)
-        .with_poll_hotkeys(true);
+    let opts =
+        WindowOptions::borderless(theme::LOGICAL_W as u32, theme::LOGICAL_H as u32, "VeyraSub")
+            .with_timer_ms(80)
+            .with_poll_hotkeys(true);
     let Some(win) = MacWindow::new(mtm, opts) else {
         eprintln!("VeyraSub: 创建主窗口失败");
         // 后端管理器在 app::run 里已经启动；窗口创建失败时也要把它带下来。
@@ -360,8 +371,11 @@ pub fn run(init: AppInit) -> i32 {
     };
 
     let scale = win.scale();
-    let target =
-        Rc::new(RefCell::new(Target::new(theme::LOGICAL_W as u32, theme::LOGICAL_H as u32, scale)));
+    let target = Rc::new(RefCell::new(Target::new(
+        theme::LOGICAL_W as u32,
+        theme::LOGICAL_H as u32,
+        scale,
+    )));
     let handle = CTX.with(|cell| cell as *const _ as isize);
     let ctx = AppCtx::new(init, win.clone(), target, handle);
     CTX.with(|cell| {
@@ -418,7 +432,12 @@ fn on_event(win: &MacWindow, ev: UiEvent) {
         }
         UiEvent::MouseMove { x, y } => on_mouse_move(win, x, y),
         UiEvent::MouseLeave => on_mouse_leave(win),
-        UiEvent::MouseDown { button: MouseButton::Left, x, y, .. } => dispatch_click(win, x, y, || start_drag(win)),
+        UiEvent::MouseDown {
+            button: MouseButton::Left,
+            x,
+            y,
+            ..
+        } => dispatch_click(win, x, y, || start_drag(win)),
         UiEvent::Scroll { dy, .. } => on_mouse_wheel(win, dy),
         UiEvent::KeyDown { key_code: 53, .. } => on_escape(win),
         UiEvent::Hotkey(id) => match id {
@@ -475,9 +494,8 @@ fn on_mouse_move(win: &MacWindow, x: f32, y: f32) {
 /// Show/hide the caption overlay (⌃⌥H and the tray menu's "显示 / 隐藏字幕").
 /// Only a running backend has an overlay to toggle.
 fn toggle_captions() {
-    let running = with_ctx(|ctx| {
-        !ctx.exiting && matches!(ctx.snapshot.status, BackendStatus::Running)
-    });
+    let running =
+        with_ctx(|ctx| !ctx.exiting && matches!(ctx.snapshot.status, BackendStatus::Running));
     if running {
         let backend = with_ctx(|ctx| ctx.backend.clone());
         backend.toggle_visible();
@@ -493,18 +511,27 @@ fn toggle_captions() {
 /// presents from an in-memory bitmap).
 fn redraw(win: &MacWindow) {
     let _ = sync_ui(win);
-    let hand = CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.hover.is_some()).unwrap_or(false));
+    let hand = CTX.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|ctx| ctx.hover.is_some())
+            .unwrap_or(false)
+    });
     win.set_hand_cursor(hand);
     let target = CTX.with(|cell| cell.borrow().as_ref().map(|ctx| ctx.target.clone()));
     let Some(target) = target else { return };
     // Nested run-loop ticks (NSOpenPanel / NSAlert modal loops) could have a paint in
     // flight; skipping is harmless there and avoids a second mutable borrow.
-    let Ok(mut tgt) = target.try_borrow_mut() else { return };
+    let Ok(mut tgt) = target.try_borrow_mut() else {
+        return;
+    };
     // Size/scale changes rebuild the backing bitmap (idempotent when unchanged).
     win.resize_target(&mut tgt);
     let drawn = CTX.with(|cell| {
         let borrow = cell.borrow();
-        let Some(ctx) = borrow.as_ref() else { return false };
+        let Some(ctx) = borrow.as_ref() else {
+            return false;
+        };
         draw_ui::draw_frame(&tgt, ctx);
         true
     });
@@ -514,7 +541,9 @@ fn redraw(win: &MacWindow) {
 }
 
 fn publish(ctx: &AppCtx) {
-    let Ok(mut st) = ctx.shared.lock() else { return };
+    let Ok(mut st) = ctx.shared.lock() else {
+        return;
+    };
     let snap = &ctx.snapshot;
     let mut rect = [0i32; 4];
     let mut cw = ctx.client_w.max(0) as u32;
@@ -585,7 +614,9 @@ fn sync_ui(win: &MacWindow) -> bool {
     let (cw, ch) = (cw as i32, ch as i32);
     CTX.with(|cell| {
         let mut borrow = cell.borrow_mut();
-        let Some(ctx) = borrow.as_mut() else { return false };
+        let Some(ctx) = borrow.as_mut() else {
+            return false;
+        };
         let mut changed = false;
         if (scale - ctx.scale).abs() > 1e-4 {
             ctx.scale = scale;
@@ -598,16 +629,27 @@ fn sync_ui(win: &MacWindow) -> bool {
         }
 
         // A device menu can only stay open while devices can be chosen.
-        let device_enabled = matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
-            && !ctx.exiting;
+        let device_enabled = matches!(
+            ctx.snapshot.status,
+            BackendStatus::Idle | BackendStatus::Error(_)
+        ) && !ctx.exiting;
         if ctx.drop_open && !device_enabled {
             ctx.drop_open = false;
             ctx.drop_scroll = 0;
-            if ctx.hover.as_deref().map(|h| h.starts_with("main.device.option.")).unwrap_or(false) {
+            if ctx
+                .hover
+                .as_deref()
+                .map(|h| h.starts_with("main.device.option."))
+                .unwrap_or(false)
+            {
                 ctx.hover = None;
             }
         }
-        let max_scroll = ctx.snapshot.devices.len().saturating_sub(theme::DEVICE_VISIBLE_ROWS);
+        let max_scroll = ctx
+            .snapshot
+            .devices
+            .len()
+            .saturating_sub(theme::DEVICE_VISIBLE_ROWS);
         if ctx.drop_scroll > max_scroll {
             ctx.drop_scroll = max_scroll;
         }
@@ -654,7 +696,6 @@ fn start_drag(win: &MacWindow) {
     redraw(win);
 }
 
-
 fn choose_resource_dir(win: &MacWindow) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
@@ -698,7 +739,9 @@ fn import_resource_zip(win: &MacWindow) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
-    let Some(paths) = folder_picker::pick_archives(win) else { return };
+    let Some(paths) = folder_picker::pick_archives(win) else {
+        return;
+    };
     let app_dir = with_ctx(|ctx| ctx.app_dir.clone());
     let dest = resources::default_resource_root(&app_dir);
     if dest.exists() && !confirm_import_overwrite(&dest) {
@@ -752,7 +795,10 @@ fn focus_main_window(win: &MacWindow) {
 fn open_settings(win: &MacWindow) {
     let allowed = with_ctx(|ctx| {
         !ctx.exiting
-            && !matches!(ctx.snapshot.status, BackendStatus::Starting | BackendStatus::Stopping)
+            && !matches!(
+                ctx.snapshot.status,
+                BackendStatus::Starting | BackendStatus::Stopping
+            )
     });
     if !allowed {
         return;
@@ -803,7 +849,9 @@ fn refresh_settings(win: &MacWindow) {
 fn on_timer(win: &MacWindow) {
     poll_resource_import(win);
     let (animating, post_destroy, need_focus, relaxed) = update_window(win);
-    if relaxed { win.defer_tick(160); }
+    if relaxed {
+        win.defer_tick(160);
+    }
     if post_destroy {
         // Windows posts WM_APP_DESTROY so DestroyWindow runs later, outside this borrow.
         // On macOS the equivalent is terminating the app: applicationWillTerminate: runs
@@ -846,3 +894,6 @@ fn exit_from_click(_: &MacWindow) {
 fn reopen_editor(win: &MacWindow, cfg: config::Config, locked: bool) {
     let _ = editor::open(cfg, win.work_area(), win.scale(), locked);
 }
+
+// Shared main-window model (ends with its test module, hence last).
+include!("../../main_window_model.rs");

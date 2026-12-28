@@ -30,13 +30,13 @@ use std::ptr;
 use std::ptr::NonNull;
 
 use objc2_core_foundation::{
-    CFAttributedString, CFMutableDictionary, CFRetained, CFString, CFType,
-    CGAffineTransform, CGPoint, CGRect, CGSize,
+    CFAttributedString, CFMutableDictionary, CFRetained, CFString, CFType, CGAffineTransform,
+    CGPoint, CGRect, CGSize,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace,
-    CGContext, CGGradient, CGGradientDrawingOptions,
-    CGImage, CGImageAlphaInfo, CGInterpolationQuality, CGLineCap, CGLineJoin, CGPath,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColor, CGColorSpace, CGContext,
+    CGGradient, CGGradientDrawingOptions, CGImage, CGImageAlphaInfo, CGInterpolationQuality,
+    CGLineCap, CGLineJoin, CGPath,
 };
 use objc2_core_text::{
     CTFont, CTFontUIFontType, CTFramesetter, CTLine, CTLineBreakMode, CTParagraphStyle,
@@ -47,7 +47,14 @@ use objc2_core_text::{
 use super::theme::Color;
 
 /// 单位矩阵（`objc2-core-foundation` 只提供了 `Default`（全零）与字段，没有 `IDENTITY` 常量）。
-const CG_IDENTITY: CGAffineTransform = CGAffineTransform { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 };
+const CG_IDENTITY: CGAffineTransform = CGAffineTransform {
+    a: 1.0,
+    b: 0.0,
+    c: 0.0,
+    d: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+};
 
 // ---------------------------------------------------------------------------
 // 对齐与字体
@@ -82,14 +89,23 @@ pub struct Font {
 }
 
 pub const fn reg(size: f32) -> Font {
-    Font { size, weight: WEIGHT_REGULAR }
+    Font {
+        size,
+        weight: WEIGHT_REGULAR,
+    }
 }
 pub const fn bold(size: f32) -> Font {
-    Font { size, weight: WEIGHT_BOLD }
+    Font {
+        size,
+        weight: WEIGHT_BOLD,
+    }
 }
 /// 600 字重（PingFang SC Semibold）。
 pub const fn semi(size: f32) -> Font {
-    Font { size, weight: WEIGHT_SEMIBOLD }
+    Font {
+        size,
+        weight: WEIGHT_SEMIBOLD,
+    }
 }
 /// 任意字重：`draw::weight(size, 500)`。
 pub const fn weight(size: f32, weight: u16) -> Font {
@@ -142,7 +158,13 @@ impl Target {
         }
         .expect("创建 CGBitmapContext 失败（内存不足？）");
         // 原生 CoreGraphics 坐标（y 向上，原点左下）；绘制函数内部按 height_px 换算。
-        Target { width_px, height_px, scale, ctx, space }
+        Target {
+            width_px,
+            height_px,
+            scale,
+            ctx,
+            space,
+        }
     }
 
     /// 重建为新的逻辑尺寸/缩放（例如窗口 resize 或换屏）。失败时返回 false 并保留旧位图。
@@ -154,7 +176,9 @@ impl Target {
             self.scale = scale;
             return true;
         }
-        let Some(space) = CGColorSpace::new_device_rgb() else { return false };
+        let Some(space) = CGColorSpace::new_device_rgb() else {
+            return false;
+        };
         let created = unsafe {
             CGBitmapContextCreate(
                 ptr::null_mut(),
@@ -189,7 +213,9 @@ impl Target {
             self.scale = scale;
             return true;
         }
-        let Some(space) = CGColorSpace::new_device_rgb() else { return false };
+        let Some(space) = CGColorSpace::new_device_rgb() else {
+            return false;
+        };
         let created = unsafe {
             CGBitmapContextCreate(
                 ptr::null_mut(),
@@ -228,7 +254,10 @@ impl Target {
     }
     /// 逻辑尺寸（点/逻辑 px）：`width_px / scale`、`height_px / scale`。
     pub fn logical_size(&self) -> (f32, f32) {
-        (self.width_px as f32 / self.scale, self.height_px as f32 / self.scale)
+        (
+            self.width_px as f32 / self.scale,
+            self.height_px as f32 / self.scale,
+        )
     }
 
     /// 底层 CGContext（原生 **y 向上**、原点左下！左上原点坐标请自行换算：
@@ -266,7 +295,11 @@ impl Target {
 }
 
 fn sanitize_scale(scale: f32) -> f32 {
-    if scale.is_finite() && scale > 0.0 { scale.clamp(0.1, 8.0) } else { 1.0 }
+    if scale.is_finite() && scale > 0.0 {
+        scale.clamp(0.1, 8.0)
+    } else {
+        1.0
+    }
 }
 
 fn logical_to_px(logical: u32, scale: f32) -> u32 {
@@ -279,12 +312,24 @@ fn logical_to_px(logical: u32, scale: f32) -> u32 {
 
 #[inline]
 fn set_fill(ctx: &CGContext, color: Color) {
-    CGContext::set_rgb_fill_color(Some(ctx), color.r as f64, color.g as f64, color.b as f64, color.a as f64);
+    CGContext::set_rgb_fill_color(
+        Some(ctx),
+        color.r as f64,
+        color.g as f64,
+        color.b as f64,
+        color.a as f64,
+    );
 }
 
 #[inline]
 fn set_stroke(ctx: &CGContext, color: Color) {
-    CGContext::set_rgb_stroke_color(Some(ctx), color.r as f64, color.g as f64, color.b as f64, color.a as f64);
+    CGContext::set_rgb_stroke_color(
+        Some(ctx),
+        color.r as f64,
+        color.g as f64,
+        color.b as f64,
+        color.a as f64,
+    );
 }
 
 /// 取线程本地缓存里的 CTFont（按 size bits + weight 缓存；缓存只在 GUI 主线程用）。
@@ -292,7 +337,11 @@ fn ct_font(font: Font) -> CFRetained<CTFont> {
     thread_local! {
         static FONT_CACHE: RefCell<HashMap<(u32, u16), CFRetained<CTFont>>> = RefCell::new(HashMap::new());
     }
-    let size = if font.size.is_finite() && font.size > 0.0 { font.size } else { 12.0 };
+    let size = if font.size.is_finite() && font.size > 0.0 {
+        font.size
+    } else {
+        12.0
+    };
     let key = (size.to_bits(), font.weight);
     if let Some(hit) = FONT_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return hit;
@@ -317,14 +366,25 @@ fn build_ct_font(size_px: f64, weight: u16) -> CFRetained<CTFont> {
     } else {
         "PingFangSC-Regular"
     };
-    for candidate in [Some(face), Some("PingFang SC"), Some("PingFang TC"), Some("Heiti SC"), Some("Helvetica")] {
+    for candidate in [
+        Some(face),
+        Some("PingFang SC"),
+        Some("PingFang TC"),
+        Some("Heiti SC"),
+        Some("Helvetica"),
+    ] {
         let Some(name) = candidate else { continue };
         let name_cf = CFString::from_static_str(name);
         let font = unsafe { CTFont::with_name(&name_cf, size_px, ptr::null()) };
         let ps = ps_name(&font);
         let usable = !ps.is_empty() && !ps.contains("LastResort") && !ps.contains("lastResort");
         if usable {
-            if name.starts_with("PingFang") || name.starts_with("Heiti") || ps.contains("PingFang") || ps.contains("STHeiti") || ps.contains("Heiti") {
+            if name.starts_with("PingFang")
+                || name.starts_with("Heiti")
+                || ps.contains("PingFang")
+                || ps.contains("STHeiti")
+                || ps.contains("Heiti")
+            {
                 return font;
             }
             // Helvetica 只在前面都失败时作为最后手段。
@@ -334,7 +394,11 @@ fn build_ct_font(size_px: f64, weight: u16) -> CFRetained<CTFont> {
         }
     }
     // 系统 UI 字体兜底。
-    let ui_type = if weight >= 600 { CTFontUIFontType::EmphasizedSystem } else { CTFontUIFontType::System };
+    let ui_type = if weight >= 600 {
+        CTFontUIFontType::EmphasizedSystem
+    } else {
+        CTFontUIFontType::System
+    };
     if let Some(font) = unsafe { CTFont::new_ui_font_for_language(ui_type, size_px, None) } {
         return font;
     }
@@ -343,12 +407,22 @@ fn build_ct_font(size_px: f64, weight: u16) -> CFRetained<CTFont> {
 }
 
 /// 构造带字体/颜色（/可选段落样式）属性的 CFAttributedString。
-fn attributed(text: &str, font: Font, color: Color, paragraph: Option<&CTParagraphStyle>) -> Option<CFRetained<CFAttributedString>> {
+fn attributed(
+    text: &str,
+    font: Font,
+    color: Color,
+    paragraph: Option<&CTParagraphStyle>,
+) -> Option<CFRetained<CFAttributedString>> {
     let ct = ct_font(font);
     let cf_text = CFString::from_str(text);
     let attrs: CFRetained<CFMutableDictionary<CFString, CFType>> =
         CFMutableDictionary::with_capacity(if paragraph.is_some() { 3 } else { 2 });
-    let cg_color = CGColor::new_srgb(color.r as f64, color.g as f64, color.b as f64, color.a as f64);
+    let cg_color = CGColor::new_srgb(
+        color.r as f64,
+        color.g as f64,
+        color.b as f64,
+        color.a as f64,
+    );
     // SAFETY: 属性键/值都是 CoreText 的合法全局常量与存活对象；字典会 copy/retain 键值。
     unsafe {
         attrs.set(kCTFontAttributeName, &ct);
@@ -396,7 +470,9 @@ pub fn fill_rr(rt: &Target, x: f32, y: f32, w: f32, h: f32, radius: f32, color: 
         return;
     }
     let c = rt.ctx();
-    let path = unsafe { CGPath::with_rounded_rect(rt.cg_rect(x, y, w, h), r as f64, r as f64, ptr::null()) };
+    let path = unsafe {
+        CGPath::with_rounded_rect(rt.cg_rect(x, y, w, h), r as f64, r as f64, ptr::null())
+    };
     set_fill(c, color);
     CGContext::begin_path(Some(c));
     CGContext::add_path(Some(c), Some(&path));
@@ -404,7 +480,17 @@ pub fn fill_rr(rt: &Target, x: f32, y: f32, w: f32, h: f32, radius: f32, color: 
 }
 
 /// 圆角矩形描边：线宽 `width`（物理像素），以给定矩形边界为中心线（同 D2D）。
-pub fn stroke_rr(rt: &Target, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color, width: f32) {
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn stroke_rr(
+    rt: &Target,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    color: Color,
+    width: f32,
+) {
     if w <= 0.0 || h <= 0.0 || width <= 0.0 || color.a <= 0.0 {
         return;
     }
@@ -513,7 +599,15 @@ pub fn polyline(rt: &Target, pts: &[(f32, f32)], color: Color, width: f32) {
 }
 
 /// 生成椭圆弧上的采样点（角度为度数、y 向下，与 Windows 完全一致；纯数学，不依赖 Target）。
-pub fn arc_points(cx: f32, cy: f32, rx: f32, ry: f32, start_deg: f32, sweep_deg: f32, segments: usize) -> Vec<(f32, f32)> {
+pub fn arc_points(
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    start_deg: f32,
+    sweep_deg: f32,
+    segments: usize,
+) -> Vec<(f32, f32)> {
     let n = segments.max(2);
     let mut pts = Vec::with_capacity(n + 1);
     let start = start_deg.to_radians();
@@ -536,7 +630,8 @@ pub fn round_cap_line(rt: &Target, x1: f32, y1: f32, x2: f32, y2: f32, color: Co
 
 #[inline]
 fn gradient_options() -> CGGradientDrawingOptions {
-    CGGradientDrawingOptions::DrawsBeforeStartLocation | CGGradientDrawingOptions::DrawsAfterEndLocation
+    CGGradientDrawingOptions::DrawsBeforeStartLocation
+        | CGGradientDrawingOptions::DrawsAfterEndLocation
 }
 
 /// 以给定颜色停靠点创建 CGGradient（直通 RGBA 分量）。
@@ -550,11 +645,23 @@ fn make_gradient(space: &CGColorSpace, stops: &[(f32, Color)]) -> Option<CFRetai
         comps.extend_from_slice(&[c.r as f64, c.g as f64, c.b as f64, c.a as f64]);
         locs.push((*pos as f64).clamp(0.0, 1.0));
     }
-    unsafe { CGGradient::with_color_components(Some(space), comps.as_ptr(), locs.as_ptr(), stops.len()) }
+    unsafe {
+        CGGradient::with_color_components(Some(space), comps.as_ptr(), locs.as_ptr(), stops.len())
+    }
 }
 
 /// 用任意方向线性渐变填充矩形（同 D2D：坐标系单位为物理像素、y 向下，超出部分 clamp）。
-pub fn fill_linear_rect(rt: &Target, x: f32, y: f32, w: f32, h: f32, start: (f32, f32), end: (f32, f32), stops: &[(f32, Color)]) {
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn fill_linear_rect(
+    rt: &Target,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    start: (f32, f32),
+    end: (f32, f32),
+    stops: &[(f32, Color)],
+) {
     if w <= 0.0 || h <= 0.0 || stops.is_empty() {
         return;
     }
@@ -562,7 +669,9 @@ pub fn fill_linear_rect(rt: &Target, x: f32, y: f32, w: f32, h: f32, start: (f32
         fill_rect(rt, x, y, w, h, stops[0].1);
         return;
     }
-    let Some(grad) = make_gradient(&rt.space, stops) else { return };
+    let Some(grad) = make_gradient(&rt.space, stops) else {
+        return;
+    };
     let c = rt.ctx();
     CGContext::save_g_state(Some(c));
     CGContext::clip_to_rect(Some(c), rt.cg_rect(x, y, w, h));
@@ -577,13 +686,25 @@ pub fn fill_linear_rect(rt: &Target, x: f32, y: f32, w: f32, h: f32, start: (f32
 }
 
 /// 圆角矩形内的 上→下 两色线性渐变（对应 Windows `fill_linear_rr`）。
-pub fn fill_linear_rr(rt: &Target, x: f32, y: f32, w: f32, h: f32, radius: f32, top: Color, bottom: Color) {
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn fill_linear_rr(
+    rt: &Target,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    top: Color,
+    bottom: Color,
+) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
     let r = radius.max(0.0).min(w * 0.5).min(h * 0.5);
     let stops = [(0.0f32, top), (1.0f32, bottom)];
-    let Some(grad) = make_gradient(&rt.space, &stops) else { return };
+    let Some(grad) = make_gradient(&rt.space, &stops) else {
+        return;
+    };
     let c = rt.ctx();
     let rect = rt.cg_rect(x, y, w, h);
     CGContext::save_g_state(Some(c));
@@ -611,7 +732,9 @@ pub fn radial_glow(rt: &Target, cx: f32, cy: f32, rx: f32, ry: f32, center: Colo
         return;
     }
     let stops = [(0.0f32, center), (1.0f32, edge)];
-    let Some(grad) = make_gradient(&rt.space, &stops) else { return };
+    let Some(grad) = make_gradient(&rt.space, &stops) else {
+        return;
+    };
     let c = rt.ctx();
     CGContext::save_g_state(Some(c));
     // 裁剪到椭圆，再把坐标系平移/缩放成半径 rx 的圆，画径向渐变。
@@ -639,18 +762,45 @@ pub fn radial_glow(rt: &Target, cx: f32, cy: f32, rx: f32, ry: f32, center: Colo
 /// 把 `CGImage` 画到 `x,y,w,h`（物理像素、左上原点），等比拉伸到整个矩形。
 /// 图标加载见 [`crate::gui::icon`]（`icon::app_image_px(..)` / `icon::cg_image(..)`）。
 pub fn draw_image(rt: &Target, image: &CGImage, x: f32, y: f32, w: f32, h: f32) {
-    draw_image_region(rt, image, x, y, w, h, 0.0, 0.0, CGImage::width(Some(image)) as f32, CGImage::height(Some(image)) as f32);
+    draw_image_region(
+        rt,
+        image,
+        x,
+        y,
+        w,
+        h,
+        0.0,
+        0.0,
+        CGImage::width(Some(image)) as f32,
+        CGImage::height(Some(image)) as f32,
+    );
 }
 
 /// 只画 `CGImage` 的一块源区域（源像素坐标、原点左上）到目标矩形。
 #[allow(clippy::too_many_arguments)]
-pub fn draw_image_region(rt: &Target, image: &CGImage, x: f32, y: f32, w: f32, h: f32, sx: f32, sy: f32, sw: f32, sh: f32) {
+pub fn draw_image_region(
+    rt: &Target,
+    image: &CGImage,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    sx: f32,
+    sy: f32,
+    sw: f32,
+    sh: f32,
+) {
     if w <= 0.0 || h <= 0.0 || sw <= 0.0 || sh <= 0.0 {
         return;
     }
     let full_w = CGImage::width(Some(image)) as f64;
     let full_h = CGImage::height(Some(image)) as f64;
-    let (sx, sy, sw, sh) = (sx as f64, sy as f64, (sw as f64).min(full_w), (sh as f64).min(full_h));
+    let (sx, sy, sw, sh) = (
+        sx as f64,
+        sy as f64,
+        (sw as f64).min(full_w),
+        (sh as f64).min(full_h),
+    );
     if sx < 0.0 || sy < 0.0 || sx + sw > full_w || sy + sh > full_h {
         // 越界时直接画整张图，避免创建非法子图。
         draw_image(rt, image, x, y, w, h);
@@ -659,7 +809,10 @@ pub fn draw_image_region(rt: &Target, image: &CGImage, x: f32, y: f32, w: f32, h
     let c = rt.ctx();
     CGContext::save_g_state(Some(c));
     CGContext::set_interpolation_quality(Some(c), CGInterpolationQuality::High);
-    if let Some(sub) = CGImage::with_image_in_rect(Some(image), CGRect::new(CGPoint::new(sx, sy), CGSize::new(sw, sh))) {
+    if let Some(sub) = CGImage::with_image_in_rect(
+        Some(image),
+        CGRect::new(CGPoint::new(sx, sy), CGSize::new(sw, sh)),
+    ) {
         CGContext::draw_image(Some(c), rt.cg_rect(x, y, w, h), Some(&sub));
     }
     CGContext::restore_g_state(Some(c));
@@ -674,11 +827,30 @@ pub fn draw_image_region(rt: &Target, image: &CGImage, x: f32, y: f32, w: f32, h
 /// 对应 Windows `draw::draw_text(rt, dwrite, text, x, y, w, h, font, color, align, vcenter)`：
 /// 去掉 `dwrite` 参数即可。
 #[allow(clippy::too_many_arguments)]
-pub fn draw_text(rt: &Target, text: &str, x: f32, y: f32, w: f32, h: f32, font: Font, color: Color, align: Align, vcenter: bool) {
-    if text.is_empty() || w <= 0.0 || h <= 0.0 || color.a <= 0.0 || !font.size.is_finite() || font.size <= 0.0 {
+pub fn draw_text(
+    rt: &Target,
+    text: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font: Font,
+    color: Color,
+    align: Align,
+    vcenter: bool,
+) {
+    if text.is_empty()
+        || w <= 0.0
+        || h <= 0.0
+        || color.a <= 0.0
+        || !font.size.is_finite()
+        || font.size <= 0.0
+    {
         return;
     }
-    let Some(attr) = attributed(text, font, color, None) else { return };
+    let Some(attr) = attributed(text, font, color, None) else {
+        return;
+    };
     let line = unsafe { CTLine::with_attributed_string(&attr) };
     let mut asc: f64 = 0.0;
     let mut desc: f64 = 0.0;
@@ -693,7 +865,11 @@ pub fn draw_text(rt: &Target, text: &str, x: f32, y: f32, w: f32, h: f32, font: 
     // DirectWrite 的 PARAGRAPH_ALIGNMENT_CENTER 把行盒（ascent+descent+leading）在盒内居中；
     // NEAR 时行盒顶边贴着 y。baseline 再用 CG 的 y-up 坐标表示。
     let line_h = asc + desc + lead.max(0.0);
-    let baseline_top = if vcenter { y + (h - line_h) * 0.5 + asc } else { y + asc };
+    let baseline_top = if vcenter {
+        y + (h - line_h) * 0.5 + asc
+    } else {
+        y + asc
+    };
     let c = rt.ctx();
     unsafe {
         CGContext::save_g_state(Some(c));
@@ -712,8 +888,25 @@ pub fn draw_text(rt: &Target, text: &str, x: f32, y: f32, w: f32, h: f32, font: 
 /// 断行规则；超长 "单词" 自动按字符断开），`\n` 分段；对齐方式由 `align` 决定；
 /// 超出 `h` 的行被裁剪；`vcenter` 时整块文本在盒内垂直居中。
 #[allow(clippy::too_many_arguments, deprecated)]
-pub fn draw_text_wrap(rt: &Target, text: &str, x: f32, y: f32, w: f32, h: f32, font: Font, color: Color, align: Align, vcenter: bool) {
-    if text.is_empty() || w <= 0.0 || h <= 0.0 || color.a <= 0.0 || !font.size.is_finite() || font.size <= 0.0 {
+pub fn draw_text_wrap(
+    rt: &Target,
+    text: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font: Font,
+    color: Color,
+    align: Align,
+    vcenter: bool,
+) {
+    if text.is_empty()
+        || w <= 0.0
+        || h <= 0.0
+        || color.a <= 0.0
+        || !font.size.is_finite()
+        || font.size <= 0.0
+    {
         return;
     }
     let align_val: CTTextAlignment = match align {
@@ -735,14 +928,28 @@ pub fn draw_text_wrap(rt: &Target, text: &str, x: f32, y: f32, w: f32, h: f32, f
         },
     ];
     let para = unsafe { CTParagraphStyle::new(settings.as_ptr(), settings.len()) };
-    let Some(attr) = attributed(text, font, color, Some(&para)) else { return };
+    let Some(attr) = attributed(text, font, color, Some(&para)) else {
+        return;
+    };
     let framesetter = unsafe { CTFramesetter::with_attributed_string(&attr) };
-    let total = objc2_core_foundation::CFRange { location: 0, length: 0 };
+    let total = objc2_core_foundation::CFRange {
+        location: 0,
+        length: 0,
+    };
     let suggest = unsafe {
-        framesetter.suggest_frame_size_with_constraints(total, None, CGSize::new(w as f64, h as f64), ptr::null_mut())
+        framesetter.suggest_frame_size_with_constraints(
+            total,
+            None,
+            CGSize::new(w as f64, h as f64),
+            ptr::null_mut(),
+        )
     };
     let text_h = suggest.height as f32;
-    let top = if vcenter && text_h.is_finite() && text_h < h { y + (h - text_h) * 0.5 } else { y };
+    let top = if vcenter && text_h.is_finite() && text_h < h {
+        y + (h - text_h) * 0.5
+    } else {
+        y
+    };
     let draw_h = (y + h - top).max(0.0);
     if draw_h <= 0.0 {
         return;
@@ -763,9 +970,12 @@ pub fn measure(text: &str, font: Font) -> f32 {
     if text.is_empty() || !font.size.is_finite() || font.size <= 0.0 {
         return 0.0;
     }
-    let Some(attr) = attributed(text, font, super::theme::BLACK, None) else { return 0.0 };
+    let Some(attr) = attributed(text, font, super::theme::BLACK, None) else {
+        return 0.0;
+    };
     let line = unsafe { CTLine::with_attributed_string(&attr) };
-    let width = unsafe { line.typographic_bounds(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+    let width =
+        unsafe { line.typographic_bounds(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
     width as f32
 }
 
@@ -811,7 +1021,7 @@ pub fn thousands(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{thousands, arc_points};
+    use super::{arc_points, thousands};
 
     #[test]
     fn thousands_separator() {

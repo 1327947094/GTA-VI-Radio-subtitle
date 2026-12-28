@@ -76,14 +76,20 @@ pub fn app_cg_image(want_px: u32) -> Option<CFRetained<CGImage>> {
 pub fn app_ns_image(size_pt: f32) -> Option<objc2::rc::Retained<NSImage>> {
     let want = (size_pt.max(1.0) * 2.0).round() as u32;
     let cg = app_cg_image(want)?;
-    let image = NSImage::initWithCGImage_size(NSImage::alloc(), &cg, CGSize::new(size_pt as f64, size_pt as f64));
+    let image = NSImage::initWithCGImage_size(
+        NSImage::alloc(),
+        &cg,
+        CGSize::new(size_pt as f64, size_pt as f64),
+    );
     Some(image)
 }
 
 /// 设置 Dock 图标（`NSApplication.setApplicationIconImage`）。成功返回 true。
 /// 应用以裸二进制/未签名 .app 运行、Info.plist 里没有 CFBundleIconFile 时尤其需要这一步。
 pub fn install_dock_icon(mtm: MainThreadMarker) -> bool {
-    let Some(image) = app_ns_image(256.0) else { return false };
+    let Some(image) = app_ns_image(256.0) else {
+        return false;
+    };
     let app = NSApplication::sharedApplication(mtm);
     unsafe {
         app.setApplicationIconImage(Some(&image));
@@ -96,8 +102,21 @@ pub fn install_dock_icon(mtm: MainThreadMarker) -> bool {
 /// 明暗自动着色（无需彩色 PNG）。
 pub fn tray_template_image() -> Option<objc2::rc::Retained<NSImage>> {
     let target = Target::new(18, 18, 2.0); // 36×36 px；所有绘制坐标均为物理像素
-    draw::clear(&target, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
-    let ink = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+    draw::clear(
+        &target,
+        Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        },
+    );
+    let ink = Color {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
     // V 字形（圆头折线）与底部下划线；位置按 36×36 画布调好，12~18pt 下都清晰。
     draw::polyline(&target, &[(9.5, 7.0), (18.0, 25.5), (26.5, 7.0)], ink, 5.0);
     draw::line(&target, 13.0, 30.0, 23.0, 30.0, ink, 3.6);
@@ -118,6 +137,10 @@ pub fn app_template_small_image() -> Option<objc2::rc::Retained<NSImage>> {
 /// 读取 `assets/icons` 下的任意 PNG 为 `NSImage`（调试/高级用途）。
 pub fn ns_image_named(file_name: &str, size_pt: f32) -> Option<objc2::rc::Retained<NSImage>> {
     let cg = cg_image_from_png(&icons_dir().join(file_name))?;
-    let image = NSImage::initWithCGImage_size(NSImage::alloc(), &cg, CGSize::new(size_pt as f64, size_pt as f64));
+    let image = NSImage::initWithCGImage_size(
+        NSImage::alloc(),
+        &cg,
+        CGSize::new(size_pt as f64, size_pt as f64),
+    );
     Some(image)
 }

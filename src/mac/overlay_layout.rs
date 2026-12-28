@@ -5,9 +5,9 @@
 //! 只消费这些结果，方便在非 macOS 环境下审阅和测试。
 
 use crate::config::{
-    CaptionMode, RegionConfig, DEFAULT_BACKGROUND_COLOR, DEFAULT_BACKGROUND_OPACITY,
-    DEFAULT_SHADOW_BLUR, DEFAULT_SHADOW_COLOR, DEFAULT_SHADOW_OFFSET_X, DEFAULT_SHADOW_OFFSET_Y,
-    DEFAULT_SHADOW_OPACITY,
+    CaptionMode, DEFAULT_BACKGROUND_COLOR, DEFAULT_BACKGROUND_OPACITY, DEFAULT_SHADOW_BLUR,
+    DEFAULT_SHADOW_COLOR, DEFAULT_SHADOW_OFFSET_X, DEFAULT_SHADOW_OFFSET_Y, DEFAULT_SHADOW_OPACITY,
+    RegionConfig,
 };
 use crate::protocol::{CaptionEvent, MusicCue, MusicState};
 
@@ -26,17 +26,33 @@ pub fn compose_caption(event: &CaptionEvent, mode: CaptionMode) -> Option<Captio
     match mode {
         CaptionMode::ZhOnly => {
             if translated {
-                Some(CaptionContent { label, main: event.translation.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.translation.clone(),
+                    secondary: None,
+                })
             } else {
                 None
             }
         }
-        CaptionMode::SourceOnly => Some(CaptionContent { label, main: event.source.clone(), secondary: None }),
+        CaptionMode::SourceOnly => Some(CaptionContent {
+            label,
+            main: event.source.clone(),
+            secondary: None,
+        }),
         CaptionMode::ZhPriority => {
             if translated {
-                Some(CaptionContent { label, main: event.translation.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.translation.clone(),
+                    secondary: None,
+                })
             } else {
-                Some(CaptionContent { label, main: event.source.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.source.clone(),
+                    secondary: None,
+                })
             }
         }
         CaptionMode::Bilingual => {
@@ -46,9 +62,17 @@ pub fn compose_caption(event: &CaptionEvent, mode: CaptionMode) -> Option<Captio
                 } else {
                     Some(event.source.clone())
                 };
-                Some(CaptionContent { label, main: event.translation.clone(), secondary })
+                Some(CaptionContent {
+                    label,
+                    main: event.translation.clone(),
+                    secondary,
+                })
             } else {
-                Some(CaptionContent { label, main: event.source.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.source.clone(),
+                    secondary: None,
+                })
             }
         }
     }
@@ -102,7 +126,11 @@ pub fn compose_lyric(cue: &MusicCue, mode: CaptionMode) -> Option<LyricLines> {
 /// Placeholder shown by the music region when no lyric line survives the
 /// current display mode. `None` means at least one cue can be rendered.
 pub fn music_placeholder(music: &MusicState, mode: CaptionMode) -> Option<&'static str> {
-    if music.cues.iter().any(|cue| compose_lyric(cue, mode).is_some()) {
+    if music
+        .cues
+        .iter()
+        .any(|cue| compose_lyric(cue, mode).is_some())
+    {
         return None;
     }
     if music.instrumental || music.cues.is_empty() {
@@ -128,12 +156,21 @@ pub struct Rect {
 pub fn region_rect(region: &RegionConfig, work: &Rect, scale: f32) -> (i32, i32, i32, i32) {
     let work_w = (work.right - work.left).max(1) as f32;
     let work_h = (work.bottom - work.top).max(1) as f32;
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let w = (region.width * scale).round().clamp(1.0, work_w);
     let h = (region.height * scale).round().clamp(1.0, work_h);
     let x = (region.x * scale).round().clamp(0.0, (work_w - w).max(0.0));
     let y = (region.y * scale).round().clamp(0.0, (work_h - h).max(0.0));
-    (work.left + x as i32, work.top + y as i32, w as i32, h as i32)
+    (
+        work.left + x as i32,
+        work.top + y as i32,
+        w as i32,
+        h as i32,
+    )
 }
 
 /// RGBA colour in the 0..=1 range, consumed by the CoreGraphics canvas.
@@ -167,15 +204,28 @@ pub fn region_rgb(region: &RegionConfig) -> (f32, f32, f32) {
 }
 
 pub fn color(rgb: (f32, f32, f32), alpha: f32) -> Rgba {
-    Rgba { r: rgb.0, g: rgb.1, b: rgb.2, a: alpha.clamp(0.0, 1.0) }
+    Rgba {
+        r: rgb.0,
+        g: rgb.1,
+        b: rgb.2,
+        a: alpha.clamp(0.0, 1.0),
+    }
 }
 
 fn clamp_unit(value: f32, default: f32) -> f32 {
-    if value.is_finite() { value.clamp(0.0, 1.0) } else { default }
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        default
+    }
 }
 
 fn clamp_range(value: f32, default: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() { value.clamp(min, max) } else { default }
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        default
+    }
 }
 
 /// Card fill derived from the region style: RGB from `background_color`
@@ -184,7 +234,10 @@ fn clamp_range(value: f32, default: f32, min: f32, max: f32) -> f32 {
 pub fn card_background_color(rc: &RegionConfig) -> Rgba {
     let fallback = parse_hex_color(DEFAULT_BACKGROUND_COLOR).unwrap_or((0.0, 0.0, 0.0));
     let rgb = parse_hex_color(&rc.background_color).unwrap_or(fallback);
-    color(rgb, clamp_unit(rc.background_opacity, DEFAULT_BACKGROUND_OPACITY))
+    color(
+        rgb,
+        clamp_unit(rc.background_opacity, DEFAULT_BACKGROUND_OPACITY),
+    )
 }
 
 /// RGB of the text shadow: parsed from `shadow_color`, an invalid colour
@@ -241,7 +294,11 @@ pub fn shadow_samples(rc: &RegionConfig) -> Vec<ShadowSample> {
     let alpha_for = |weight: f32| 1.0 - (1.0 - opacity).powf(weight / total_weight);
 
     let mut samples = Vec::with_capacity(ring_count + 1);
-    samples.push(ShadowSample { dx: ox, dy: oy, alpha: alpha_for(CENTRE_WEIGHT) });
+    samples.push(ShadowSample {
+        dx: ox,
+        dy: oy,
+        alpha: alpha_for(CENTRE_WEIGHT),
+    });
     let step = std::f32::consts::TAU / ring_count as f32;
     for i in 0..ring_count {
         let angle = step * i as f32;
@@ -300,7 +357,11 @@ pub fn lyric_emphasis(slot: usize, focus: usize, progress: f32, rolling: bool) -
     if !rolling {
         return current;
     }
-    let next = if slot > 0 && slot - 1 == focus { 1.0 } else { 0.0 };
+    let next = if slot > 0 && slot - 1 == focus {
+        1.0
+    } else {
+        0.0
+    };
     current + (next - current) * progress.clamp(0.0, 1.0)
 }
 
@@ -319,7 +380,10 @@ pub fn lyric_slot_layout(
 ) -> (Vec<Option<LyricBox>>, Option<LyricBox>) {
     let mut out = vec![None; heights.len()];
     let focus_h = heights.get(focus).copied().flatten().unwrap_or(0.0);
-    let focus_box = LyricBox { top: center_y - focus_h / 2.0, bottom: center_y + focus_h / 2.0 };
+    let focus_box = LyricBox {
+        top: center_y - focus_h / 2.0,
+        bottom: center_y + focus_h / 2.0,
+    };
     if heights.get(focus).copied().flatten().is_some() {
         out[focus] = Some(focus_box);
     }
@@ -341,16 +405,19 @@ pub fn lyric_slot_layout(
             cursor_bottom = bottom;
         }
     }
-    if let Some(Some(hidden)) = out.last_mut() {
-        if hidden.top < lyrics_bottom {
-            let h = hidden.height();
-            hidden.top = lyrics_bottom + 1.0;
-            hidden.bottom = hidden.top + h;
-        }
+    if let Some(Some(hidden)) = out.last_mut()
+        && hidden.top < lyrics_bottom
+    {
+        let h = hidden.height();
+        hidden.top = lyrics_bottom + 1.0;
+        hidden.bottom = hidden.top + h;
     }
     let extra = extra_above.map(|h| {
         let bottom = cursor_top - gap;
-        LyricBox { top: bottom - h, bottom }
+        LyricBox {
+            top: bottom - h,
+            bottom,
+        }
     });
     (out, extra)
 }
@@ -440,7 +507,12 @@ pub fn lyric_adaptive_scale(
     let mut source = vec![None; visible];
     let mut dest = vec![None; visible];
     let focus_height = |has_secondary: bool| {
-        main_line_h + if has_secondary { pair_gap + sec_line_h } else { 0.0 }
+        main_line_h
+            + if has_secondary {
+                pair_gap + sec_line_h
+            } else {
+                0.0
+            }
     };
     let neighbor_height = main_line_h * NEIGHBOR_SCALE;
     let has_secondary = |slot: usize| -> Option<bool> {
@@ -448,9 +520,9 @@ pub fn lyric_adaptive_scale(
         let lines = compose_lyric(cue, mode)?;
         Some(lines.secondary.is_some())
     };
-    for slot in 0..visible {
+    for (slot, dst) in source.iter_mut().enumerate().take(visible) {
         if let Some(secondary) = has_secondary(slot) {
-            source[slot] = Some(if slot == focus {
+            *dst = Some(if slot == focus {
                 focus_height(secondary)
             } else {
                 neighbor_height

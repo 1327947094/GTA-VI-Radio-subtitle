@@ -23,17 +23,19 @@
 
 use std::path::Path;
 
+use objc2::MainThreadMarker;
+use objc2::MainThreadOnly;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::MainThreadMarker;
-use objc2::MainThreadOnly;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSScreen,
-    NSScreenSaverWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSScreenSaverWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_core_foundation::{kCFRunLoopDefaultMode, CFRetained, CGFloat, CGPoint, CGRect, CGSize, CFRunLoop};
+use objc2_core_foundation::{
+    CFRetained, CFRunLoop, CGFloat, CGPoint, CGRect, CGSize, kCFRunLoopDefaultMode,
+};
 use objc2_core_graphics::CGImage;
 
 use crate::config::{Config, RegionConfig, RegionKey};
@@ -42,17 +44,17 @@ use crate::font::FontBook;
 use crate::music::LyricFrame;
 use crate::protocol::MusicState;
 
-#[path = "overlay_layout.rs"]
-mod overlay_layout;
 #[path = "overlay_canvas.rs"]
 mod overlay_canvas;
+#[path = "overlay_layout.rs"]
+mod overlay_layout;
 #[path = "overlay_scene.rs"]
 mod overlay_scene;
 
-pub use self::overlay_layout::{compose_caption, CaptionContent};
+pub use self::overlay_layout::{CaptionContent, compose_caption};
 
 use self::overlay_canvas::Canvas;
-use self::overlay_layout::{region_rect, Rect};
+use self::overlay_layout::{Rect, region_rect};
 use self::overlay_scene as scene;
 
 /// 主屏（`NSScreen.screens()[0]`，与 Windows `MonitorFromPoint(0,0,PRIMARY)` 对应）
@@ -106,13 +108,23 @@ fn primary_geometry(mtm: MainThreadMarker) -> Option<Geometry> {
         work_h,
         origin_x: visible.origin.x,
         top_y: visible.origin.y + visible.size.height,
-        backing: if scale.is_finite() && scale > 0.0 { scale as f32 } else { 1.0 },
+        backing: if scale.is_finite() && scale > 0.0 {
+            scale as f32
+        } else {
+            1.0
+        },
     })
 }
 
 /// 兜底几何信息（拿不到 NSScreen 时，理论上不会发生）。
 fn fallback_geometry() -> Geometry {
-    Geometry { work_w: 1440.0, work_h: 900.0, origin_x: 0.0, top_y: 900.0, backing: 1.0 }
+    Geometry {
+        work_w: 1440.0,
+        work_h: 900.0,
+        origin_x: 0.0,
+        top_y: 900.0,
+        backing: 1.0,
+    }
 }
 
 /// 每个区域一个透明置顶窗口。`content_layer` 是我们自己创建并挂到内容视图
@@ -139,7 +151,12 @@ impl RegionWindow {
     /// 按逻辑矩形与当前主屏几何设置窗口 frame；只有 frame 真正变化时才调 AppKit。
     fn sync_frame(&mut self, geometry: &Geometry, rect: (i32, i32, i32, i32)) {
         let frame = geometry.frame_for(rect);
-        let key = (frame.origin.x, frame.origin.y, frame.size.width, frame.size.height);
+        let key = (
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        );
         if !self.laid_out || self.last_rect != rect || self.last_frame != key {
             self.window.setFrame_display(frame, false);
             self.last_rect = rect;
@@ -236,7 +253,9 @@ impl Overlay {
             if !ok {
                 // 尚未完成 launch 时可能失败；本进程从不调用 run/activate，保持
                 // 当前策略也不影响无边框窗口的 orderFrontRegardless。
-                crate::log_line("叠加层: setActivationPolicy(Accessory) 返回 false，继续以静默窗口方式运行");
+                crate::log_line(
+                    "叠加层: setActivationPolicy(Accessory) 返回 false，继续以静默窗口方式运行",
+                );
             }
         }
         // 让 AppKit 完成与 WindowServer 的连接与内部初始化。核心进程之后不调用
@@ -256,11 +275,21 @@ impl Overlay {
 
         let mut windows = Vec::with_capacity(RegionKey::ALL.len());
         for key in RegionKey::ALL {
-            windows.push(make_window(mtm, &format!("VeyraSub Overlay ({})", key.key()))?);
+            windows.push(make_window(
+                mtm,
+                &format!("VeyraSub Overlay ({})", key.key()),
+            )?);
         }
 
-        let fonts = OverlayFonts { book: fonts, layouts: Default::default() };
-        Ok(Self { fonts, geometry, windows })
+        let fonts = OverlayFonts {
+            book: fonts,
+            layouts: Default::default(),
+        };
+        Ok(Self {
+            fonts,
+            geometry,
+            windows,
+        })
     }
 
     /// 状态栏/设置界面显示：`Noto Sans SC（内置字体）` 或 `PingFang SC（系统回退）`。
@@ -304,10 +333,10 @@ impl Overlay {
 
     /// 配置变化时重新计算 4 个区域的窗口位置与尺寸（不显示窗口、不改内容）。
     pub fn sync_layout(&mut self, cfg: &Config) {
-        if let Some(mtm) = MainThreadMarker::new() {
-            if let Some(geometry) = primary_geometry(mtm) {
-                self.geometry = geometry;
-            }
+        if let Some(mtm) = MainThreadMarker::new()
+            && let Some(geometry) = primary_geometry(mtm)
+        {
+            self.geometry = geometry;
         }
         for key in RegionKey::ALL {
             let rect = self.layout_rect(cfg.region(key));
@@ -330,18 +359,22 @@ impl Overlay {
         let geometry = self.geometry;
         let win = &mut self.windows[index];
         win.sync_frame(&geometry, rect);
-        let bounds = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(rect.2.max(1) as f64, rect.3.max(1) as f64));
+        let bounds = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(rect.2.max(1) as f64, rect.3.max(1) as f64),
+        );
         let scale = geometry.backing;
         let contents = CFRetained::as_ptr(image).as_ptr() as *mut AnyObject;
         unsafe {
             // 若创建时内容视图还没有根 layer（正常情况下不会），补挂一次。
-            let superlayer: Option<Retained<AnyObject>> = msg_send![&*win.content_layer, superlayer];
-            if superlayer.is_none() {
-                if let Some(view) = win.window.contentView() {
-                    let root: Option<Retained<AnyObject>> = msg_send![&*view, layer];
-                    if let Some(root) = root {
-                        let _: () = msg_send![&*root, addSublayer: &*win.content_layer];
-                    }
+            let superlayer: Option<Retained<AnyObject>> =
+                msg_send![&*win.content_layer, superlayer];
+            if superlayer.is_none()
+                && let Some(view) = win.window.contentView()
+            {
+                let root: Option<Retained<AnyObject>> = msg_send![&*view, layer];
+                if let Some(root) = root {
+                    let _: () = msg_send![&*root, addSublayer: &*win.content_layer];
                 }
             }
             let _: () = msg_send![&*win.content_layer, setFrame: bounds];
@@ -364,7 +397,8 @@ impl Overlay {
         cfg: &Config,
         alpha: f32,
     ) -> Result<()> {
-        if !(alpha > 0.0) {
+        // NaN alpha must hide too, hence partial_cmp instead of `<= 0.0`.
+        if alpha.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             self.hide_region(region);
             return Ok(());
         }
@@ -393,7 +427,7 @@ impl Overlay {
         cfg: &Config,
         alpha: f32,
     ) -> Result<()> {
-        if !(alpha > 0.0) {
+        if alpha.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             self.hide_region(RegionKey::Music);
             return Ok(());
         }

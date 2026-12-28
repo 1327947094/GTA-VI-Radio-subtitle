@@ -26,16 +26,10 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[path = "../rolling_log.rs"]
-mod rolling_log;
 #[path = "../config.rs"]
 mod config;
 #[path = "../error.rs"]
 mod error;
-#[path = "../manifest.rs"]
-mod manifest;
-#[path = "../resources.rs"]
-mod resources;
 #[cfg(windows)]
 #[path = "../gui/mod.rs"]
 mod gui;
@@ -46,6 +40,12 @@ mod gui;
 #[cfg(target_os = "macos")]
 #[path = "../mac/sys.rs"]
 mod mac_sys;
+#[path = "../manifest.rs"]
+mod manifest;
+#[path = "../resources.rs"]
+mod resources;
+#[path = "../rolling_log.rs"]
+mod rolling_log;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -86,7 +86,10 @@ const CORE_EXE_NAME: &str = "veyrasub-core";
 /// its optional value) removed from `args`.
 #[derive(Debug, PartialEq)]
 enum Launch {
-    ForwardCore { args: Vec<OsString>, core_override: Option<PathBuf> },
+    ForwardCore {
+        args: Vec<OsString>,
+        core_override: Option<PathBuf>,
+    },
     Gui,
 }
 
@@ -127,7 +130,11 @@ fn extract_core(args: &[OsString]) -> Option<(Vec<OsString>, Option<PathBuf>)> {
             let mut rest: Vec<OsString> = Vec::with_capacity(args.len().saturating_sub(1));
             rest.extend(args[..index].iter().cloned());
             rest.extend(args[index + 1..].iter().cloned());
-            let core_override = if value.is_empty() { None } else { Some(PathBuf::from(value)) };
+            let core_override = if value.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(value))
+            };
             return Some((rest, core_override));
         }
         index += 1;
@@ -139,7 +146,10 @@ fn extract_core(args: &[OsString]) -> Option<(Vec<OsString>, Option<PathBuf>)> {
 fn classify(args: &[OsString]) -> Launch {
     // 1) Explicit core invocation has the highest priority.
     if let Some((args, core_override)) = extract_core(args) {
-        return Launch::ForwardCore { args, core_override };
+        return Launch::ForwardCore {
+            args,
+            core_override,
+        };
     }
     // 2) `--gui` forces the desktop app.
     if args.iter().any(|arg| arg.to_string_lossy() == "--gui") {
@@ -148,15 +158,24 @@ fn classify(args: &[OsString]) -> Launch {
     let names: Vec<String> = args.iter().filter_map(flag_name).collect();
     // 3) A hard core-only flag always means the core CLI.
     if names.iter().any(|n| CORE_ONLY_FLAGS.contains(&n.as_str())) {
-        return Launch::ForwardCore { args: args.to_vec(), core_override: None };
+        return Launch::ForwardCore {
+            args: args.to_vec(),
+            core_override: None,
+        };
     }
     // 4) Explicit GUI options win over the shared value-taking flags.
     if names.iter().any(|n| GUI_ONLY_FLAGS.contains(&n.as_str())) {
         return Launch::Gui;
     }
     // 5) Shared value-taking flags on their own keep the old core CLI meaning.
-    if names.iter().any(|n| SHARED_CORE_FLAGS.contains(&n.as_str())) {
-        return Launch::ForwardCore { args: args.to_vec(), core_override: None };
+    if names
+        .iter()
+        .any(|n| SHARED_CORE_FLAGS.contains(&n.as_str()))
+    {
+        return Launch::ForwardCore {
+            args: args.to_vec(),
+            core_override: None,
+        };
     }
     // 6) No arguments, verbose only, or unknown tokens → desktop app.
     Launch::Gui
@@ -204,7 +223,10 @@ fn forward_to_core(args: &[OsString], core_override: Option<&Path>) -> i32 {
     // Guard against forwarding to ourselves (e.g. if veyrasub.exe was copied
     // over veyrasub-core.exe): that would recurse forever.
     if let Ok(current) = std::env::current_exe() {
-        let same = match (std::fs::canonicalize(&current), std::fs::canonicalize(&core)) {
+        let same = match (
+            std::fs::canonicalize(&current),
+            std::fs::canonicalize(&core),
+        ) {
             (Ok(a), Ok(b)) => a == b,
             _ => current == core,
         };
@@ -220,7 +242,10 @@ fn forward_to_core(args: &[OsString], core_override: Option<&Path>) -> i32 {
     match Command::new(&core).args(args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
-            report(&format!("veyrasub: 无法启动核心程序 {}：{err}", core.display()));
+            report(&format!(
+                "veyrasub: 无法启动核心程序 {}：{err}",
+                core.display()
+            ));
             1
         }
     }
@@ -229,7 +254,10 @@ fn forward_to_core(args: &[OsString], core_override: Option<&Path>) -> i32 {
 fn run() -> i32 {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match classify(&args) {
-        Launch::ForwardCore { args, core_override } => forward_to_core(&args, core_override.as_deref()),
+        Launch::ForwardCore {
+            args,
+            core_override,
+        } => forward_to_core(&args, core_override.as_deref()),
         Launch::Gui => {
             // The GUI parses `--gui`, `--app-dir`, `--config`, `--manifest`,
             // `--core`, `--verbose`/`-v` and ignores unknown tokens.
@@ -253,7 +281,10 @@ mod tests {
     }
 
     fn forwarded(args: &[&str]) -> Launch {
-        Launch::ForwardCore { args: os(args), core_override: None }
+        Launch::ForwardCore {
+            args: os(args),
+            core_override: None,
+        }
     }
 
     #[test]
@@ -261,7 +292,15 @@ mod tests {
         assert_eq!(classify(&[]), Launch::Gui);
         assert_eq!(classify(&os(&["--app-dir", "C:\\App"])), Launch::Gui);
         assert_eq!(classify(&os(&["--config", "cfg.json"])), Launch::Gui);
-        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--config=x.json", "--verbose"])), Launch::Gui);
+        assert_eq!(
+            classify(&os(&[
+                "--app-dir",
+                "C:\\App",
+                "--config=x.json",
+                "--verbose"
+            ])),
+            Launch::Gui
+        );
         assert_eq!(classify(&os(&["--verbose"])), Launch::Gui);
         assert_eq!(classify(&os(&["-v"])), Launch::Gui);
         assert_eq!(classify(&os(&["--gui"])), Launch::Gui);
@@ -270,10 +309,22 @@ mod tests {
 
     #[test]
     fn manifest_is_shared_with_the_gui() {
-        assert_eq!(classify(&os(&["--manifest", "m.json"])), forwarded(&["--manifest", "m.json"]));
-        assert_eq!(classify(&os(&["--manifest=m.json"])), forwarded(&["--manifest=m.json"]));
-        assert_eq!(classify(&os(&["--gui", "--manifest", "m.json"])), Launch::Gui);
-        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--manifest=m.json"])), Launch::Gui);
+        assert_eq!(
+            classify(&os(&["--manifest", "m.json"])),
+            forwarded(&["--manifest", "m.json"])
+        );
+        assert_eq!(
+            classify(&os(&["--manifest=m.json"])),
+            forwarded(&["--manifest=m.json"])
+        );
+        assert_eq!(
+            classify(&os(&["--gui", "--manifest", "m.json"])),
+            Launch::Gui
+        );
+        assert_eq!(
+            classify(&os(&["--app-dir", "C:\\App", "--manifest=m.json"])),
+            Launch::Gui
+        );
     }
 
     #[test]
@@ -292,21 +343,64 @@ mod tests {
             "-h",
         ] {
             let args = os(&[flag]);
-            assert_eq!(classify(&args), forwarded(&[flag]), "flag {flag} must forward to the core");
+            assert_eq!(
+                classify(&args),
+                forwarded(&[flag]),
+                "flag {flag} must forward to the core"
+            );
         }
         // Hard core flags win over --app-dir/--manifest/--device-id.
         let combo = os(&["--list-devices", "--manifest", "m.json"]);
-        assert_eq!(classify(&combo), forwarded(&["--list-devices", "--manifest", "m.json"]));
-        let combo = os(&["--app-dir", "C:\\App", "--demo", "--no-settings-server", "--no-capture", "--verbose"]);
-        assert_eq!(classify(&combo), forwarded(&["--app-dir", "C:\\App", "--demo", "--no-settings-server", "--no-capture", "--verbose"]));
+        assert_eq!(
+            classify(&combo),
+            forwarded(&["--list-devices", "--manifest", "m.json"])
+        );
+        let combo = os(&[
+            "--app-dir",
+            "C:\\App",
+            "--demo",
+            "--no-settings-server",
+            "--no-capture",
+            "--verbose",
+        ]);
+        assert_eq!(
+            classify(&combo),
+            forwarded(&[
+                "--app-dir",
+                "C:\\App",
+                "--demo",
+                "--no-settings-server",
+                "--no-capture",
+                "--verbose"
+            ])
+        );
         // --device-id/--device-label are shared (like --manifest):
         // with --app-dir or --config present ARCH_PLAN §1.1 rule 4 gives the
         // whole command line to the GUI; without them the core CLI is meant.
-        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--config", "c.json", "--device-id=device-label", "-v"])), Launch::Gui);
-        assert_eq!(classify(&os(&["--device-id=device-label", "-v"])), forwarded(&["--device-id=device-label", "-v"]));
-        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--device-label", "Speakers"])), Launch::Gui);
+        assert_eq!(
+            classify(&os(&[
+                "--app-dir",
+                "C:\\App",
+                "--config",
+                "c.json",
+                "--device-id=device-label",
+                "-v"
+            ])),
+            Launch::Gui
+        );
+        assert_eq!(
+            classify(&os(&["--device-id=device-label", "-v"])),
+            forwarded(&["--device-id=device-label", "-v"])
+        );
+        assert_eq!(
+            classify(&os(&["--app-dir", "C:\\App", "--device-label", "Speakers"])),
+            Launch::Gui
+        );
         let combo = os(&["--manifest", "m.json", "--device-label", "Speakers"]);
-        assert_eq!(classify(&combo), forwarded(&["--manifest", "m.json", "--device-label", "Speakers"]));
+        assert_eq!(
+            classify(&combo),
+            forwarded(&["--manifest", "m.json", "--device-label", "Speakers"])
+        );
     }
 
     #[test]
@@ -326,12 +420,18 @@ mod tests {
         let args = os(&["--demo", "--core", "--no-hotkeys"]);
         assert_eq!(
             classify(&args),
-            Launch::ForwardCore { args: os(&["--demo", "--no-hotkeys"]), core_override: None }
+            Launch::ForwardCore {
+                args: os(&["--demo", "--no-hotkeys"]),
+                core_override: None
+            }
         );
         let args = os(&["--core", "--version"]);
         assert_eq!(
             classify(&args),
-            Launch::ForwardCore { args: os(&["--version"]), core_override: None }
+            Launch::ForwardCore {
+                args: os(&["--version"]),
+                core_override: None
+            }
         );
         let args = os(&["--core", "C:\\tmp\\my-core.exe", "--list-devices"]);
         assert_eq!(
@@ -353,9 +453,16 @@ mod tests {
 
     #[test]
     fn core_exe_is_sibling_of_current_exe_by_default() {
-        let sibling = std::env::current_exe().unwrap().parent().unwrap().join(CORE_EXE_NAME);
+        let sibling = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(CORE_EXE_NAME);
         assert_eq!(core_executable(None), sibling);
-        assert_eq!(core_executable(Some(Path::new("x.exe"))), PathBuf::from("x.exe"));
+        assert_eq!(
+            core_executable(Some(Path::new("x.exe"))),
+            PathBuf::from("x.exe")
+        );
     }
 
     #[test]
@@ -363,7 +470,10 @@ mod tests {
         use std::fs;
         use std::time::{SystemTime, UNIX_EPOCH};
 
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let base = std::env::temp_dir().join(format!(
             "veyrasub-core-candidate-{}-{nanos}",
             std::process::id()
@@ -372,14 +482,26 @@ mod tests {
         fs::create_dir_all(root.join("bin")).unwrap();
 
         let sibling = root.join(CORE_EXE_NAME);
-        assert_eq!(core_candidate(&root), sibling, "missing cores fall back to the sibling path");
+        assert_eq!(
+            core_candidate(&root),
+            sibling,
+            "missing cores fall back to the sibling path"
+        );
 
         let bundled = root.join("bin").join(CORE_EXE_NAME);
         fs::write(&bundled, b"core").unwrap();
-        assert_eq!(core_candidate(&root), bundled, "release root layout: <root>\\bin\\veyrasub-core.exe");
+        assert_eq!(
+            core_candidate(&root),
+            bundled,
+            "release root layout: <root>\\bin\\veyrasub-core.exe"
+        );
 
         fs::write(&sibling, b"core").unwrap();
-        assert_eq!(core_candidate(&root), sibling, "development layout: sibling core wins");
+        assert_eq!(
+            core_candidate(&root),
+            sibling,
+            "development layout: sibling core wins"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -388,9 +510,24 @@ mod tests {
     fn shared_flags_stay_with_gui_when_mixed_with_verbose_only() {
         // `--verbose` is shared too: on its own it does not turn a bare
         // `--manifest` into a GUI launch, but with `--app-dir` it stays GUI.
-        assert_eq!(classify(&os(&["--verbose", "--manifest", "m.json"])), forwarded(&["--verbose", "--manifest", "m.json"]));
-        assert_eq!(classify(&os(&["--app-dir", "C:\\App", "--verbose", "--manifest", "m.json"])), Launch::Gui);
+        assert_eq!(
+            classify(&os(&["--verbose", "--manifest", "m.json"])),
+            forwarded(&["--verbose", "--manifest", "m.json"])
+        );
+        assert_eq!(
+            classify(&os(&[
+                "--app-dir",
+                "C:\\App",
+                "--verbose",
+                "--manifest",
+                "m.json"
+            ])),
+            Launch::Gui
+        );
         // Unknown tokens do not change a forwarding decision.
-        assert_eq!(classify(&os(&["--manifest", "m.json", "--future-flag"])), forwarded(&["--manifest", "m.json", "--future-flag"]));
+        assert_eq!(
+            classify(&os(&["--manifest", "m.json", "--future-flag"])),
+            forwarded(&["--manifest", "m.json", "--future-flag"])
+        );
     }
 }

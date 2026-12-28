@@ -712,6 +712,7 @@ fn clamp_all_geometry(cfg: &mut Config, wl: f32, hl: f32) {
 /// deltas from the gesture start; the original rectangle is `(x0,y0,w0,h0)`.
 /// All results are rounded logical integers, inside `wl × hl` and at least
 /// 200×100 (unless the work area itself is smaller).
+#[allow(clippy::too_many_arguments)] // gesture geometry scalars, shared by both GUIs
 fn drag_geometry(
     mode: DragMode,
     x0: f32,
@@ -1259,11 +1260,10 @@ fn update_drag(ed: &mut Editor, mx: f32, my: f32) -> bool {
         return false;
     };
     let s = ed.scale;
-    if !d.active {
-        if (mx - d.start_mx).abs() < 3.0 * s && (my - d.start_my).abs() < 3.0 * s {
+    if !d.active
+        && (mx - d.start_mx).abs() < 3.0 * s && (my - d.start_my).abs() < 3.0 * s {
             return false;
         }
-    }
     let wl = ed.cw / s;
     let hl = ed.ch / s;
     let dx = (mx - d.start_mx) / s;
@@ -1282,12 +1282,11 @@ fn update_drag(ed: &mut Editor, mx: f32, my: f32) -> bool {
 }
 
 fn toggle_pop(ed: &mut Editor, k: RegionKey, kind: PopKind) {
-    if let Some(p) = ed.popover {
-        if p.key == k && p.kind == kind {
+    if let Some(p) = ed.popover
+        && p.key == k && p.kind == kind {
             ed.popover = None;
             return;
         }
-    }
     let tg = toolbar_geom(ed, k);
     let anchor = match kind {
         PopKind::Bg => tg.bg,
@@ -1367,11 +1366,11 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
                             ed.draft.region_mut(k).color = TEXT_PALETTE[i].to_string();
                             ed.popover = None;
                         }
-                        Some(PopKind::Shadow) => {
-                            if ed.draft.region(k).shadow_enabled {
+                        Some(PopKind::Shadow)
+                            if ed.draft.region(k).shadow_enabled => {
                                 ed.draft.region_mut(k).shadow_color = SHADOW_PALETTE[i].to_string();
                             }
-                        }
+                        Some(PopKind::Shadow) => {}
                         None => {}
                     }
                 }
@@ -1418,11 +1417,10 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
                     ed.draft.delay_ms = (ed.draft.delay_ms + 50 * d).clamp(0, 2000);
                 }
                 BotCtl::Category(k) => {
-                    if !ed.categories_locked {
-                        if let Some(next) = toggled_kinds(&ed.draft, k) {
+                    if !ed.categories_locked
+                        && let Some(next) = toggled_kinds(&ed.draft, k) {
                             ed.draft.enabled_kinds = next;
                         }
-                    }
                 }
                 BotCtl::Preset(preset) => {
                     if !ed.categories_locked {
@@ -1449,11 +1447,9 @@ fn on_mouse_down(ed: &mut Editor, mx: f32, my: f32) -> Option<EditorOutcome> {
             if let Some(h) = hits
                 .iter()
                 .find(|h| matches!(h.act, Act::Pop(..)) && h.rect.contains(mx, my))
-            {
-                if !h.disabled {
+                && !h.disabled {
                     return dispatch(ed, &h.act);
                 }
-            }
             return None;
         }
         ed.popover = None;
@@ -1469,11 +1465,9 @@ fn on_mouse_down(ed: &mut Editor, mx: f32, my: f32) -> Option<EditorOutcome> {
         if let Some(h) = hits
             .iter()
             .find(|h| matches!(h.act, Act::Bottom(_)) && h.rect.contains(mx, my))
-        {
-            if !h.disabled {
+            && !h.disabled {
                 return dispatch(ed, &h.act);
             }
-        }
         return None;
     }
 
@@ -1483,11 +1477,9 @@ fn on_mouse_down(ed: &mut Editor, mx: f32, my: f32) -> Option<EditorOutcome> {
             if let Some(h) = hits
                 .iter()
                 .find(|h| matches!(h.act, Act::Toolbar(kk, _) if kk == k) && h.rect.contains(mx, my))
-            {
-                if !h.disabled {
+                && !h.disabled {
                     return dispatch(ed, &h.act);
                 }
-            }
             return None;
         }
     }
@@ -1515,7 +1507,7 @@ fn on_mouse_down(ed: &mut Editor, mx: f32, my: f32) -> Option<EditorOutcome> {
     None
 }
 
-fn toolbar_button_at<'a>(hits: &'a [Hit], selected: RegionKey, mx: f32, my: f32) -> Option<&'a Hit> {
+fn toolbar_button_at(hits: &[Hit], selected: RegionKey, mx: f32, my: f32) -> Option<&Hit> {
     for k in top_hit_order(selected) {
         if let Some(h) = hits
             .iter()

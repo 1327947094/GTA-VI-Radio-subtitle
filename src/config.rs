@@ -93,6 +93,7 @@ impl RegionKey {
     }
 
     /// Fixed top-level window title for this region.
+    #[allow(dead_code)] // Windows overlay + tests; mac GUI shares this module
     pub fn window_title(self) -> String {
         format!("VeyraSub Overlay · {}", self.key())
     }
@@ -100,6 +101,7 @@ impl RegionKey {
     /// Caption events are routed by `source_kind`: radio/podcast/mixed and
     /// unknown kinds share the talk region, while music, npc and police each
     /// own an independent region.
+    #[allow(dead_code)] // core bin + tests; GUI bins share this module
     pub fn from_source_kind(kind: &str) -> Self {
         match kind {
             "npc" => RegionKey::Npc,
@@ -208,7 +210,7 @@ impl RegionConfig {
         Self::styled(888.0, 340.0, 430.0, 145.0, 30.0, "#FFE4D6")
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // shared config API; used by tests and the GUI bin
     pub fn default_for(key: RegionKey) -> Self {
         match key {
             RegionKey::Talk => Self::talk_default(),
@@ -221,7 +223,7 @@ impl RegionConfig {
     /// Sanitize against this type's own default (talk). Region collections use
     /// `sanitize_against` so a broken music/npc value falls back to that
     /// region's default colour and geometry.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // shared config API; used by tests and the GUI bin
     pub fn sanitize(&mut self) {
         let defaults = Self::default();
         sanitize_region(self, &defaults);
@@ -248,7 +250,10 @@ fn finite_clamp(value: f32, default: f32, min: f32, max: f32) -> f32 {
 
 fn normalize_color(value: &str, default: &str) -> String {
     let trimmed = value.trim();
-    if trimmed.len() == 7 && trimmed.starts_with('#') && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
         format!("#{}", trimmed[1..].to_ascii_uppercase())
     } else {
         default.to_string()
@@ -263,18 +268,33 @@ fn sanitize_region(region: &mut RegionConfig, defaults: &RegionConfig) {
     region.font_size = finite_clamp(region.font_size, defaults.font_size, 16.0, 96.0);
     region.color = normalize_color(&region.color, &defaults.color);
     region.linger_ms = region.linger_ms.min(MAX_LINGER_MS);
-    region.background_color = normalize_color(&region.background_color, &DEFAULT_BACKGROUND_COLOR);
+    region.background_color = normalize_color(&region.background_color, DEFAULT_BACKGROUND_COLOR);
     region.background_opacity = finite_clamp(
         region.background_opacity,
         DEFAULT_BACKGROUND_OPACITY,
         0.0,
         1.0,
     );
-    region.shadow_color = normalize_color(&region.shadow_color, &DEFAULT_SHADOW_COLOR);
+    region.shadow_color = normalize_color(&region.shadow_color, DEFAULT_SHADOW_COLOR);
     region.shadow_opacity = finite_clamp(region.shadow_opacity, DEFAULT_SHADOW_OPACITY, 0.0, 1.0);
-    region.shadow_blur = finite_clamp(region.shadow_blur, DEFAULT_SHADOW_BLUR, MIN_SHADOW_BLUR, MAX_SHADOW_BLUR);
-    region.shadow_offset_x = finite_clamp(region.shadow_offset_x, DEFAULT_SHADOW_OFFSET_X, MIN_SHADOW_OFFSET, MAX_SHADOW_OFFSET);
-    region.shadow_offset_y = finite_clamp(region.shadow_offset_y, DEFAULT_SHADOW_OFFSET_Y, MIN_SHADOW_OFFSET, MAX_SHADOW_OFFSET);
+    region.shadow_blur = finite_clamp(
+        region.shadow_blur,
+        DEFAULT_SHADOW_BLUR,
+        MIN_SHADOW_BLUR,
+        MAX_SHADOW_BLUR,
+    );
+    region.shadow_offset_x = finite_clamp(
+        region.shadow_offset_x,
+        DEFAULT_SHADOW_OFFSET_X,
+        MIN_SHADOW_OFFSET,
+        MAX_SHADOW_OFFSET,
+    );
+    region.shadow_offset_y = finite_clamp(
+        region.shadow_offset_y,
+        DEFAULT_SHADOW_OFFSET_Y,
+        MIN_SHADOW_OFFSET,
+        MAX_SHADOW_OFFSET,
+    );
     region.lyric_lines = if region.lyric_lines == 0 {
         defaults.lyric_lines
     } else {
@@ -385,7 +405,9 @@ impl RawRegion {
             color: self.color.unwrap_or(defaults.color),
             linger_ms: self.linger_ms.unwrap_or(defaults.linger_ms),
             background_color: self.background_color.unwrap_or(defaults.background_color),
-            background_opacity: self.background_opacity.unwrap_or(defaults.background_opacity),
+            background_opacity: self
+                .background_opacity
+                .unwrap_or(defaults.background_opacity),
             shadow_enabled: self.shadow_enabled.unwrap_or(defaults.shadow_enabled),
             shadow_color: self.shadow_color.unwrap_or(defaults.shadow_color),
             shadow_opacity: self.shadow_opacity.unwrap_or(defaults.shadow_opacity),
@@ -419,25 +441,42 @@ impl<'de> Deserialize<'de> for RegionsConfig {
         // (field values by position); `regions: []` must be a 400 instead.
         let value = serde_json::Value::deserialize(deserializer)?;
         if !value.is_object() {
-            return Err(serde::de::Error::custom("regions 必须是一个对象（talk / music / npc / police）"));
+            return Err(serde::de::Error::custom(
+                "regions 必须是一个对象（talk / music / npc / police）",
+            ));
         }
         let raw: RawRegions = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
         Ok(Self {
-            talk: raw.talk.map(|r| r.with_defaults(RegionConfig::talk_default())).unwrap_or_else(RegionConfig::talk_default),
-            music: raw.music.map(|r| r.with_defaults(RegionConfig::music_default())).unwrap_or_else(RegionConfig::music_default),
-            npc: raw.npc.map(|r| r.with_defaults(RegionConfig::npc_default())).unwrap_or_else(RegionConfig::npc_default),
-            police: raw.police.map(|r| r.with_defaults(RegionConfig::police_default())).unwrap_or_else(RegionConfig::police_default),
+            talk: raw
+                .talk
+                .map(|r| r.with_defaults(RegionConfig::talk_default()))
+                .unwrap_or_else(RegionConfig::talk_default),
+            music: raw
+                .music
+                .map(|r| r.with_defaults(RegionConfig::music_default()))
+                .unwrap_or_else(RegionConfig::music_default),
+            npc: raw
+                .npc
+                .map(|r| r.with_defaults(RegionConfig::npc_default()))
+                .unwrap_or_else(RegionConfig::npc_default),
+            police: raw
+                .police
+                .map(|r| r.with_defaults(RegionConfig::police_default()))
+                .unwrap_or_else(RegionConfig::police_default),
         })
     }
 }
 
 /// Presets are derived from the saved categories so custom selections remain valid.
+/// Used by the GUI bin; the core bin shares this module but never reads it.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecognitionPreset {
     Music,
     Game,
 }
 
+#[allow(dead_code)] // GUI-bin only, see enum comment
 impl RecognitionPreset {
     pub fn label(self) -> &'static str {
         match self {
@@ -491,7 +530,10 @@ impl Default for Config {
             regions: RegionsConfig::default(),
             resource_dir: String::new(),
             performance: PerformanceSettings::default(),
-            enabled_kinds: DEFAULT_ENABLED_KINDS.iter().map(|kind| (*kind).to_string()).collect(),
+            enabled_kinds: DEFAULT_ENABLED_KINDS
+                .iter()
+                .map(|kind| (*kind).to_string())
+                .collect(),
         }
     }
 }
@@ -510,30 +552,30 @@ pub fn validate_wire(value: &serde_json::Value) -> std::result::Result<(), Strin
     let Some(obj) = value.as_object() else {
         return Err("配置必须是 JSON 对象".into());
     };
-    if let Some(v) = obj.get("opacity") {
-        if !v.is_number() {
-            return Err("opacity 必须是数字".into());
-        }
+    if let Some(v) = obj.get("opacity")
+        && !v.is_number()
+    {
+        return Err("opacity 必须是数字".into());
     }
-    if let Some(v) = obj.get("delay_ms") {
-        if !v.is_number() {
-            return Err("delay_ms 必须是数字".into());
-        }
+    if let Some(v) = obj.get("delay_ms")
+        && !v.is_number()
+    {
+        return Err("delay_ms 必须是数字".into());
     }
-    if let Some(v) = obj.get("visible") {
-        if !v.is_boolean() {
-            return Err("visible 必须是布尔值".into());
-        }
+    if let Some(v) = obj.get("visible")
+        && !v.is_boolean()
+    {
+        return Err("visible 必须是布尔值".into());
     }
-    if let Some(v) = obj.get("mode") {
-        if !v.is_string() {
-            return Err("mode 必须是字符串".into());
-        }
+    if let Some(v) = obj.get("mode")
+        && !v.is_string()
+    {
+        return Err("mode 必须是字符串".into());
     }
-    if let Some(v) = obj.get("resource_dir") {
-        if !v.is_string() {
-            return Err("resource_dir 必须是字符串".into());
-        }
+    if let Some(v) = obj.get("resource_dir")
+        && !v.is_string()
+    {
+        return Err("resource_dir 必须是字符串".into());
     }
     if obj.get("performance").is_some_and(|v| !v.is_object()) {
         return Err("performance 必须是对象".into());
@@ -559,7 +601,9 @@ pub fn validate_wire(value: &serde_json::Value) -> std::result::Result<(), Strin
             return Err("regions 必须是对象".into());
         };
         for key in ["talk", "music", "npc", "police"] {
-            let Some(region) = rmap.get(key) else { continue };
+            let Some(region) = rmap.get(key) else {
+                continue;
+            };
             let Some(rmap) = region.as_object() else {
                 return Err(format!("regions.{key} 必须是对象"));
             };
@@ -575,36 +619,39 @@ pub fn validate_wire(value: &serde_json::Value) -> std::result::Result<(), Strin
                 "shadow_offset_x",
                 "shadow_offset_y",
             ] {
-                if let Some(v) = rmap.get(field) {
-                    if !v.is_number() {
-                        return Err(format!("regions.{key}.{field} 必须是数字"));
-                    }
+                if let Some(v) = rmap.get(field)
+                    && !v.is_number()
+                {
+                    return Err(format!("regions.{key}.{field} 必须是数字"));
                 }
             }
             for field in ["color", "background_color", "shadow_color"] {
-                if let Some(v) = rmap.get(field) {
-                    if !v.is_string() {
-                        return Err(format!("regions.{key}.{field} 必须是字符串"));
-                    }
+                if let Some(v) = rmap.get(field)
+                    && !v.is_string()
+                {
+                    return Err(format!("regions.{key}.{field} 必须是字符串"));
                 }
             }
-            if let Some(v) = rmap.get("shadow_enabled") {
-                if !v.is_boolean() {
-                    return Err(format!("regions.{key}.shadow_enabled 必须是布尔值"));
-                }
+            if let Some(v) = rmap.get("shadow_enabled")
+                && !v.is_boolean()
+            {
+                return Err(format!("regions.{key}.shadow_enabled 必须是布尔值"));
             }
-            if let Some(v) = rmap.get("linger_ms") {
-                if v.as_u64().is_none_or(|value| value > u64::from(u32::MAX)) {
-                    return Err(format!("regions.{key}.linger_ms 必须是非负整数"));
-                }
+            if let Some(v) = rmap.get("linger_ms")
+                && v.as_u64().is_none_or(|value| value > u64::from(u32::MAX))
+            {
+                return Err(format!("regions.{key}.linger_ms 必须是非负整数"));
             }
-            if rmap.get("estimated_highlight").is_some_and(|v| !v.is_boolean()) {
+            if rmap
+                .get("estimated_highlight")
+                .is_some_and(|v| !v.is_boolean())
+            {
                 return Err(format!("regions.{key}.estimated_highlight 必须是布尔值"));
             }
-            if let Some(v) = rmap.get("lyric_lines") {
-                if v.as_u64().is_none_or(|value| value > u64::from(u32::MAX)) {
-                    return Err(format!("regions.{key}.lyric_lines 必须是非负整数"));
-                }
+            if let Some(v) = rmap.get("lyric_lines")
+                && v.as_u64().is_none_or(|value| value > u64::from(u32::MAX))
+            {
+                return Err(format!("regions.{key}.lyric_lines 必须是非负整数"));
             }
         }
     }
@@ -677,6 +724,7 @@ impl Config {
             .collect();
     }
 
+    #[allow(dead_code)] // GUI-bin only; core shares this module
     pub fn recognition_preset(&self) -> Option<RecognitionPreset> {
         [RecognitionPreset::Music, RecognitionPreset::Game]
             .into_iter()
@@ -699,7 +747,7 @@ impl Config {
         self.regions.get(key)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)] // used by the GUI bin and tests; core shares this module
     pub fn region_mut(&mut self, key: RegionKey) -> &mut RegionConfig {
         self.regions.get_mut(key)
     }
@@ -709,14 +757,19 @@ impl Config {
 #[cfg(not(target_os = "macos"))]
 pub fn default_app_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("veyrasub.exe"));
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     // Shipping layout: VeyraSub/bin/veyrasub.exe -> VeyraSub.
-    if dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
-        if let Some(parent) = dir.parent() {
-            if parent.join("runtime").is_dir() || parent.join("data").is_dir() {
-                return parent.to_path_buf();
-            }
-        }
+    if dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+        && let Some(parent) = dir.parent()
+        && (parent.join("runtime").is_dir() || parent.join("data").is_dir())
+    {
+        return parent.to_path_buf();
     }
     dir
 }
@@ -725,15 +778,16 @@ pub fn default_app_dir() -> PathBuf {
 /// 过滤清单都放这里；可用 `VEYRASUB_APP_DIR` 覆盖（测试隔离用）。
 #[cfg(target_os = "macos")]
 pub fn default_app_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("VEYRASUB_APP_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Some(dir) = std::env::var_os("VEYRASUB_APP_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
     match std::env::var_os("HOME") {
-        Some(home) if !home.is_empty() => {
-            PathBuf::from(home).join("Library").join("Application Support").join("VeyraSub")
-        }
+        Some(home) if !home.is_empty() => PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("VeyraSub"),
         _ => std::env::temp_dir().join("VeyraSub"),
     }
 }
@@ -744,8 +798,10 @@ pub fn load(path: &Path) -> Result<Config> {
         save(path, &cfg)?;
         return Ok(cfg);
     }
-    let text = fs::read_to_string(path).with_context(|| format!("读取配置失败：{}", path.display()))?;
-    let mut cfg: Config = serde_json::from_str(&text).with_context(|| format!("配置不是有效 JSON：{}", path.display()))?;
+    let text =
+        fs::read_to_string(path).with_context(|| format!("读取配置失败：{}", path.display()))?;
+    let mut cfg: Config = serde_json::from_str(&text)
+        .with_context(|| format!("配置不是有效 JSON：{}", path.display()))?;
     cfg.sanitize();
     Ok(cfg)
 }
@@ -779,22 +835,45 @@ mod tests {
         assert_eq!(cfg.regions.police, RegionConfig::police_default());
         assert_eq!(
             cfg.enabled_kinds,
-            vec!["radio".to_string(), "music".into(), "npc".into(), "police".into()]
+            vec![
+                "radio".to_string(),
+                "music".into(),
+                "npc".into(),
+                "police".into()
+            ]
         );
         assert_eq!(cfg.enabled_region_keys(), RegionKey::ALL.to_vec());
         // 0.2.1 geometry / font / text colour defaults are unchanged.
         assert_eq!(
-            (cfg.regions.talk.x, cfg.regions.talk.y, cfg.regions.talk.width, cfg.regions.talk.height, cfg.regions.talk.font_size),
+            (
+                cfg.regions.talk.x,
+                cfg.regions.talk.y,
+                cfg.regions.talk.width,
+                cfg.regions.talk.height,
+                cfg.regions.talk.font_size
+            ),
             (48.0, 500.0, 1270.0, 200.0, 32.0)
         );
         assert_eq!(cfg.regions.talk.color, "#FFFFFF");
         assert_eq!(
-            (cfg.regions.music.x, cfg.regions.music.y, cfg.regions.music.width, cfg.regions.music.height, cfg.regions.music.font_size),
+            (
+                cfg.regions.music.x,
+                cfg.regions.music.y,
+                cfg.regions.music.width,
+                cfg.regions.music.height,
+                cfg.regions.music.font_size
+            ),
             (48.0, 24.0, 1270.0, 300.0, 36.0)
         );
         assert_eq!(cfg.regions.music.color, "#FFE4A3");
         assert_eq!(
-            (cfg.regions.npc.x, cfg.regions.npc.y, cfg.regions.npc.width, cfg.regions.npc.height, cfg.regions.npc.font_size),
+            (
+                cfg.regions.npc.x,
+                cfg.regions.npc.y,
+                cfg.regions.npc.width,
+                cfg.regions.npc.height,
+                cfg.regions.npc.font_size
+            ),
             (48.0, 340.0, 820.0, 145.0, 30.0)
         );
         assert_eq!(cfg.regions.npc.color, "#DDF4FF");
@@ -811,7 +890,12 @@ mod tests {
         );
         assert_eq!(cfg.regions.police.color, "#FFE4D6");
         // Card/shadow style and linger defaults, identical for every region.
-        for region in [&cfg.regions.talk, &cfg.regions.music, &cfg.regions.npc, &cfg.regions.police] {
+        for region in [
+            &cfg.regions.talk,
+            &cfg.regions.music,
+            &cfg.regions.npc,
+            &cfg.regions.police,
+        ] {
             assert_eq!(region.linger_ms, 1_000);
             assert_eq!(region.background_color, "#0B0E17");
             assert_eq!(region.background_opacity, 0.76);
@@ -853,7 +937,12 @@ mod tests {
         // 0.5.0 legacy files without `police` get that region's default
         // geometry/colour, and every region defaults to linger 1000 ms.
         assert_eq!(cfg.regions.police, RegionConfig::police_default());
-        for region in [&cfg.regions.talk, &cfg.regions.music, &cfg.regions.npc, &cfg.regions.police] {
+        for region in [
+            &cfg.regions.talk,
+            &cfg.regions.music,
+            &cfg.regions.npc,
+            &cfg.regions.police,
+        ] {
             assert_eq!(region.linger_ms, 1_000);
         }
         // `RegionConfig` also deserialises on its own (GUI working copies):
@@ -1032,7 +1121,10 @@ mod tests {
             json!({"regions": {"talk": {"linger_ms": null}}}),
             json!({"regions": {"police": {"linger_ms": true}}}),
         ] {
-            assert!(serde_json::from_value::<Config>(bad.clone()).is_err(), "should reject {bad}");
+            assert!(
+                serde_json::from_value::<Config>(bad.clone()).is_err(),
+                "should reject {bad}"
+            );
         }
     }
 
@@ -1040,7 +1132,10 @@ mod tests {
     fn performance_defaults_and_roundtrip() {
         let mut cfg: Config = serde_json::from_str("{}").unwrap();
         assert!(!cfg.performance.monitor);
-        assert_eq!(cfg.performance.profile, veyra_dsp::native::Profile::Balanced);
+        assert_eq!(
+            cfg.performance.profile,
+            veyra_dsp::native::Profile::Balanced
+        );
         cfg.performance.monitor = true;
         cfg.performance.profile = veyra_dsp::native::Profile::Adaptive;
         let saved = serde_json::to_string(&cfg).unwrap();
@@ -1094,23 +1189,32 @@ mod tests {
         assert_eq!(cfg.regions.police.linger_ms, 999);
         assert_eq!(
             cfg.enabled_kinds,
-            vec!["radio".to_string(), "music".into(), "npc".into(), "police".into()],
+            vec![
+                "radio".to_string(),
+                "music".into(),
+                "npc".into(),
+                "police".into()
+            ],
             "empty enabled_kinds falls back to all four categories"
         );
         assert!(!cfg.visible);
         assert_eq!(cfg.resource_dir, "");
 
-        let mut low = Config::default();
-        low.opacity = 0.1;
-        low.delay_ms = 9000;
+        let mut low = Config {
+            opacity: 0.1,
+            delay_ms: 9000,
+            ..Config::default()
+        };
         low.sanitize();
         assert_eq!(low.opacity, 0.20);
         assert_eq!(low.delay_ms, 5000);
 
         // 0.3.0 widened the overall opacity floor from 0.25 to 0.20; values
         // just below the new floor still clamp up to it.
-        let mut floor = Config::default();
-        floor.opacity = 0.19;
+        let mut floor = Config {
+            opacity: 0.19,
+            ..Config::default()
+        };
         floor.sanitize();
         assert_eq!(floor.opacity, 0.20);
         floor.opacity = 0.20;
@@ -1125,8 +1229,10 @@ mod tests {
         let round: Config = serde_json::from_value(serde_json::to_value(&legacy).unwrap()).unwrap();
         assert_eq!(round, legacy);
 
-        let mut cfg = Config::default();
-        cfg.resource_dir = "  D:\\GameSub  ".into();
+        let mut cfg = Config {
+            resource_dir: "  D:\\GameSub  ".into(),
+            ..Config::default()
+        };
         cfg.sanitize();
         assert_eq!(cfg.resource_dir, "D:\\GameSub");
 
@@ -1208,7 +1314,9 @@ mod tests {
     fn wrong_json_types_fail_deserialization() {
         assert!(serde_json::from_value::<Config>(json!({"opacity": "high"})).is_err());
         assert!(serde_json::from_value::<Config>(json!({"regions": []})).is_err());
-        assert!(serde_json::from_value::<Config>(json!({"regions": {"talk": {"x": "left"}}})).is_err());
+        assert!(
+            serde_json::from_value::<Config>(json!({"regions": {"talk": {"x": "left"}}})).is_err()
+        );
         assert!(serde_json::from_value::<Config>(json!({"mode": "nope"})).is_err());
     }
 
@@ -1217,7 +1325,10 @@ mod tests {
         assert_eq!(RegionKey::Talk.window_title(), "VeyraSub Overlay · talk");
         assert_eq!(RegionKey::Music.window_title(), "VeyraSub Overlay · music");
         assert_eq!(RegionKey::Npc.window_title(), "VeyraSub Overlay · npc");
-        assert_eq!(RegionKey::Police.window_title(), "VeyraSub Overlay · police");
+        assert_eq!(
+            RegionKey::Police.window_title(),
+            "VeyraSub Overlay · police"
+        );
         assert_eq!(RegionKey::ALL.len(), 4);
         assert_eq!(
             RegionKey::ALL.map(RegionKey::kind_key),
@@ -1236,7 +1347,11 @@ mod tests {
                 "only the kind name shared with a JSON region key is accepted"
             );
         }
-        assert_eq!(RegionKey::from_kind_key("talk"), None, "JSON region key is not a kind key");
+        assert_eq!(
+            RegionKey::from_kind_key("talk"),
+            None,
+            "JSON region key is not a kind key"
+        );
         assert_eq!(RegionKey::from_kind_key("unknown"), None);
         assert_eq!(RegionKey::from_kind_key(""), None);
         assert_eq!(RegionKey::from_source_kind("radio"), RegionKey::Talk);
@@ -1253,14 +1368,16 @@ mod tests {
 
     #[test]
     fn enabled_kinds_sanitize_filters_dedupes_and_orders_canonically() {
-        let mut cfg = Config::default();
-        cfg.enabled_kinds = vec![
-            "police".into(),
-            "bogus".into(),
-            "radio".into(),
-            "police".into(),
-            "npc".into(),
-        ];
+        let mut cfg = Config {
+            enabled_kinds: vec![
+                "police".into(),
+                "bogus".into(),
+                "radio".into(),
+                "police".into(),
+                "npc".into(),
+            ],
+            ..Config::default()
+        };
         cfg.sanitize();
         assert_eq!(cfg.enabled_kinds, vec!["radio", "npc", "police"]);
         assert!(cfg.is_region_enabled(RegionKey::Talk));
@@ -1292,7 +1409,10 @@ mod tests {
         assert_eq!(cfg.enabled_kinds, vec!["radio", "music", "npc", "police"]);
         // Omitted from older files falls back to all four.
         let legacy: Config = serde_json::from_value(json!({"opacity": 0.9})).unwrap();
-        assert_eq!(legacy.enabled_kinds, vec!["radio", "music", "npc", "police"]);
+        assert_eq!(
+            legacy.enabled_kinds,
+            vec!["radio", "music", "npc", "police"]
+        );
 
         for bad in [
             json!({"enabled_kinds": "radio"}),
@@ -1309,10 +1429,14 @@ mod tests {
         // Duplicates pass wire validation (shape/values) and sanitize dedupes.
         assert!(validate_wire(&json!({"enabled_kinds": ["police", "police", "radio"]})).is_ok());
         let mut dup: Config =
-            serde_json::from_value(json!({"enabled_kinds": ["police", "police", "radio"]})).unwrap();
+            serde_json::from_value(json!({"enabled_kinds": ["police", "police", "radio"]}))
+                .unwrap();
         dup.sanitize();
         assert_eq!(dup.enabled_kinds, vec!["radio", "police"]);
-        assert_eq!(dup.enabled_region_keys(), vec![RegionKey::Talk, RegionKey::Police]);
+        assert_eq!(
+            dup.enabled_region_keys(),
+            vec![RegionKey::Talk, RegionKey::Police]
+        );
     }
 
     #[test]
@@ -1334,7 +1458,8 @@ mod tests {
         assert_eq!(back, cfg);
         // A partial police update keeps the remaining police defaults.
         let partial: Config =
-            serde_json::from_value(json!({"regions": {"police": {"x": 100, "linger_ms": 3000}}})).unwrap();
+            serde_json::from_value(json!({"regions": {"police": {"x": 100, "linger_ms": 3000}}}))
+                .unwrap();
         assert_eq!(partial.regions.police.x, 100.0);
         assert_eq!(partial.regions.police.y, 340.0);
         assert_eq!(partial.regions.police.width, 430.0);
@@ -1346,10 +1471,22 @@ mod tests {
 
     #[test]
     fn mode_wire_names_match_settings_page() {
-        assert_eq!(serde_json::to_string(&CaptionMode::ZhOnly).unwrap(), "\"zh_only\"");
-        assert_eq!(serde_json::to_string(&CaptionMode::ZhPriority).unwrap(), "\"zh_priority\"");
-        assert_eq!(serde_json::to_string(&CaptionMode::SourceOnly).unwrap(), "\"source_only\"");
-        assert_eq!(serde_json::to_string(&CaptionMode::Bilingual).unwrap(), "\"bilingual\"");
+        assert_eq!(
+            serde_json::to_string(&CaptionMode::ZhOnly).unwrap(),
+            "\"zh_only\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CaptionMode::ZhPriority).unwrap(),
+            "\"zh_priority\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CaptionMode::SourceOnly).unwrap(),
+            "\"source_only\""
+        );
+        assert_eq!(
+            serde_json::to_string(&CaptionMode::Bilingual).unwrap(),
+            "\"bilingual\""
+        );
     }
 
     #[test]

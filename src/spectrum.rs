@@ -14,7 +14,7 @@ struct Plan {
 // checks without changing the butterfly order used by existing fingerprints.
 #[inline(always)]
 fn stage<const WIDTH: usize>(a: &mut [Complex; N], plan: &Plan) {
-    for block in a.chunks_exact_mut(WIDTH) {
+    for block in a.as_chunks_mut::<WIDTH>().0 {
         let (lo, hi) = block.split_at_mut(WIDTH / 2);
         for (i, (p, q)) in lo.iter_mut().zip(hi).enumerate() {
             let (c, s) = plan.roots[i * (N / WIDTH)];
@@ -228,7 +228,8 @@ fn sparse_mask(
             let mut n = 0;
             for (f, &t) in threshold.iter().enumerate() {
                 let i = f * cols + col;
-                if s[i] > t && (f == 0 || s[i] >= s[i - cols])
+                if s[i] > t
+                    && (f == 0 || s[i] >= s[i - cols])
                     && (f + 1 == rows || s[i] > s[i + cols])
                 {
                     candidates[n] = f as u8;
@@ -237,7 +238,11 @@ fn sparse_mask(
             }
             candidates[..n].sort_unstable_by(|&a, &b| {
                 let (left, right) = (s[b as usize * cols + col], s[a as usize * cols + col]);
-                if left == right { b.cmp(&a) } else { left.total_cmp(&right) }
+                if left == right {
+                    b.cmp(&a)
+                } else {
+                    left.total_cmp(&right)
+                }
             });
             let keep = n.min(5);
             peaks[col].bins[..keep].copy_from_slice(&candidates[..keep]);
@@ -270,10 +275,12 @@ fn sparse_mask(
 fn sparse_mask_matches_dense_with_ties_and_boundary_bins() {
     for (rows, cols) in [(1usize, 1usize), (6, 8), (23, 57), (256, 103)] {
         let mut x = 17u32;
-        let mut s: Vec<_> = (0..rows * cols).map(|_| {
-            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
-            ((x >> 27) as f64 - 10.) / 4.
-        }).collect();
+        let mut s: Vec<_> = (0..rows * cols)
+            .map(|_| {
+                x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((x >> 27) as f64 - 10.) / 4.
+            })
+            .collect();
         s[rows * cols - 1] = 20.;
         let g: Vec<_> = (0..=2 * rows)
             .map(|i| (-0.04 * (i.abs_diff(rows) as f64).powi(2)).exp())
@@ -284,8 +291,15 @@ fn sparse_mask_matches_dense_with_ties_and_boundary_bins() {
             let mut initial = vec![if reverse { 0.75 } else { 0. }; rows];
             let status = unsafe {
                 gs_peak_prune(
-                    rows as u32, cols as u32, s.as_ptr(), initial.as_ptr(), g.as_ptr(),
-                    0.94, 5, reverse as u32, dense.as_mut_ptr(),
+                    rows as u32,
+                    cols as u32,
+                    s.as_ptr(),
+                    initial.as_ptr(),
+                    g.as_ptr(),
+                    0.94,
+                    5,
+                    reverse as u32,
+                    dense.as_mut_ptr(),
                 )
             };
             assert_eq!(status, 0);
@@ -329,8 +343,16 @@ pub unsafe extern "C" fn veyra_peak_points_v1(
     }
     let s = unsafe { slice::from_raw_parts(input, len) };
     let g = unsafe { slice::from_raw_parts(basis, 2 * r + 1) };
-    let mut sparse = if quota == 5 { vec![Peaks::default(); c] } else { Vec::new() };
-    let mut peaks = if sparse.is_empty() { vec![0.; len] } else { Vec::new() };
+    let mut sparse = if quota == 5 {
+        vec![Peaks::default(); c]
+    } else {
+        Vec::new()
+    };
+    let mut peaks = if sparse.is_empty() {
+        vec![0.; len]
+    } else {
+        Vec::new()
+    };
     let mut values = vec![0.; r];
     let mut initial = vec![0_f64; r];
     for reverse in 0..=1 {

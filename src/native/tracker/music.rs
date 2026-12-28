@@ -199,8 +199,7 @@ impl Music {
                 self.strong = 0;
             }
             self.strong = if tr.line.support.as_ref().is_some_and(|m| {
-                m.candidate.votes >= 3 * c.min_votes
-                    && m.candidate.votes >= 2 * m.runner_up
+                m.candidate.votes >= 3 * c.min_votes && m.candidate.votes >= 2 * m.runner_up
             }) {
                 (self.strong + 1).min(2)
             } else {

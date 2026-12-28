@@ -49,7 +49,12 @@ pub(super) fn peaks(
             return Err("band onset failed".into());
         }
     }
-    for (i, row) in s.chunks_exact_mut(cols).enumerate().take(edges[4]).skip(edges[0]) {
+    for (i, row) in s
+        .chunks_exact_mut(cols)
+        .enumerate()
+        .take(edges[4])
+        .skip(edges[0])
+    {
         let hz = (i * RATE) as f64 / 512.;
         let gain = 0.65 * ((hz - 180.) / 220.).min((3800. - hz) / 500.).clamp(0., 1.);
         for v in row {

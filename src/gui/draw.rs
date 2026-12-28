@@ -6,29 +6,28 @@
 //! repaints only on state or hover changes, so this stays cheap and keeps the
 //! code free of resource lifetime bookkeeping.
 
-use windows::core::w;
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_RECT_F,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1HwndRenderTarget, ID2D1StrokeStyle, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINE_JOIN_ROUND,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
-    D2D1_LINE_JOIN_ROUND,
+    D2D1_ROUNDED_RECT, ID2D1HwndRenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteFactory, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, IDWriteFactory,
 };
+use windows::core::w;
 use windows_numerics::Vector2;
 
 pub const ALIGN_LEFT: DWRITE_TEXT_ALIGNMENT = DWRITE_TEXT_ALIGNMENT_LEADING;
-pub const ALIGN_CENTER: DWRITE_TEXT_ALIGNMENT = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
-pub const ALIGN_RIGHT: DWRITE_TEXT_ALIGNMENT = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING;
+pub const ALIGN_CENTER: DWRITE_TEXT_ALIGNMENT =
+    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER;
+pub const ALIGN_RIGHT: DWRITE_TEXT_ALIGNMENT =
+    windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_TRAILING;
 
 /// A DirectWrite font request: size in physical pixels + weight.
 #[derive(Clone, Copy, Debug)]
@@ -38,15 +37,25 @@ pub struct Font {
 }
 
 pub const fn reg(size: f32) -> Font {
-    Font { size, weight: DWRITE_FONT_WEIGHT_NORMAL }
+    Font {
+        size,
+        weight: DWRITE_FONT_WEIGHT_NORMAL,
+    }
 }
 pub const fn bold(size: f32) -> Font {
-    Font { size, weight: DWRITE_FONT_WEIGHT_BOLD }
+    Font {
+        size,
+        weight: DWRITE_FONT_WEIGHT_BOLD,
+    }
 }
 /// 600 weight as specified by the UX table. Microsoft YaHei UI falls back to
 /// its Bold face through DirectWrite's weight matching when 600 is absent.
+#[allow(dead_code)] // mirrors the macOS draw API; unused on Windows today
 pub const fn semi(size: f32) -> Font {
-    Font { size, weight: DWRITE_FONT_WEIGHT_SEMI_BOLD }
+    Font {
+        size,
+        weight: DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    }
 }
 #[allow(dead_code)]
 pub const fn weight(size: f32, weight: DWRITE_FONT_WEIGHT) -> Font {
@@ -55,22 +64,37 @@ pub const fn weight(size: f32, weight: DWRITE_FONT_WEIGHT) -> Font {
 
 pub fn rrect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT {
-        rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h },
+        rect: D2D_RECT_F {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        },
         radiusX: radius,
         radiusY: radius,
     }
 }
 
 pub fn rectf(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
-    D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }
+    D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
 }
 
-fn solid(rt: &ID2D1HwndRenderTarget, color: D2D1_COLOR_F) -> Option<windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush> {
+fn solid(
+    rt: &ID2D1HwndRenderTarget,
+    color: D2D1_COLOR_F,
+) -> Option<windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush> {
     unsafe { rt.CreateSolidColorBrush(&color, None).ok() }
 }
 
 /// Create the round-cap/round-join stroke style used for every icon stroke.
-pub fn make_round_stroke(d2d: &windows::Win32::Graphics::Direct2D::ID2D1Factory) -> Option<ID2D1StrokeStyle> {
+pub fn make_round_stroke(
+    d2d: &windows::Win32::Graphics::Direct2D::ID2D1Factory,
+) -> Option<ID2D1StrokeStyle> {
     let props = windows::Win32::Graphics::Direct2D::D2D1_STROKE_STYLE_PROPERTIES {
         startCap: D2D1_CAP_STYLE_ROUND,
         endCap: D2D1_CAP_STYLE_ROUND,
@@ -85,7 +109,7 @@ pub fn make_round_stroke(d2d: &windows::Win32::Graphics::Direct2D::ID2D1Factory)
 
 pub fn clear(rt: &ID2D1HwndRenderTarget, color: D2D1_COLOR_F) {
     unsafe {
-        let _ = rt.Clear(Some(&color));
+        rt.Clear(Some(&color));
     }
 }
 
@@ -101,7 +125,15 @@ pub fn fill_rect(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, col
     }
 }
 
-pub fn fill_rr(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, radius: f32, color: D2D1_COLOR_F) {
+pub fn fill_rr(
+    rt: &ID2D1HwndRenderTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    color: D2D1_COLOR_F,
+) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -113,7 +145,17 @@ pub fn fill_rr(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, radiu
     }
 }
 
-pub fn stroke_rr(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, radius: f32, color: D2D1_COLOR_F, width: f32) {
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn stroke_rr(
+    rt: &ID2D1HwndRenderTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    color: D2D1_COLOR_F,
+    width: f32,
+) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -125,12 +167,23 @@ pub fn stroke_rr(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, rad
     }
 }
 
-pub fn fill_ellipse(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, rx: f32, ry: f32, color: D2D1_COLOR_F) {
+pub fn fill_ellipse(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    color: D2D1_COLOR_F,
+) {
     if rx <= 0.0 || ry <= 0.0 {
         return;
     }
     if let Some(b) = solid(rt, color) {
-        let e = D2D1_ELLIPSE { point: Vector2::new(cx, cy), radiusX: rx, radiusY: ry };
+        let e = D2D1_ELLIPSE {
+            point: Vector2::new(cx, cy),
+            radiusX: rx,
+            radiusY: ry,
+        };
         unsafe {
             rt.FillEllipse(&e, &b);
         }
@@ -141,9 +194,21 @@ pub fn fill_circle(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, r: f32, color: 
     fill_ellipse(rt, cx, cy, r, r, color);
 }
 
-pub fn stroke_circle(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, r: f32, color: D2D1_COLOR_F, width: f32, stroke: &ID2D1StrokeStyle) {
+pub fn stroke_circle(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    color: D2D1_COLOR_F,
+    width: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     if let Some(b) = solid(rt, color) {
-        let e = D2D1_ELLIPSE { point: Vector2::new(cx, cy), radiusX: r, radiusY: r };
+        let e = D2D1_ELLIPSE {
+            point: Vector2::new(cx, cy),
+            radiusX: r,
+            radiusY: r,
+        };
         unsafe {
             rt.DrawEllipse(&e, &b, width, Some(stroke));
         }
@@ -151,12 +216,23 @@ pub fn stroke_circle(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, r: f32, color
 }
 
 /// Filled triangle built from a path geometry (play icon, alert badge).
-pub fn fill_triangle(rt: &ID2D1HwndRenderTarget, d2d: &windows::Win32::Graphics::Direct2D::ID2D1Factory, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: D2D1_COLOR_F) {
+pub fn fill_triangle(
+    rt: &ID2D1HwndRenderTarget,
+    d2d: &windows::Win32::Graphics::Direct2D::ID2D1Factory,
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    color: D2D1_COLOR_F,
+) {
     use windows::Win32::Graphics::Direct2D::Common::{
         D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING,
     };
-    let Ok(geom) = (unsafe { d2d.CreatePathGeometry() }) else { return };
-    let Ok(sink) = (unsafe { geom.Open() }) else { return };
+    let Ok(geom) = (unsafe { d2d.CreatePathGeometry() }) else {
+        return;
+    };
+    let Ok(sink) = (unsafe { geom.Open() }) else {
+        return;
+    };
     unsafe {
         sink.SetFillMode(D2D1_FILL_MODE_WINDING);
         sink.BeginFigure(Vector2::new(a.0, a.1), D2D1_FIGURE_BEGIN_FILLED);
@@ -167,35 +243,71 @@ pub fn fill_triangle(rt: &ID2D1HwndRenderTarget, d2d: &windows::Win32::Graphics:
     }
     if let Some(b) = solid(rt, color) {
         unsafe {
-            let _ = rt.FillGeometry(&geom, &b, None);
+            rt.FillGeometry(&geom, &b, None);
         }
     }
 }
 
-pub fn line(rt: &ID2D1HwndRenderTarget, x1: f32, y1: f32, x2: f32, y2: f32, color: D2D1_COLOR_F, width: f32, stroke: &ID2D1StrokeStyle) {
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn line(
+    rt: &ID2D1HwndRenderTarget,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    color: D2D1_COLOR_F,
+    width: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     if let Some(b) = solid(rt, color) {
         unsafe {
-            rt.DrawLine(Vector2::new(x1, y1), Vector2::new(x2, y2), &b, width, Some(stroke));
+            rt.DrawLine(
+                Vector2::new(x1, y1),
+                Vector2::new(x2, y2),
+                &b,
+                width,
+                Some(stroke),
+            );
         }
     }
 }
 
 /// Draw a connected polyline; each segment carries round caps so corners are
 /// softened without needing a geometry sink.
-pub fn polyline(rt: &ID2D1HwndRenderTarget, pts: &[(f32, f32)], color: D2D1_COLOR_F, width: f32, stroke: &ID2D1StrokeStyle) {
+pub fn polyline(
+    rt: &ID2D1HwndRenderTarget,
+    pts: &[(f32, f32)],
+    color: D2D1_COLOR_F,
+    width: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     if pts.len() < 2 {
         return;
     }
     if let Some(b) = solid(rt, color) {
         for pair in pts.windows(2) {
             unsafe {
-                rt.DrawLine(Vector2::new(pair[0].0, pair[0].1), Vector2::new(pair[1].0, pair[1].1), &b, width, Some(stroke));
+                rt.DrawLine(
+                    Vector2::new(pair[0].0, pair[0].1),
+                    Vector2::new(pair[1].0, pair[1].1),
+                    &b,
+                    width,
+                    Some(stroke),
+                );
             }
         }
     }
 }
 
-pub fn arc_points(cx: f32, cy: f32, rx: f32, ry: f32, start_deg: f32, sweep_deg: f32, segments: usize) -> Vec<(f32, f32)> {
+pub fn arc_points(
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    start_deg: f32,
+    sweep_deg: f32,
+    segments: usize,
+) -> Vec<(f32, f32)> {
     let n = segments.max(2);
     let mut pts = Vec::with_capacity(n + 1);
     let start = start_deg.to_radians();
@@ -207,27 +319,87 @@ pub fn arc_points(cx: f32, cy: f32, rx: f32, ry: f32, start_deg: f32, sweep_deg:
     pts
 }
 
-pub fn round_cap_line(rt: &ID2D1HwndRenderTarget, x1: f32, y1: f32, x2: f32, y2: f32, color: D2D1_COLOR_F, width: f32, stroke: &ID2D1StrokeStyle) {
+#[allow(dead_code, clippy::too_many_arguments)] // mirrors macOS draw API; unused on Windows
+pub fn round_cap_line(
+    rt: &ID2D1HwndRenderTarget,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    color: D2D1_COLOR_F,
+    width: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     line(rt, x1, y1, x2, y2, color, width, stroke);
 }
 
-pub fn fill_linear_rect(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, start: (f32, f32), end: (f32, f32), stops: &[(f32, D2D1_COLOR_F)]) {
-    let gs: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: *c }).collect();
-    let coll = unsafe { rt.CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) };
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn fill_linear_rect(
+    rt: &ID2D1HwndRenderTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    start: (f32, f32),
+    end: (f32, f32),
+    stops: &[(f32, D2D1_COLOR_F)],
+) {
+    let gs: Vec<D2D1_GRADIENT_STOP> = stops
+        .iter()
+        .map(|(p, c)| D2D1_GRADIENT_STOP {
+            position: *p,
+            color: *c,
+        })
+        .collect();
+    let coll =
+        unsafe { rt.CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) };
     let Ok(coll) = coll else { return };
-    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2::new(start.0, start.1), endPoint: Vector2::new(end.0, end.1) };
-    let Ok(brush) = (unsafe { rt.CreateLinearGradientBrush(&props, None, &coll) }) else { return };
+    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: Vector2::new(start.0, start.1),
+        endPoint: Vector2::new(end.0, end.1),
+    };
+    let Ok(brush) = (unsafe { rt.CreateLinearGradientBrush(&props, None, &coll) }) else {
+        return;
+    };
     let r = rectf(x, y, w, h);
     unsafe {
         rt.FillRectangle(&r, &brush);
     }
 }
 
-pub fn fill_linear_rr(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32, radius: f32, top: D2D1_COLOR_F, bottom: D2D1_COLOR_F) {
-    let gs = [D2D1_GRADIENT_STOP { position: 0.0, color: top }, D2D1_GRADIENT_STOP { position: 1.0, color: bottom }];
-    let Ok(coll) = (unsafe { rt.CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }) else { return };
-    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2::new(x + w / 2.0, y), endPoint: Vector2::new(x + w / 2.0, y + h) };
-    let Ok(brush) = (unsafe { rt.CreateLinearGradientBrush(&props, None, &coll) }) else { return };
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+pub fn fill_linear_rr(
+    rt: &ID2D1HwndRenderTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    top: D2D1_COLOR_F,
+    bottom: D2D1_COLOR_F,
+) {
+    let gs = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: top,
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: bottom,
+        },
+    ];
+    let Ok(coll) =
+        (unsafe { rt.CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) })
+    else {
+        return;
+    };
+    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: Vector2::new(x + w / 2.0, y),
+        endPoint: Vector2::new(x + w / 2.0, y + h),
+    };
+    let Ok(brush) = (unsafe { rt.CreateLinearGradientBrush(&props, None, &coll) }) else {
+        return;
+    };
     let r = rrect(x, y, w, h, radius);
     unsafe {
         rt.FillRoundedRectangle(&r, &brush);
@@ -235,18 +407,56 @@ pub fn fill_linear_rr(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, w: f32, h: f32
 }
 
 /// Radial glow with an elliptical falloff (used for the two ambient lights).
-pub fn radial_glow(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, rx: f32, ry: f32, center: D2D1_COLOR_F, edge: D2D1_COLOR_F) {
-    let gs = [D2D1_GRADIENT_STOP { position: 0.0, color: center }, D2D1_GRADIENT_STOP { position: 1.0, color: edge }];
-    let Ok(coll) = (unsafe { rt.CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }) else { return };
-    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2::new(cx, cy), gradientOriginOffset: Vector2::new(0.0, 0.0), radiusX: rx, radiusY: ry };
-    let Ok(brush) = (unsafe { rt.CreateRadialGradientBrush(&props, None, &coll) }) else { return };
-    let e = D2D1_ELLIPSE { point: Vector2::new(cx, cy), radiusX: rx, radiusY: ry };
+pub fn radial_glow(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    center: D2D1_COLOR_F,
+    edge: D2D1_COLOR_F,
+) {
+    let gs = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: center,
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: edge,
+        },
+    ];
+    let Ok(coll) =
+        (unsafe { rt.CreateGradientStopCollection(&gs, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) })
+    else {
+        return;
+    };
+    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+        center: Vector2::new(cx, cy),
+        gradientOriginOffset: Vector2::new(0.0, 0.0),
+        radiusX: rx,
+        radiusY: ry,
+    };
+    let Ok(brush) = (unsafe { rt.CreateRadialGradientBrush(&props, None, &coll) }) else {
+        return;
+    };
+    let e = D2D1_ELLIPSE {
+        point: Vector2::new(cx, cy),
+        radiusX: rx,
+        radiusY: ry,
+    };
     unsafe {
         rt.FillEllipse(&e, &brush);
     }
 }
 
-fn text_format(dwrite: &IDWriteFactory, font: Font, align: DWRITE_TEXT_ALIGNMENT, vcenter: bool, wrap: bool) -> Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
+fn text_format(
+    dwrite: &IDWriteFactory,
+    font: Font,
+    align: DWRITE_TEXT_ALIGNMENT,
+    vcenter: bool,
+    wrap: bool,
+) -> Option<windows::Win32::Graphics::DirectWrite::IDWriteTextFormat> {
     let fmt = unsafe {
         dwrite.CreateTextFormat(
             w!("Microsoft YaHei UI"),
@@ -261,8 +471,16 @@ fn text_format(dwrite: &IDWriteFactory, font: Font, align: DWRITE_TEXT_ALIGNMENT
     .ok()?;
     unsafe {
         let _ = fmt.SetTextAlignment(align);
-        let _ = fmt.SetParagraphAlignment(if vcenter { DWRITE_PARAGRAPH_ALIGNMENT_CENTER } else { DWRITE_PARAGRAPH_ALIGNMENT_NEAR });
-        let _ = fmt.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        let _ = fmt.SetParagraphAlignment(if vcenter {
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER
+        } else {
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR
+        });
+        let _ = fmt.SetWordWrapping(if wrap {
+            DWRITE_WORD_WRAPPING_WRAP
+        } else {
+            DWRITE_WORD_WRAPPING_NO_WRAP
+        });
     }
     Some(fmt)
 }
@@ -270,31 +488,74 @@ fn text_format(dwrite: &IDWriteFactory, font: Font, align: DWRITE_TEXT_ALIGNMENT
 /// Draw one (non-wrapped) text run inside `x,y,w,h`. Horizontal alignment is
 /// explicit; `vcenter` maps to paragraph alignment CENTER vs NEAR.
 #[allow(clippy::too_many_arguments)]
-pub fn draw_text(rt: &ID2D1HwndRenderTarget, dwrite: &IDWriteFactory, text: &str, x: f32, y: f32, w: f32, h: f32, font: Font, color: D2D1_COLOR_F, align: DWRITE_TEXT_ALIGNMENT, vcenter: bool) {
+pub fn draw_text(
+    rt: &ID2D1HwndRenderTarget,
+    dwrite: &IDWriteFactory,
+    text: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font: Font,
+    color: D2D1_COLOR_F,
+    align: DWRITE_TEXT_ALIGNMENT,
+    vcenter: bool,
+) {
     if text.is_empty() || w <= 0.0 || h <= 0.0 {
         return;
     }
-    let Some(fmt) = text_format(dwrite, font, align, vcenter, false) else { return };
+    let Some(fmt) = text_format(dwrite, font, align, vcenter, false) else {
+        return;
+    };
     let Some(b) = solid(rt, color) else { return };
     let wide: Vec<u16> = text.encode_utf16().collect();
     let rect = rectf(x, y, w, h);
     unsafe {
-        let _ = rt.DrawText(&wide, &fmt, &rect, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        rt.DrawText(
+            &wide,
+            &fmt,
+            &rect,
+            &b,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
     }
 }
 
 /// Wrapped text block (used for small empty-state messages in the dropdown).
 #[allow(clippy::too_many_arguments)]
-pub fn draw_text_wrap(rt: &ID2D1HwndRenderTarget, dwrite: &IDWriteFactory, text: &str, x: f32, y: f32, w: f32, h: f32, font: Font, color: D2D1_COLOR_F, align: DWRITE_TEXT_ALIGNMENT, vcenter: bool) {
+#[allow(dead_code)] // mirrors the macOS draw API; unused on Windows today
+pub fn draw_text_wrap(
+    rt: &ID2D1HwndRenderTarget,
+    dwrite: &IDWriteFactory,
+    text: &str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    font: Font,
+    color: D2D1_COLOR_F,
+    align: DWRITE_TEXT_ALIGNMENT,
+    vcenter: bool,
+) {
     if text.is_empty() || w <= 0.0 || h <= 0.0 {
         return;
     }
-    let Some(fmt) = text_format(dwrite, font, align, vcenter, true) else { return };
+    let Some(fmt) = text_format(dwrite, font, align, vcenter, true) else {
+        return;
+    };
     let Some(b) = solid(rt, color) else { return };
     let wide: Vec<u16> = text.encode_utf16().collect();
     let rect = rectf(x, y, w, h);
     unsafe {
-        let _ = rt.DrawText(&wide, &fmt, &rect, &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        rt.DrawText(
+            &wide,
+            &fmt,
+            &rect,
+            &b,
+            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
     }
 }
 
@@ -303,9 +564,15 @@ pub fn measure(dwrite: &IDWriteFactory, text: &str, font: Font) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let Some(fmt) = text_format(dwrite, font, DWRITE_TEXT_ALIGNMENT_LEADING, false, false) else { return 0.0 };
+    let Some(fmt) = text_format(dwrite, font, DWRITE_TEXT_ALIGNMENT_LEADING, false, false) else {
+        return 0.0;
+    };
     let wide: Vec<u16> = text.encode_utf16().collect();
-    let Ok(layout) = (unsafe { dwrite.CreateTextLayout(&wide, &fmt, 4096.0, font.size * 3.0 + 8.0) }) else { return 0.0 };
+    let Ok(layout) =
+        (unsafe { dwrite.CreateTextLayout(&wide, &fmt, 4096.0, font.size * 3.0 + 8.0) })
+    else {
+        return 0.0;
+    };
     let mut metrics = DWRITE_TEXT_METRICS::default();
     if unsafe { layout.GetMetrics(&mut metrics) }.is_err() {
         return 0.0;

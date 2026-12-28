@@ -8,12 +8,22 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 /// Build an sRGB colour from 0-255 channels and a 0.0-1.0 alpha.
 pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a }
+    D2D1_COLOR_F {
+        r: r as f32 / 255.0,
+        g: g as f32 / 255.0,
+        b: b as f32 / 255.0,
+        a,
+    }
 }
 
 /// Replace the alpha of a colour.
 pub const fn with_a(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a }
+    D2D1_COLOR_F {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+        a,
+    }
 }
 
 /// Linear mix of two colours (`t` = 0 gives `a`, `t` = 1 gives `b`).
@@ -27,6 +37,7 @@ pub const fn mix(a: D2D1_COLOR_F, b: D2D1_COLOR_F, t: f32) -> D2D1_COLOR_F {
 }
 
 pub const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
+#[allow(dead_code)] // palette parity with the macOS theme
 pub const BLACK: D2D1_COLOR_F = rgba(0, 0, 0, 1.0);
 
 /// `#FFFFFF / alpha%` helper.
@@ -67,6 +78,7 @@ pub const H1_AMBER: D2D1_COLOR_F = rgba(0xFF, 0xD5, 0x90, 1.0);
 // --- brand / state --------------------------------------------------------
 pub const AMBER: D2D1_COLOR_F = rgba(0xFF, 0xC1, 0x5A, 1.0);
 pub const AMBER_HOVER: D2D1_COLOR_F = rgba(0xFF, 0xD2, 0x7D, 1.0);
+#[allow(dead_code)] // palette parity with the macOS theme
 pub const AMBER_PRESSED: D2D1_COLOR_F = rgba(0xF0, 0xB3, 0x4B, 1.0);
 pub const AMBER_GRAD_TOP: D2D1_COLOR_F = rgba(0xFF, 0xD2, 0x7D, 1.0);
 pub const AMBER_GRAD_BOTTOM: D2D1_COLOR_F = rgba(0xFF, 0xB8, 0x4D, 1.0);
@@ -79,6 +91,7 @@ pub const SUCCESS_SOFT_TEXT: D2D1_COLOR_F = rgba(0x83, 0xD8, 0xAD, 1.0);
 pub const DANGER: D2D1_COLOR_F = rgba(0xFF, 0x7A, 0x7A, 1.0);
 pub const DANGER_TEXT: D2D1_COLOR_F = rgba(0xFF, 0xC2, 0xC2, 1.0);
 pub const DANGER_SOFT_TEXT: D2D1_COLOR_F = rgba(0xE9, 0xB6, 0xB6, 1.0);
+#[allow(dead_code)] // palette parity with the macOS theme
 pub const DANGER_HOVER_TEXT: D2D1_COLOR_F = rgba(0xFF, 0xB0, 0xB0, 1.0);
 pub const IDLE_DOT: D2D1_COLOR_F = rgba(0x87, 0x94, 0xAA, 1.0);
 pub const IDLE_TEXT: D2D1_COLOR_F = rgba(0xD4, 0xDD, 0xEB, 1.0);
@@ -103,10 +116,12 @@ pub const RESOURCE_DOTS: [D2D1_COLOR_F; 4] = [
 pub const LOGICAL_W: f32 = 1040.0;
 pub const LOGICAL_H: f32 = 690.0;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[allow(dead_code)] // palette parity with the macOS theme
 pub const FONT_FAMILY: &str = "Microsoft YaHei UI";
 
 pub const TITLEBAR_H: f32 = 44.0;
 
+#[allow(dead_code)] // palette parity with the macOS theme
 pub const CARD_RADIUS: f32 = 20.0;
 
 // Titlebar window buttons (logical).
@@ -158,4 +173,5 @@ pub const KIND_CHIPS: [(f32, f32, f32, f32); 4] = [
 // Error bar slot (logical).
 pub const ERROR_BAR: (f32, f32, f32, f32) = (36.0, 566.0, 968.0, 48.0);
 
+#[cfg_attr(not(test), allow(dead_code))] // layout anchor asserted in tests
 pub const FOOTER_LINE_Y: f32 = 628.0;

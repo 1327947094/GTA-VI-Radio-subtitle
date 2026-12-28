@@ -142,12 +142,18 @@ impl Captions {
         self.cached = None
     }
     pub(super) fn supports_reply(&self, id: &str, now: f64) -> bool {
-        let Some((_, end, previous)) = &self.last else { return false };
-        let [prev] = previous.as_slice() else { return false };
-        now >= *end && now <= end + 3.
-            && self.placements.get(id).is_some_and(|rows| {
-                rows.iter().filter(|p| p.follows(prev)).take(2).count() == 1
-            })
+        let Some((_, end, previous)) = &self.last else {
+            return false;
+        };
+        let [prev] = previous.as_slice() else {
+            return false;
+        };
+        now >= *end
+            && now <= end + 3.
+            && self
+                .placements
+                .get(id)
+                .is_some_and(|rows| rows.iter().filter(|p| p.follows(prev)).take(2).count() == 1)
     }
     fn associate(&mut self, id: &str, line: &Timeline, now: f64) -> Option<Placement> {
         let Some(possible) = self.placements.get(id) else {
@@ -257,9 +263,15 @@ mod tests {
     #[test]
     fn npc_reply_rejects_skipped_slots_and_same_role_voice_changes() {
         let first = Placement {
-            topic: "a".into(), number: 1, role: "A".into(), voice: "v".into(),
+            topic: "a".into(),
+            number: 1,
+            role: "A".into(),
+            voice: "v".into(),
         };
-        let mut next = Placement { number: 2, ..first.clone() };
+        let mut next = Placement {
+            number: 2,
+            ..first.clone()
+        };
         assert!(next.follows(&first));
         next.voice = "other".into();
         assert!(!next.follows(&first));

@@ -4,7 +4,8 @@ const CLOCK_TOLERANCE_US: u64 = 1_000;
 
 pub(super) fn end_us(p: &AudioPacket) -> i64 {
     let frames = p.samples.len() / p.format.channels as usize;
-    p.playout_us.saturating_add(frames as i64 * 1_000_000 / i64::from(p.format.sample_rate))
+    p.playout_us
+        .saturating_add(frames as i64 * 1_000_000 / i64::from(p.format.sample_rate))
 }
 
 // None means the capture clock cannot be bridged safely. Only the producer
@@ -43,11 +44,17 @@ pub(super) fn drain(
         200_000..400_000 => 8,
         _ => 16,
     };
-    let mut batch = Batch { end: end_us(p), bytes: [0; 16], count: 1 };
+    let mut batch = Batch {
+        end: end_us(p),
+        bytes: [0; 16],
+        count: 1,
+    };
     batch.bytes[0] = p.samples.len() * 4;
     while batch.count < limit {
         let Ok(next) = audio.try_recv() else { break };
-        if next.epoch != p.epoch || next.format != p.format || next.dropped_frames != 0
+        if next.epoch != p.epoch
+            || next.format != p.format
+            || next.dropped_frames != 0
             || next.samples.len() % p.format.channels as usize != 0
             || next.playout_us.abs_diff(batch.end) > CLOCK_TOLERANCE_US
             || next.playout_us.abs_diff(end_us(p)) > CLOCK_TOLERANCE_US
@@ -75,14 +82,24 @@ mod tests {
             dropped_frames: 0,
             epoch: 1,
             playout_us: i * 10_000,
-            format: AudioFormat { sample_rate: 48000, channels: 2, channel_mask: 3 },
+            format: AudioFormat {
+                sample_rate: 48000,
+                channels: 2,
+                channel_mask: 3,
+            },
             samples: vec![i as f32; 960],
         }
     }
 
     #[test]
     fn burst_frees_slots_without_losing_samples() {
-        for (lag, count) in [(0, 1), (99_999, 1), (100_000, 4), (200_000, 8), (400_000, 16)] {
+        for (lag, count) in [
+            (0, 1),
+            (99_999, 1),
+            (100_000, 4),
+            (200_000, 8),
+            (400_000, 16),
+        ] {
             let (tx, rx) = sync_channel(64);
             for i in 0..64 {
                 tx.try_send(packet(i)).unwrap();
@@ -93,8 +110,8 @@ mod tests {
             assert_eq!(batch.count, count);
             assert_eq!(batch.end, count as i64 * 10_000);
             assert_eq!(first.samples.len(), count * 960);
-            for (i, samples) in first.samples.chunks_exact(960).enumerate() {
-                assert_eq!(samples, packet(i as i64).samples);
+            for (i, samples) in first.samples.as_chunks::<960>().0.iter().enumerate() {
+                assert_eq!(samples, packet(i as i64).samples.as_slice());
                 tx.try_send(packet(64 + i as i64)).unwrap();
             }
             assert!(tx.try_send(packet(80)).is_err());

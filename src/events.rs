@@ -4,10 +4,18 @@ use serde::Serialize;
 #[derive(Clone, Debug)]
 pub enum AppEvent {
     WorkerStarting,
-    WorkerReady { channels: Vec<String> },
-    WorkerResources { loaded: u32, loading: u32, issues: Vec<String> },
+    WorkerReady {
+        channels: Vec<String>,
+    },
+    WorkerResources {
+        loaded: u32,
+        loading: u32,
+        issues: Vec<String>,
+    },
     WorkerError(String),
-    WorkerExited { detail: String },
+    WorkerExited {
+        detail: String,
+    },
     WorkerLog(String),
     Performance(String),
     Caption(Option<CaptionEvent>),
@@ -19,7 +27,12 @@ pub enum AppEvent {
         #[allow(dead_code)]
         bytes: usize,
     },
-    CaptureStarted { format: AudioFormat, bits: u16, float: bool, device_label: String },
+    CaptureStarted {
+        format: AudioFormat,
+        bits: u16,
+        float: bool,
+        device_label: String,
+    },
     CaptureError(String),
 }
 

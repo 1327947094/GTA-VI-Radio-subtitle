@@ -19,44 +19,51 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_SIZE_U,
+    D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1StrokeStyle, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1CreateFactory,
+    ID2D1Factory, ID2D1HwndRenderTarget, ID2D1StrokeStyle,
 };
-use windows::Win32::Graphics::DirectWrite::{DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
+};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, HBRUSH, InvalidateRect, MonitorFromPoint,
-    MonitorFromWindow, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, HBRUSH, InvalidateRect,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    TME_LEAVE, TRACKMOUSEEVENT,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowRect, HICON, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, CS_HREDRAW,
-    CS_VREDRAW, HTCAPTION, ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETICON, WM_SIZE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, MessageBoxW, IDYES,
-    MB_ICONQUESTION, MB_YESNO,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect, HICON,
+    HTCAPTION, ICON_BIG, ICON_SMALL, IDC_ARROW, IDYES, IsIconic, IsWindowVisible, KillTimer,
+    LoadCursorW, MB_ICONQUESTION, MB_YESNO, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNORMAL, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETICON, WM_SIZE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
+use windows::core::{PCWSTR, w};
 
-use super::backend::{BackendConfig, BackendHandle, BackendSnapshot, BackendStatus, Device, DEFAULT_DEVICE_LABEL};
+use super::backend::{
+    BackendConfig, BackendHandle, BackendSnapshot, BackendStatus, DEFAULT_DEVICE_LABEL, Device,
+};
 use super::editor::{self, EditorOutcome};
 use super::folder_picker;
 use super::test_api::{self, Hit, SharedGuiState};
@@ -107,7 +114,10 @@ struct FileStamp {
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let md = std::fs::metadata(path).ok()?;
-    Some(FileStamp { modified: md.modified().ok(), len: md.len() })
+    Some(FileStamp {
+        modified: md.modified().ok(),
+        len: md.len(),
+    })
 }
 
 struct AppCtx {
@@ -264,11 +274,19 @@ fn system_scale() -> f32 {
 fn primary_work_area() -> RECT {
     unsafe {
         let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if !hmon.0.is_null() && GetMonitorInfoW(hmon, &mut mi).as_bool() {
             mi.rcWork
         } else {
-            RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
         }
     }
 }
@@ -281,7 +299,10 @@ fn work_area(hwnd: HWND) -> RECT {
             return primary_work_area();
         }
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if !hmon.0.is_null() && GetMonitorInfoW(hmon, &mut mi).as_bool() {
             mi.rcWork
         } else {
@@ -378,8 +399,18 @@ pub fn run(init: AppInit) -> i32 {
         apply_dwm(hwnd);
         // The class icons are used by new taskbar buttons; WM_SETICON makes
         // sure the window we just created already shows the same icon.
-        let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big_icon.0 as isize)));
-        let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small_icon.0 as isize)));
+        let _ = SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(big_icon.0 as isize)),
+        );
+        let _ = SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_SMALL as usize)),
+            Some(LPARAM(small_icon.0 as isize)),
+        );
     }
     let _ = with_ctx(sync_ui);
 
@@ -580,7 +611,10 @@ fn on_destroy(hwnd: HWND) {
         PostQuitMessage(0);
     }
     let (need_shutdown, backend) = with_ctx(|ctx| {
-        (ctx.exiting == false && ctx.snapshot.shutdown_done == false, ctx.backend.clone())
+        (
+            !ctx.exiting && !ctx.snapshot.shutdown_done,
+            ctx.backend.clone(),
+        )
     });
     if need_shutdown {
         backend.shutdown();
@@ -596,7 +630,10 @@ fn on_size(hwnd: HWND, lparam: LPARAM) {
             ctx.client_w = w;
             ctx.client_h = h;
             if let Some(rt) = ctx.render.rt.as_ref() {
-                let size = D2D_SIZE_U { width: w as u32, height: h as u32 };
+                let size = D2D_SIZE_U {
+                    width: w as u32,
+                    height: h as u32,
+                };
                 let _ = unsafe { rt.Resize(&size as *const _) };
             }
         }
@@ -655,7 +692,8 @@ fn on_hotkey(hwnd: HWND, id: i32) {
 /// Show/hide the caption overlay (Ctrl+Alt+H and the tray menu's
 /// "显示 / 隐藏字幕"). Only a running backend has an overlay to toggle.
 fn toggle_captions() {
-    let running = with_ctx(|ctx| !ctx.exiting && matches!(ctx.snapshot.status, BackendStatus::Running));
+    let running =
+        with_ctx(|ctx| !ctx.exiting && matches!(ctx.snapshot.status, BackendStatus::Running));
     if running {
         let backend = with_ctx(|ctx| ctx.backend.clone());
         backend.toggle_visible();
@@ -705,7 +743,9 @@ fn ensure_render(ctx: &mut AppCtx) -> bool {
                 Err(_) => return false,
             }
         }
-        let Some(d2d) = ctx.render.d2d.as_ref() else { return false };
+        let Some(d2d) = ctx.render.d2d.as_ref() else {
+            return false;
+        };
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -746,12 +786,11 @@ fn render(ctx: &mut AppCtx) -> bool {
     let (Some(rt), Some(d2d), Some(dwrite), Some(stroke)) = (rt, d2d, dwrite, stroke) else {
         return false;
     };
-    let mut ok = false;
-    unsafe {
+    let ok = unsafe {
         rt.BeginDraw();
         draw_frame(&rt, &dwrite, &d2d, &stroke, ctx);
-        ok = rt.EndDraw(None, None).is_ok();
-    }
+        rt.EndDraw(None, None).is_ok()
+    };
     if ok {
         ctx.render.rt = Some(rt);
     } else {
@@ -762,7 +801,9 @@ fn render(ctx: &mut AppCtx) -> bool {
 }
 
 fn publish(ctx: &AppCtx) {
-    let Ok(mut st) = ctx.shared.lock() else { return };
+    let Ok(mut st) = ctx.shared.lock() else {
+        return;
+    };
     let snap = &ctx.snapshot;
     let mut rect = [0i32; 4];
     let mut cw = ctx.client_w.max(0) as u32;
@@ -844,21 +885,35 @@ fn sync_ui(ctx: &mut AppCtx) -> bool {
             }
         }
     }
-    if (ctx.scale - scale_before).abs() > 1e-6 || ctx.client_w != cw_before || ctx.client_h != ch_before {
+    if (ctx.scale - scale_before).abs() > 1e-6
+        || ctx.client_w != cw_before
+        || ctx.client_h != ch_before
+    {
         changed = true;
     }
 
     // A device menu can only stay open while devices can be chosen.
-    let device_enabled =
-        matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_)) && !ctx.exiting;
+    let device_enabled = matches!(
+        ctx.snapshot.status,
+        BackendStatus::Idle | BackendStatus::Error(_)
+    ) && !ctx.exiting;
     if ctx.drop_open && !device_enabled {
         ctx.drop_open = false;
         ctx.drop_scroll = 0;
-        if ctx.hover.as_deref().map(|h| h.starts_with("main.device.option.")).unwrap_or(false) {
+        if ctx
+            .hover
+            .as_deref()
+            .map(|h| h.starts_with("main.device.option."))
+            .unwrap_or(false)
+        {
             ctx.hover = None;
         }
     }
-    let max_scroll = ctx.snapshot.devices.len().saturating_sub(theme::DEVICE_VISIBLE_ROWS);
+    let max_scroll = ctx
+        .snapshot
+        .devices
+        .len()
+        .saturating_sub(theme::DEVICE_VISIBLE_ROWS);
     if ctx.drop_scroll > max_scroll {
         ctx.drop_scroll = max_scroll;
     }
@@ -950,15 +1005,49 @@ fn draw_frame(
         (w * 0.42, h),
         &[(0.0, theme::BG_TOP), (1.0, theme::BG_BOTTOM)],
     );
-    draw::radial_glow(rt, 880.0 * s, 76.0 * s, 380.0 * s, 250.0 * s, theme::GLOW_WARM, theme::GLOW_EDGE_WARM);
-    draw::radial_glow(rt, 10.0 * s, 690.0 * s, 520.0 * s, 330.0 * s, theme::GLOW_COOL, theme::GLOW_EDGE_COOL);
+    draw::radial_glow(
+        rt,
+        880.0 * s,
+        76.0 * s,
+        380.0 * s,
+        250.0 * s,
+        theme::GLOW_WARM,
+        theme::GLOW_EDGE_WARM,
+    );
+    draw::radial_glow(
+        rt,
+        10.0 * s,
+        690.0 * s,
+        520.0 * s,
+        330.0 * s,
+        theme::GLOW_COOL,
+        theme::GLOW_EDGE_COOL,
+    );
 
     // ---- title bar ---------------------------------------------------------
     let logo_x = 36.0 * s;
     let logo_y = 13.0 * s;
     let logo = 18.0 * s;
-    draw::fill_linear_rr(rt, logo_x, logo_y, logo, logo, 6.0 * s, theme::AMBER_GRAD_TOP, theme::AMBER_GRAD_BOTTOM);
-    draw::stroke_rr(rt, logo_x, logo_y, logo, logo, 6.0 * s, theme::white(0.18), 1.0 * s);
+    draw::fill_linear_rr(
+        rt,
+        logo_x,
+        logo_y,
+        logo,
+        logo,
+        6.0 * s,
+        theme::AMBER_GRAD_TOP,
+        theme::AMBER_GRAD_BOTTOM,
+    );
+    draw::stroke_rr(
+        rt,
+        logo_x,
+        logo_y,
+        logo,
+        logo,
+        6.0 * s,
+        theme::white(0.18),
+        1.0 * s,
+    );
     {
         let g = logo / 20.0;
         let vp = [
@@ -970,11 +1059,35 @@ fn draw_frame(
         draw::fill_circle(rt, logo_x + 15.55 * g, logo_y + 5.5 * g, 1.25 * g, COL_INK);
     }
     let brand_font = draw::bold(12.5 * s);
-    draw::draw_text(rt, dwrite, "VeyraSub", 62.0 * s, 10.5 * s, 200.0 * s, 24.0 * s, brand_font, theme::TEXT1, draw::ALIGN_LEFT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        "VeyraSub",
+        62.0 * s,
+        10.5 * s,
+        200.0 * s,
+        24.0 * s,
+        brand_font,
+        theme::TEXT1,
+        draw::ALIGN_LEFT,
+        true,
+    );
     let brand_w = draw::measure(dwrite, "VeyraSub", brand_font);
     let sep_x = 62.0 * s + brand_w + 8.0 * s;
     draw::fill_rect(rt, sep_x, 18.0 * s, 1.0 * s, 10.0 * s, theme::white(0.13));
-    draw::draw_text(rt, dwrite, theme::VERSION, sep_x + 9.0 * s, 12.0 * s, 60.0 * s, 22.0 * s, draw::reg(10.5 * s), theme::TEXT3, draw::ALIGN_LEFT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        theme::VERSION,
+        sep_x + 9.0 * s,
+        12.0 * s,
+        60.0 * s,
+        22.0 * s,
+        draw::reg(10.5 * s),
+        theme::TEXT3,
+        draw::ALIGN_LEFT,
+        true,
+    );
 
     for (id, rect, is_close) in [
         ("main.win_min", theme::WIN_MIN, false),
@@ -983,13 +1096,21 @@ fn draw_frame(
         let (bx, by, bw, bh) = phys(rect, s);
         let hov = hover(id);
         if hov {
-            let bg = if is_close { theme::rgba(0xFF, 0x7A, 0x7A, 0.16) } else { theme::white(0.06) };
+            let bg = if is_close {
+                theme::rgba(0xFF, 0x7A, 0x7A, 0.16)
+            } else {
+                theme::white(0.06)
+            };
             draw::fill_rr(rt, bx, by, bw, bh, 8.0 * s, bg);
         }
         let cx = bx + bw / 2.0;
         let cy = by + bh / 2.0;
         let col = if is_close {
-            if hov { theme::rgba(0xFF, 0xC1, 0xC1, 1.0) } else { theme::TEXT2 }
+            if hov {
+                theme::rgba(0xFF, 0xC1, 0xC1, 1.0)
+            } else {
+                theme::TEXT2
+            }
         } else if hov {
             theme::TEXT1
         } else {
@@ -1003,9 +1124,29 @@ fn draw_frame(
     }
 
     // ---- hero --------------------------------------------------------------
-    draw::stroke_circle(rt, 41.0 * s, 73.0 * s, 5.6 * s, theme::with_a(theme::AMBER, 0.22), 1.0 * s, stroke);
+    draw::stroke_circle(
+        rt,
+        41.0 * s,
+        73.0 * s,
+        5.6 * s,
+        theme::with_a(theme::AMBER, 0.22),
+        1.0 * s,
+        stroke,
+    );
     draw::fill_circle(rt, 41.0 * s, 73.0 * s, 3.2 * s, theme::AMBER);
-    draw::draw_text(rt, dwrite, "本地字幕 · Windows 桌面端", 54.0 * s, 62.0 * s, 360.0 * s, 22.0 * s, draw::reg(11.0 * s), theme::EYEBROW, draw::ALIGN_LEFT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        "本地字幕 · Windows 桌面端",
+        54.0 * s,
+        62.0 * s,
+        360.0 * s,
+        22.0 * s,
+        draw::reg(11.0 * s),
+        theme::EYEBROW,
+        draw::ALIGN_LEFT,
+        true,
+    );
 
     let h1_font = draw::bold(36.0 * s);
     let mut hx = 36.0 * s;
@@ -1015,7 +1156,19 @@ fn draw_frame(
         ("，都不该被错过。", theme::TEXT1),
     ] {
         let pw = draw::measure(dwrite, part, h1_font);
-        draw::draw_text(rt, dwrite, part, hx, 88.0 * s, pw + 2.0 * s, 50.0 * s, h1_font, col, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            part,
+            hx,
+            88.0 * s,
+            pw + 2.0 * s,
+            50.0 * s,
+            h1_font,
+            col,
+            draw::ALIGN_LEFT,
+            true,
+        );
         hx += pw;
     }
     draw::draw_text(
@@ -1031,15 +1184,39 @@ fn draw_frame(
         draw::ALIGN_LEFT,
         true,
     );
-    draw::draw_text(rt, dwrite, "字幕状态", 804.0 * s, 55.0 * s, 200.0 * s, 22.0 * s, draw::reg(11.0 * s), theme::TEXT3, draw::ALIGN_RIGHT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        "字幕状态",
+        804.0 * s,
+        55.0 * s,
+        200.0 * s,
+        22.0 * s,
+        draw::reg(11.0 * s),
+        theme::TEXT3,
+        draw::ALIGN_RIGHT,
+        true,
+    );
 
     // ---- status pill -------------------------------------------------------
     let (pbg, pbd, ptc) = if starting || stopping {
-        (theme::with_a(theme::AMBER, 0.10), theme::with_a(theme::AMBER, 0.32), theme::AMBER_TEXT)
+        (
+            theme::with_a(theme::AMBER, 0.10),
+            theme::with_a(theme::AMBER, 0.32),
+            theme::AMBER_TEXT,
+        )
     } else if running {
-        (theme::with_a(theme::SUCCESS, 0.095), theme::with_a(theme::SUCCESS, 0.32), theme::SUCCESS_TEXT)
+        (
+            theme::with_a(theme::SUCCESS, 0.095),
+            theme::with_a(theme::SUCCESS, 0.32),
+            theme::SUCCESS_TEXT,
+        )
     } else if is_error {
-        (theme::with_a(theme::DANGER, 0.10), theme::with_a(theme::DANGER, 0.32), theme::ERROR_TEXT)
+        (
+            theme::with_a(theme::DANGER, 0.10),
+            theme::with_a(theme::DANGER, 0.32),
+            theme::ERROR_TEXT,
+        )
     } else {
         (theme::white(0.047), theme::white(0.12), theme::IDLE_TEXT)
     };
@@ -1049,12 +1226,28 @@ fn draw_frame(
     let dcx = 888.0 * s;
     let dcy = 100.0 * s;
     if starting || stopping {
-        draw::stroke_circle(rt, dcx, dcy, 6.0 * s, theme::with_a(theme::AMBER, 0.25), 1.8 * s, stroke);
+        draw::stroke_circle(
+            rt,
+            dcx,
+            dcy,
+            6.0 * s,
+            theme::with_a(theme::AMBER, 0.25),
+            1.8 * s,
+            stroke,
+        );
         let pts = draw::arc_points(dcx, dcy, 6.0 * s, 6.0 * s, -90.0 + spin * 360.0, 265.0, 20);
         draw::polyline(rt, &pts, theme::AMBER, 1.8 * s, stroke);
     } else if running {
         draw::fill_circle(rt, dcx, dcy, 9.5 * s, theme::with_a(theme::SUCCESS, 0.10));
-        draw::stroke_circle(rt, dcx, dcy, 6.5 * s, theme::with_a(theme::SUCCESS, 0.22), 1.0 * s, stroke);
+        draw::stroke_circle(
+            rt,
+            dcx,
+            dcy,
+            6.5 * s,
+            theme::with_a(theme::SUCCESS, 0.22),
+            1.0 * s,
+            stroke,
+        );
         draw::fill_circle(rt, dcx, dcy, 4.2 * s, theme::RUNNING_DOT);
     } else if is_error {
         draw::fill_circle(rt, dcx, dcy, 8.4 * s, theme::with_a(theme::DANGER, 0.10));
@@ -1063,8 +1256,32 @@ fn draw_frame(
         draw::fill_circle(rt, dcx, dcy, 8.4 * s, theme::with_a(theme::IDLE_DOT, 0.10));
         draw::fill_circle(rt, dcx, dcy, 4.2 * s, theme::IDLE_DOT);
     }
-    draw::draw_text(rt, dwrite, pill_label(status), 904.0 * s, py, 94.0 * s, ph, draw::bold(15.0 * s), ptc, draw::ALIGN_LEFT, true);
-    draw::draw_text(rt, dwrite, aux_text(status), 664.0 * s, 126.0 * s, 340.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::TEXT3, draw::ALIGN_RIGHT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        pill_label(status),
+        904.0 * s,
+        py,
+        94.0 * s,
+        ph,
+        draw::bold(15.0 * s),
+        ptc,
+        draw::ALIGN_LEFT,
+        true,
+    );
+    draw::draw_text(
+        rt,
+        dwrite,
+        aux_text(status),
+        664.0 * s,
+        126.0 * s,
+        340.0 * s,
+        22.0 * s,
+        draw::reg(11.5 * s),
+        theme::TEXT3,
+        draw::ALIGN_RIGHT,
+        true,
+    );
 
     // ---- audio source card -------------------------------------------------
     {
@@ -1072,10 +1289,39 @@ fn draw_frame(
         draw::fill_rr(rt, cx, cy, cw, ch, 20.0 * s, theme::CARD);
         draw::stroke_rr(rt, cx, cy, cw, ch, 20.0 * s, theme::white(0.085), 1.0 * s);
     }
-    draw::fill_rr(rt, 58.0 * s, 239.0 * s, 40.0 * s, 40.0 * s, 12.0 * s, theme::with_a(theme::AMBER, 0.105));
-    draw::stroke_rr(rt, 58.0 * s, 239.0 * s, 40.0 * s, 40.0 * s, 12.0 * s, theme::with_a(theme::AMBER, 0.22), 1.0 * s);
+    draw::fill_rr(
+        rt,
+        58.0 * s,
+        239.0 * s,
+        40.0 * s,
+        40.0 * s,
+        12.0 * s,
+        theme::with_a(theme::AMBER, 0.105),
+    );
+    draw::stroke_rr(
+        rt,
+        58.0 * s,
+        239.0 * s,
+        40.0 * s,
+        40.0 * s,
+        12.0 * s,
+        theme::with_a(theme::AMBER, 0.22),
+        1.0 * s,
+    );
     icon_waveform(rt, 78.0 * s, 259.5 * s, 23.0 * s, theme::AMBER, stroke);
-    draw::draw_text(rt, dwrite, "音频来源", 112.0 * s, 231.0 * s, 220.0 * s, 22.0 * s, draw::bold(13.0 * s), COL_CARD_TITLE, draw::ALIGN_LEFT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        "音频来源",
+        112.0 * s,
+        231.0 * s,
+        220.0 * s,
+        22.0 * s,
+        draw::bold(13.0 * s),
+        COL_CARD_TITLE,
+        draw::ALIGN_LEFT,
+        true,
+    );
     let device_desc = if starting {
         "正在启动，暂时不能切换设备"
     } else if running || stopping {
@@ -1083,13 +1329,29 @@ fn draw_frame(
     } else {
         "从所选设备采集声音，仅在本机处理"
     };
-    draw::draw_text(rt, dwrite, device_desc, 112.0 * s, 255.0 * s, 360.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::TEXT3, draw::ALIGN_LEFT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        device_desc,
+        112.0 * s,
+        255.0 * s,
+        360.0 * s,
+        22.0 * s,
+        draw::reg(11.5 * s),
+        theme::TEXT3,
+        draw::ALIGN_LEFT,
+        true,
+    );
 
     {
         let (x, y, ww, hh) = phys(theme::DEVICE_SELECT, s);
         let dev_hover = device_enabled && hover("main.device");
         let dev_open = ctx.drop_open && device_enabled;
-        let bg = if dev_hover || dev_open { theme::rgba(0x0F, 0x16, 0x22, 1.0) } else { theme::FIELD };
+        let bg = if dev_hover || dev_open {
+            theme::rgba(0x0F, 0x16, 0x22, 1.0)
+        } else {
+            theme::FIELD
+        };
         let bd = if !device_enabled {
             theme::white(0.055)
         } else if dev_hover || dev_open {
@@ -1102,22 +1364,79 @@ fn draw_frame(
         let tf = draw::reg(13.0 * s);
         let raw = device_label_text(ctx);
         let txt = draw::truncate(dwrite, &raw, tf, 272.0 * s);
-        let tc = if device_enabled { COL_DEVICE_TEXT } else { theme::DEVICE_DISABLED_TEXT };
-        draw::draw_text(rt, dwrite, &txt, 634.0 * s, y, 272.0 * s, hh, tf, tc, draw::ALIGN_LEFT, true);
-        icon_chevron(rt, 916.5 * s, 260.0 * s, 11.0 * s, if device_enabled { theme::TEXT2 } else { theme::DEVICE_DISABLED_CHEVRON }, 1.5 * s, stroke, dev_open);
+        let tc = if device_enabled {
+            COL_DEVICE_TEXT
+        } else {
+            theme::DEVICE_DISABLED_TEXT
+        };
+        draw::draw_text(
+            rt,
+            dwrite,
+            &txt,
+            634.0 * s,
+            y,
+            272.0 * s,
+            hh,
+            tf,
+            tc,
+            draw::ALIGN_LEFT,
+            true,
+        );
+        icon_chevron(
+            rt,
+            916.5 * s,
+            260.0 * s,
+            11.0 * s,
+            if device_enabled {
+                theme::TEXT2
+            } else {
+                theme::DEVICE_DISABLED_CHEVRON
+            },
+            1.5 * s,
+            stroke,
+            dev_open,
+        );
     }
     {
         let (x, y, ww, hh) = phys(theme::DEVICE_REFRESH, s);
         let hov = device_enabled && hover("main.device.refresh");
-        let bg = if !device_enabled { theme::white(0.012) } else if hov { theme::white(0.06) } else { theme::white(0.028) };
-        let bd = if !device_enabled { theme::white(0.035) } else if hov { theme::white(0.16) } else { theme::white(0.07) };
-        let ic = if !device_enabled { theme::REFRESH_DISABLED } else if hov { theme::TEXT1 } else { theme::TEXT2 };
+        let bg = if !device_enabled {
+            theme::white(0.012)
+        } else if hov {
+            theme::white(0.06)
+        } else {
+            theme::white(0.028)
+        };
+        let bd = if !device_enabled {
+            theme::white(0.035)
+        } else if hov {
+            theme::white(0.16)
+        } else {
+            theme::white(0.07)
+        };
+        let ic = if !device_enabled {
+            theme::REFRESH_DISABLED
+        } else if hov {
+            theme::TEXT1
+        } else {
+            theme::TEXT2
+        };
         draw::fill_rr(rt, x, y, ww, hh, 10.0 * s, bg);
         draw::stroke_rr(rt, x, y, ww, hh, 10.0 * s, bd, 1.0 * s);
         let cx = 964.0 * s;
         let cy = 259.0 * s;
         if snap.devices_loading {
-            draw_spinner(rt, cx, cy, 6.0 * s, 1.6 * s, spin, ic, theme::with_a(ic, 0.22), stroke);
+            draw_spinner(
+                rt,
+                cx,
+                cy,
+                6.0 * s,
+                1.6 * s,
+                spin,
+                ic,
+                theme::with_a(ic, 0.22),
+                stroke,
+            );
         } else {
             icon_refresh(rt, cx, cy, 6.4 * s, ic, 1.5 * s, stroke);
         }
@@ -1145,7 +1464,10 @@ fn draw_frame(
         if !busy {
             let hov = (hover("main.start_stop") || hover("main.stop")) && !exiting;
             let (top, bot) = if hov {
-                (theme::rgba(0xFF, 0xE0, 0xA0, 1.0), theme::rgba(0xFF, 0xC7, 0x67, 1.0))
+                (
+                    theme::rgba(0xFF, 0xE0, 0xA0, 1.0),
+                    theme::rgba(0xFF, 0xC7, 0x67, 1.0),
+                )
             } else {
                 (theme::AMBER_GRAD_TOP, theme::AMBER_GRAD_BOTTOM)
             };
@@ -1156,12 +1478,55 @@ fn draw_frame(
             } else {
                 icon_play(rt, d2d, icon_cx, cy, slot, theme::TEXT_INVERSE);
             }
-            draw::draw_text(rt, dwrite, label, start_x + slot + gap, y, tw + 2.0 * s, bh, font, theme::TEXT_INVERSE, draw::ALIGN_LEFT, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                label,
+                start_x + slot + gap,
+                y,
+                tw + 2.0 * s,
+                bh,
+                font,
+                theme::TEXT_INVERSE,
+                draw::ALIGN_LEFT,
+                true,
+            );
         } else {
             draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::AMBER_DISABLED_BG);
-            draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(theme::AMBER, 0.22), 1.0 * s);
-            draw_spinner(rt, icon_cx, cy, 6.5 * s, 1.8 * s, spin, theme::AMBER_DISABLED_TEXT, theme::with_a(theme::AMBER_DISABLED_TEXT, 0.22), stroke);
-            draw::draw_text(rt, dwrite, label, start_x + slot + gap, y, tw + 2.0 * s, bh, font, theme::AMBER_DISABLED_TEXT, draw::ALIGN_LEFT, true);
+            draw::stroke_rr(
+                rt,
+                x,
+                y,
+                bw,
+                bh,
+                16.0 * s,
+                theme::with_a(theme::AMBER, 0.22),
+                1.0 * s,
+            );
+            draw_spinner(
+                rt,
+                icon_cx,
+                cy,
+                6.5 * s,
+                1.8 * s,
+                spin,
+                theme::AMBER_DISABLED_TEXT,
+                theme::with_a(theme::AMBER_DISABLED_TEXT, 0.22),
+                stroke,
+            );
+            draw::draw_text(
+                rt,
+                dwrite,
+                label,
+                start_x + slot + gap,
+                y,
+                tw + 2.0 * s,
+                bh,
+                font,
+                theme::AMBER_DISABLED_TEXT,
+                draw::ALIGN_LEFT,
+                true,
+            );
         }
     }
     // 识别模式预设：与识别区域编辑器底部的预设胶囊同款样式，当前配置恰好
@@ -1172,19 +1537,63 @@ fn draw_frame(
             && !ctx.editor_open
             && ctx.resource_import.is_none();
         let active_preset = ctx.config.recognition_preset();
-        for preset in [config::RecognitionPreset::Music, config::RecognitionPreset::Game] {
+        for preset in [
+            config::RecognitionPreset::Music,
+            config::RecognitionPreset::Game,
+        ] {
             let (x, y, bw, bh) = phys(preset_rect(preset), s);
             let active = active_preset == Some(preset);
             let hov = presets_enabled && hover(preset_hit_id(preset));
             let dim = if presets_enabled { 1.0 } else { 0.42 };
             let tint = if active { theme::AMBER } else { theme::TEXT1 };
-            let bg_a = if active { 0.17 } else if hov { 0.12 } else { 0.04 };
-            let bd_a = if active { 0.48 } else if hov { 0.22 } else { 0.12 };
-            let ink = if active { theme::AMBER_TEXT } else { theme::TEXT1 };
-            let font = if active { draw::bold(13.0 * s) } else { draw::reg(13.0 * s) };
+            let bg_a = if active {
+                0.17
+            } else if hov {
+                0.12
+            } else {
+                0.04
+            };
+            let bd_a = if active {
+                0.48
+            } else if hov {
+                0.22
+            } else {
+                0.12
+            };
+            let ink = if active {
+                theme::AMBER_TEXT
+            } else {
+                theme::TEXT1
+            };
+            let font = if active {
+                draw::bold(13.0 * s)
+            } else {
+                draw::reg(13.0 * s)
+            };
             draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(tint, bg_a * dim));
-            draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(tint, bd_a * dim), 1.0 * s);
-            draw::draw_text(rt, dwrite, preset.label(), x, y, bw, bh, font, theme::with_a(ink, dim), draw::ALIGN_CENTER, true);
+            draw::stroke_rr(
+                rt,
+                x,
+                y,
+                bw,
+                bh,
+                16.0 * s,
+                theme::with_a(tint, bd_a * dim),
+                1.0 * s,
+            );
+            draw::draw_text(
+                rt,
+                dwrite,
+                preset.label(),
+                x,
+                y,
+                bw,
+                bh,
+                font,
+                theme::with_a(ink, dim),
+                draw::ALIGN_CENTER,
+                true,
+            );
         }
     }
     {
@@ -1192,41 +1601,111 @@ fn draw_frame(
         let enabled = settings_enabled;
         let hov = enabled && hover("main.settings");
         let dim = if enabled { 1.0 } else { 0.42 };
-        let bg = if hov { theme::mix(theme::BTN, theme::WHITE, 0.06) } else { theme::BTN };
-        let bd = if hov { theme::white(0.16) } else { theme::white(0.10) };
+        let bg = if hov {
+            theme::mix(theme::BTN, theme::WHITE, 0.06)
+        } else {
+            theme::BTN
+        };
+        let bd = if hov {
+            theme::white(0.16)
+        } else {
+            theme::white(0.10)
+        };
         let tc = if hov { theme::TEXT1 } else { COL_SETTINGS_TEXT };
         draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(bg, dim));
-        draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(bd, bd.a * dim), 1.0 * s);
+        draw::stroke_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            16.0 * s,
+            theme::with_a(bd, bd.a * dim),
+            1.0 * s,
+        );
         let font = draw::bold(14.0 * s);
         let tw = draw::measure(dwrite, "设置", font);
         let slot = 16.0 * s;
         let gap = 9.0 * s;
         let start_x = x + (bw - (slot + gap + tw)) / 2.0;
         let cy = y + bh / 2.0;
-        let kb = if enabled { bg } else { theme::mix(theme::BG_TOP, theme::BTN, 0.42) };
+        let kb = if enabled {
+            bg
+        } else {
+            theme::mix(theme::BG_TOP, theme::BTN, 0.42)
+        };
         let tc_dim = theme::with_a(tc, dim);
         icon_sliders(rt, start_x, cy - 8.0 * s, 16.0 * s, tc_dim, kb, stroke);
-        draw::draw_text(rt, dwrite, "设置", start_x + slot + gap, y, tw + 2.0 * s, bh, font, tc_dim, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            "设置",
+            start_x + slot + gap,
+            y,
+            tw + 2.0 * s,
+            bh,
+            font,
+            tc_dim,
+            draw::ALIGN_LEFT,
+            true,
+        );
     }
     {
         let (x, y, bw, bh) = phys(theme::BTN_EXIT, s);
         let enabled = exit_enabled;
         let hov = enabled && hover("main.exit");
         let dim = if enabled { 1.0 } else { 0.42 };
-        let bg = if hov { theme::rgba(0xFF, 0x7A, 0x7A, 0.10) } else { theme::white(0.015) };
-        let bd = if hov { theme::rgba(0xFF, 0x7A, 0x7A, 0.32) } else { theme::white(0.055) };
+        let bg = if hov {
+            theme::rgba(0xFF, 0x7A, 0x7A, 0.10)
+        } else {
+            theme::white(0.015)
+        };
+        let bd = if hov {
+            theme::rgba(0xFF, 0x7A, 0x7A, 0.32)
+        } else {
+            theme::white(0.055)
+        };
         let tc = if hov { COL_EXIT_HOVER } else { COL_EXIT_TEXT };
         let ic = if hov { COL_EXIT_HOVER } else { theme::TEXT2 };
         draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(bg, bg.a * dim));
-        draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(bd, bd.a * dim), 1.0 * s);
+        draw::stroke_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            16.0 * s,
+            theme::with_a(bd, bd.a * dim),
+            1.0 * s,
+        );
         let font = draw::reg(14.0 * s);
         let tw = draw::measure(dwrite, "退出", font);
         let slot = 15.0 * s;
         let gap = 9.0 * s;
         let start_x = x + (bw - (slot + gap + tw)) / 2.0;
         let cy = y + bh / 2.0;
-        icon_power(rt, start_x + slot / 2.0, cy, slot, theme::with_a(ic, dim), 1.7 * s, stroke);
-        draw::draw_text(rt, dwrite, "退出", start_x + slot + gap, y, tw + 2.0 * s, bh, font, theme::with_a(tc, dim), draw::ALIGN_LEFT, true);
+        icon_power(
+            rt,
+            start_x + slot / 2.0,
+            cy,
+            slot,
+            theme::with_a(ic, dim),
+            1.7 * s,
+            stroke,
+        );
+        draw::draw_text(
+            rt,
+            dwrite,
+            "退出",
+            start_x + slot + gap,
+            y,
+            tw + 2.0 * s,
+            bh,
+            font,
+            theme::with_a(tc, dim),
+            draw::ALIGN_LEFT,
+            true,
+        );
     }
     // 0.6.0: hide the main window to the notification area. Same neutral
     // ghost skin as the exit button (without the red hover), enabled on the
@@ -1236,24 +1715,65 @@ fn draw_frame(
         let enabled = exit_enabled;
         let hov = enabled && (hover("main.tray") || hover("main.hide_tray"));
         let dim = if enabled { 1.0 } else { 0.42 };
-        let bg = if hov { theme::white(0.065) } else { theme::white(0.015) };
-        let bd = if hov { theme::white(0.16) } else { theme::white(0.055) };
+        let bg = if hov {
+            theme::white(0.065)
+        } else {
+            theme::white(0.015)
+        };
+        let bd = if hov {
+            theme::white(0.16)
+        } else {
+            theme::white(0.055)
+        };
         let tc = if hov { theme::TEXT1 } else { COL_EXIT_TEXT };
         let ic = if hov { theme::TEXT1 } else { theme::TEXT2 };
         draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(bg, bg.a * dim));
-        draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(bd, bd.a * dim), 1.0 * s);
+        draw::stroke_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            16.0 * s,
+            theme::with_a(bd, bd.a * dim),
+            1.0 * s,
+        );
         let font = draw::reg(14.0 * s);
         let tw = draw::measure(dwrite, "隐藏到托盘", font);
         let slot = 16.0 * s;
         let gap = 8.0 * s;
         let start_x = x + (bw - (slot + gap + tw)) / 2.0;
         let cy = y + bh / 2.0;
-        icon_tray(rt, start_x + slot / 2.0, cy, slot, theme::with_a(ic, dim), 1.55 * s, stroke);
-        draw::draw_text(rt, dwrite, "隐藏到托盘", start_x + slot + gap, y, tw + 2.0 * s, bh, font, theme::with_a(tc, dim), draw::ALIGN_LEFT, true);
+        icon_tray(
+            rt,
+            start_x + slot / 2.0,
+            cy,
+            slot,
+            theme::with_a(ic, dim),
+            1.55 * s,
+            stroke,
+        );
+        draw::draw_text(
+            rt,
+            dwrite,
+            "隐藏到托盘",
+            start_x + slot + gap,
+            y,
+            tw + 2.0 * s,
+            bh,
+            font,
+            theme::with_a(tc, dim),
+            draw::ALIGN_LEFT,
+            true,
+        );
     }
 
     // ---- status cards ------------------------------------------------------
-    for rect in [theme::CARD_RESOURCES, theme::CARD_RUNTIME, theme::CARD_HOTKEYS] {
+    for rect in [
+        theme::CARD_RESOURCES,
+        theme::CARD_RUNTIME,
+        theme::CARD_HOTKEYS,
+    ] {
         let (x, y, cw, ch) = phys(rect, s);
         draw::fill_rr(rt, x, y, cw, ch, 20.0 * s, theme::CARD);
         draw::stroke_rr(rt, x, y, cw, ch, 20.0 * s, theme::white(0.08), 1.0 * s);
@@ -1261,9 +1781,25 @@ fn draw_frame(
 
     // Card 1 — recognition resources
     {
-        draw::draw_text(rt, dwrite, "识别资源", 58.0 * s, 407.0 * s, 180.0 * s, 22.0 * s, draw::reg(12.0 * s), theme::CARD_HEAD, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            "识别资源",
+            58.0 * s,
+            407.0 * s,
+            180.0 * s,
+            22.0 * s,
+            draw::reg(12.0 * s),
+            theme::CARD_HEAD,
+            draw::ALIGN_LEFT,
+            true,
+        );
         let total = snap.resources_total;
-        let loaded = snap.resources_loaded.min(if total > 0 { total } else { snap.resources_loaded });
+        let loaded = snap.resources_loaded.min(if total > 0 {
+            total
+        } else {
+            snap.resources_loaded
+        });
         let all_ready = total > 0 && loaded >= total;
         let importing = ctx.resource_import.is_some();
         // While a run is warming up, the core reports the resource count a
@@ -1278,11 +1814,23 @@ fn draw_frame(
         let (label, dotcolor, textcolor) = if importing {
             ("正在导入…".to_string(), theme::AMBER, theme::AMBER)
         } else if let Some(preset) = ctx.config.recognition_preset().filter(|_| all_ready) {
-            (preset.label().to_string(), theme::SUCCESS, theme::SUCCESS_SOFT_TEXT)
+            (
+                preset.label().to_string(),
+                theme::SUCCESS,
+                theme::SUCCESS_SOFT_TEXT,
+            )
         } else if all_ready && enabled_kinds > 0 && enabled_kinds < 4 {
-            (format!("已启用 {} 类", enabled_kinds), theme::SUCCESS, theme::SUCCESS_SOFT_TEXT)
+            (
+                format!("已启用 {} 类", enabled_kinds),
+                theme::SUCCESS,
+                theme::SUCCESS_SOFT_TEXT,
+            )
         } else if all_ready {
-            ("全部就绪".to_string(), theme::SUCCESS, theme::SUCCESS_SOFT_TEXT)
+            (
+                "全部就绪".to_string(),
+                theme::SUCCESS,
+                theme::SUCCESS_SOFT_TEXT,
+            )
         } else if warming_up {
             ("加载中".to_string(), theme::WAITING_DOT, theme::TEXT3)
         } else if total == 0 {
@@ -1292,14 +1840,50 @@ fn draw_frame(
         };
         let f = draw::reg(11.0 * s);
         let tw = draw::measure(dwrite, &label, f);
-        draw::draw_text(rt, dwrite, &label, 342.0 * s - tw - 2.0 * s, 407.0 * s, tw + 2.0 * s, 22.0 * s, f, textcolor, draw::ALIGN_RIGHT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &label,
+            342.0 * s - tw - 2.0 * s,
+            407.0 * s,
+            tw + 2.0 * s,
+            22.0 * s,
+            f,
+            textcolor,
+            draw::ALIGN_RIGHT,
+            true,
+        );
         draw::fill_circle(rt, 342.0 * s - tw - 9.0 * s, 418.0 * s, 2.6 * s, dotcolor);
 
         let num = format!("{} / {}", loaded, total);
         let nf = draw::bold(27.0 * s);
         let nw = draw::measure(dwrite, &num, nf);
-        draw::draw_text(rt, dwrite, &num, 58.0 * s, 430.0 * s, nw + 4.0 * s, 40.0 * s, nf, theme::TEXT1, draw::ALIGN_LEFT, true);
-        draw::draw_text(rt, dwrite, "类资源可用", 58.0 * s + nw + 9.0 * s, 442.0 * s, 140.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::TEXT3, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &num,
+            58.0 * s,
+            430.0 * s,
+            nw + 4.0 * s,
+            40.0 * s,
+            nf,
+            theme::TEXT1,
+            draw::ALIGN_LEFT,
+            true,
+        );
+        draw::draw_text(
+            rt,
+            dwrite,
+            "类资源可用",
+            58.0 * s + nw + 9.0 * s,
+            442.0 * s,
+            140.0 * s,
+            22.0 * s,
+            draw::reg(11.5 * s),
+            theme::TEXT3,
+            draw::ALIGN_LEFT,
+            true,
+        );
 
         // Category chips: clickable toggles for Config.enabled_kinds. A
         // selected chip gets a soft accent tint + dot; an unselected one is
@@ -1331,7 +1915,16 @@ fn draw_frame(
                     0.32
                 };
                 draw::fill_rr(rt, rx, ry, rw, rh, 12.0 * s, theme::with_a(accent, a));
-                draw::stroke_rr(rt, rx, ry, rw, rh, 12.0 * s, theme::with_a(accent, bd), 1.0 * s);
+                draw::stroke_rr(
+                    rt,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    12.0 * s,
+                    theme::with_a(accent, bd),
+                    1.0 * s,
+                );
             } else {
                 let (bg, bd) = if hov {
                     (theme::white(0.075), theme::white(0.22))
@@ -1344,13 +1937,29 @@ fn draw_frame(
             let dot = if selected { accent } else { COL_RESOURCE_DIM };
             draw::fill_circle(rt, rx + 11.5 * s, ry + rh / 2.0, 3.0 * s, dot);
             let tc = if selected {
-                if hov && buttons_enabled { theme::WHITE } else { COL_OPTION_TEXT }
+                if hov && buttons_enabled {
+                    theme::WHITE
+                } else {
+                    COL_OPTION_TEXT
+                }
             } else if hov {
                 COL_OPTION_TEXT
             } else {
                 COL_RESOURCE_DIM
             };
-            draw::draw_text(rt, dwrite, kind_label(key), rx + 19.0 * s, ry, 42.0 * s, rh, draw::reg(11.0 * s), tc, draw::ALIGN_LEFT, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                kind_label(key),
+                rx + 19.0 * s,
+                ry,
+                42.0 * s,
+                rh,
+                draw::reg(11.0 * s),
+                tc,
+                draw::ALIGN_LEFT,
+                true,
+            );
         }
 
         let configured = ctx.config.resource_dir.trim().to_string();
@@ -1372,19 +1981,55 @@ fn draw_frame(
             }
         };
         let df = draw::reg(9.5 * s);
-        let dir_line = if importing { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { dir_line };
+        let dir_line = if importing {
+            ctx.import_progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            dir_line
+        };
         let dir_shown = draw::truncate(dwrite, &dir_line, df, 282.0 * s);
-        draw::draw_text(rt, dwrite, &dir_shown, 58.0 * s, 499.0 * s, 286.0 * s, 17.0 * s, df, theme::TEXT3, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &dir_shown,
+            58.0 * s,
+            499.0 * s,
+            286.0 * s,
+            17.0 * s,
+            df,
+            theme::TEXT3,
+            draw::ALIGN_LEFT,
+            true,
+        );
 
+        #[allow(clippy::type_complexity)] // (id, rect, label) rows, local to this draw fn
         let resource_buttons: [(&str, (f32, f32, f32, f32), &str); 2] = [
             ("main.resources.choose", theme::RESOURCES_CHOOSE, "选择目录"),
-            ("main.resources.import", theme::RESOURCES_IMPORT, if importing { "导入中…" } else { "导入 ZIP" }),
+            (
+                "main.resources.import",
+                theme::RESOURCES_IMPORT,
+                if importing {
+                    "导入中…"
+                } else {
+                    "导入 ZIP"
+                },
+            ),
         ];
         for (id, rect, text) in resource_buttons {
             let (bx, by, bw, bh) = phys(rect, s);
             let hov = buttons_enabled && hover(id);
-            let bg = if hov { theme::rgba(0xFF, 0xC1, 0x5A, 0.16) } else { theme::white(0.045) };
-            let bd = if hov { theme::rgba(0xFF, 0xC1, 0x5A, 0.55) } else { theme::white(0.10) };
+            let bg = if hov {
+                theme::rgba(0xFF, 0xC1, 0x5A, 0.16)
+            } else {
+                theme::white(0.045)
+            };
+            let bd = if hov {
+                theme::rgba(0xFF, 0xC1, 0x5A, 0.55)
+            } else {
+                theme::white(0.10)
+            };
             let tc = if !buttons_enabled {
                 theme::TEXT4
             } else if hov {
@@ -1394,21 +2039,57 @@ fn draw_frame(
             };
             draw::fill_rr(rt, bx, by, bw, bh, 9.0 * s, bg);
             draw::stroke_rr(rt, bx, by, bw, bh, 9.0 * s, bd, 1.0 * s);
-            draw::draw_text(rt, dwrite, text, bx, by, bw, bh, draw::reg(10.5 * s), tc, draw::ALIGN_CENTER, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                text,
+                bx,
+                by,
+                bw,
+                bh,
+                draw::reg(10.5 * s),
+                tc,
+                draw::ALIGN_CENTER,
+                true,
+            );
         }
     }
 
     // Card 2 — runtime state
     {
-        draw::draw_text(rt, dwrite, "运行状态", 400.0 * s, 410.0 * s, 180.0 * s, 22.0 * s, draw::reg(12.0 * s), theme::CARD_HEAD, draw::ALIGN_LEFT, true);
-        draw::draw_text(rt, dwrite, "本机", 600.0 * s, 410.0 * s, 96.0 * s, 22.0 * s, draw::reg(10.5 * s), theme::CARD_MICRO, draw::ALIGN_RIGHT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            "运行状态",
+            400.0 * s,
+            410.0 * s,
+            180.0 * s,
+            22.0 * s,
+            draw::reg(12.0 * s),
+            theme::CARD_HEAD,
+            draw::ALIGN_LEFT,
+            true,
+        );
+        draw::draw_text(
+            rt,
+            dwrite,
+            "本机",
+            600.0 * s,
+            410.0 * s,
+            96.0 * s,
+            22.0 * s,
+            draw::reg(10.5 * s),
+            theme::CARD_MICRO,
+            draw::ALIGN_RIGHT,
+            true,
+        );
 
         let (title, worker_text): (&str, String) = match status {
             BackendStatus::Idle => ("等待开始", "worker 未启动".to_string()),
             BackendStatus::Starting => ("正在启动", "worker 启动中".to_string()),
             BackendStatus::Running => {
-                let all_ready = snap.resources_total > 0
-                    && snap.resources_loaded >= snap.resources_total;
+                let all_ready =
+                    snap.resources_total > 0 && snap.resources_loaded >= snap.resources_total;
                 if all_ready {
                     ("识别进行中", "worker 已连接 · 本地识别".to_string())
                 } else {
@@ -1432,35 +2113,171 @@ fn draw_frame(
             theme::WAITING_DOT
         };
         if running {
-            draw::fill_circle(rt, 403.0 * s, 459.0 * s, 7.0 * s, theme::with_a(theme::SUCCESS, 0.10));
-            draw::stroke_circle(rt, 403.0 * s, 459.0 * s, 5.6 * s, theme::with_a(theme::SUCCESS, 0.22), 1.0 * s, stroke);
+            draw::fill_circle(
+                rt,
+                403.0 * s,
+                459.0 * s,
+                7.0 * s,
+                theme::with_a(theme::SUCCESS, 0.10),
+            );
+            draw::stroke_circle(
+                rt,
+                403.0 * s,
+                459.0 * s,
+                5.6 * s,
+                theme::with_a(theme::SUCCESS, 0.22),
+                1.0 * s,
+                stroke,
+            );
         } else if is_error {
-            draw::fill_circle(rt, 403.0 * s, 459.0 * s, 7.0 * s, theme::with_a(theme::DANGER, 0.10));
+            draw::fill_circle(
+                rt,
+                403.0 * s,
+                459.0 * s,
+                7.0 * s,
+                theme::with_a(theme::DANGER, 0.10),
+            );
         }
         draw::fill_circle(rt, 403.0 * s, 459.0 * s, 3.6 * s, dot_c);
-        draw::draw_text(rt, dwrite, title, 416.0 * s, 443.0 * s, 260.0 * s, 28.0 * s, draw::bold(18.0 * s), if is_error { theme::ERROR_TEXT } else { theme::TEXT1 }, draw::ALIGN_LEFT, true);
-        draw::draw_text(rt, dwrite, &worker_text, 400.0 * s, 475.0 * s, 300.0 * s, 22.0 * s, draw::reg(11.5 * s), if running { theme::SUCCESS_SOFT_TEXT } else { theme::TEXT3 }, draw::ALIGN_LEFT, true);
-        draw::fill_rect(rt, 400.0 * s, 501.0 * s, 296.0 * s, 1.0 * s, theme::white(0.065));
+        draw::draw_text(
+            rt,
+            dwrite,
+            title,
+            416.0 * s,
+            443.0 * s,
+            260.0 * s,
+            28.0 * s,
+            draw::bold(18.0 * s),
+            if is_error {
+                theme::ERROR_TEXT
+            } else {
+                theme::TEXT1
+            },
+            draw::ALIGN_LEFT,
+            true,
+        );
+        draw::draw_text(
+            rt,
+            dwrite,
+            &worker_text,
+            400.0 * s,
+            475.0 * s,
+            300.0 * s,
+            22.0 * s,
+            draw::reg(11.5 * s),
+            if running {
+                theme::SUCCESS_SOFT_TEXT
+            } else {
+                theme::TEXT3
+            },
+            draw::ALIGN_LEFT,
+            true,
+        );
+        draw::fill_rect(
+            rt,
+            400.0 * s,
+            501.0 * s,
+            296.0 * s,
+            1.0 * s,
+            theme::white(0.065),
+        );
 
-        draw::draw_text(rt, dwrite, "输出设备", 400.0 * s, 506.0 * s, 120.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::TEXT3, draw::ALIGN_LEFT, true);
-        let dev_short = if snap.selected_device.is_none() || snap.selected_device_name.trim().is_empty() {
-            "系统默认输出".to_string()
-        } else {
-            snap.selected_device_name.clone()
-        };
+        draw::draw_text(
+            rt,
+            dwrite,
+            "输出设备",
+            400.0 * s,
+            506.0 * s,
+            120.0 * s,
+            22.0 * s,
+            draw::reg(11.5 * s),
+            theme::TEXT3,
+            draw::ALIGN_LEFT,
+            true,
+        );
+        let dev_short =
+            if snap.selected_device.is_none() || snap.selected_device_name.trim().is_empty() {
+                "系统默认输出".to_string()
+            } else {
+                snap.selected_device_name.clone()
+            };
         let dev_short = draw::truncate(dwrite, &dev_short, draw::reg(12.0 * s), 190.0 * s);
-        draw::draw_text(rt, dwrite, &dev_short, 506.0 * s, 506.0 * s, 190.0 * s, 22.0 * s, draw::reg(12.0 * s), COL_RUNTIME_VALUE, draw::ALIGN_RIGHT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &dev_short,
+            506.0 * s,
+            506.0 * s,
+            190.0 * s,
+            22.0 * s,
+            draw::reg(12.0 * s),
+            COL_RUNTIME_VALUE,
+            draw::ALIGN_RIGHT,
+            true,
+        );
 
-        draw::draw_text(rt, dwrite, "已发送", 400.0 * s, 528.0 * s, 120.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::TEXT3, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            "已发送",
+            400.0 * s,
+            528.0 * s,
+            120.0 * s,
+            22.0 * s,
+            draw::reg(11.5 * s),
+            theme::TEXT3,
+            draw::ALIGN_LEFT,
+            true,
+        );
         let packets = format!("{} packets", draw::thousands(snap.packets_sent));
-        let pf = if running { draw::bold(12.0 * s) } else { draw::reg(12.0 * s) };
-        draw::draw_text(rt, dwrite, &packets, 506.0 * s, 528.0 * s, 190.0 * s, 22.0 * s, pf, COL_PACKETS, draw::ALIGN_RIGHT, true);
+        let pf = if running {
+            draw::bold(12.0 * s)
+        } else {
+            draw::reg(12.0 * s)
+        };
+        draw::draw_text(
+            rt,
+            dwrite,
+            &packets,
+            506.0 * s,
+            528.0 * s,
+            190.0 * s,
+            22.0 * s,
+            pf,
+            COL_PACKETS,
+            draw::ALIGN_RIGHT,
+            true,
+        );
     }
 
     // Card 3 — global hotkeys
     {
-        draw::draw_text(rt, dwrite, "快捷键", 754.0 * s, 410.0 * s, 150.0 * s, 22.0 * s, draw::reg(12.0 * s), theme::CARD_HEAD, draw::ALIGN_LEFT, true);
-        draw::draw_text(rt, dwrite, "全局", 882.0 * s, 410.0 * s, 100.0 * s, 22.0 * s, draw::reg(10.5 * s), theme::CARD_MICRO, draw::ALIGN_RIGHT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            "快捷键",
+            754.0 * s,
+            410.0 * s,
+            150.0 * s,
+            22.0 * s,
+            draw::reg(12.0 * s),
+            theme::CARD_HEAD,
+            draw::ALIGN_LEFT,
+            true,
+        );
+        draw::draw_text(
+            rt,
+            dwrite,
+            "全局",
+            882.0 * s,
+            410.0 * s,
+            100.0 * s,
+            22.0 * s,
+            draw::reg(10.5 * s),
+            theme::CARD_MICRO,
+            draw::ALIGN_RIGHT,
+            true,
+        );
         let rows: [([&str; 3], &str); 3] = [
             (["Ctrl", "Alt", "O"], "打开设置"),
             (["Ctrl", "Alt", "H"], "显示 / 隐藏字幕"),
@@ -1474,36 +2291,145 @@ fn draw_frame(
             for key in keys.iter() {
                 let kw = draw::measure(dwrite, key, kf) + 12.0 * s;
                 draw::fill_rr(rt, kx, cy - 11.0 * s, kw, 22.0 * s, 6.0 * s, theme::KEYCAP);
-                draw::stroke_rr(rt, kx, cy - 11.0 * s, kw, 22.0 * s, 6.0 * s, theme::white(0.12), 1.0 * s);
-                draw::draw_text(rt, dwrite, key, kx, cy - 11.0 * s, kw, 22.0 * s, kf, theme::KEYCAP_TEXT, draw::ALIGN_CENTER, true);
+                draw::stroke_rr(
+                    rt,
+                    kx,
+                    cy - 11.0 * s,
+                    kw,
+                    22.0 * s,
+                    6.0 * s,
+                    theme::white(0.12),
+                    1.0 * s,
+                );
+                draw::draw_text(
+                    rt,
+                    dwrite,
+                    key,
+                    kx,
+                    cy - 11.0 * s,
+                    kw,
+                    22.0 * s,
+                    kf,
+                    theme::KEYCAP_TEXT,
+                    draw::ALIGN_CENTER,
+                    true,
+                );
                 kx += kw + 3.0 * s;
             }
-            draw::draw_text(rt, dwrite, desc, kx + 7.0 * s, cy - 11.0 * s, 150.0 * s, 22.0 * s, draw::reg(12.0 * s), theme::HINT_TEXT, draw::ALIGN_LEFT, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                desc,
+                kx + 7.0 * s,
+                cy - 11.0 * s,
+                150.0 * s,
+                22.0 * s,
+                draw::reg(12.0 * s),
+                theme::HINT_TEXT,
+                draw::ALIGN_LEFT,
+                true,
+            );
         }
     }
 
     // ---- error bar ---------------------------------------------------------
     if let Some((title, msg)) = error_bar(ctx) {
         let (x, y, bw, bh) = phys(theme::ERROR_BAR, s);
-        draw::fill_rr(rt, x, y, bw, bh, 14.0 * s, theme::rgba(0xFF, 0x7A, 0x7A, 0.09));
-        draw::stroke_rr(rt, x, y, bw, bh, 14.0 * s, theme::rgba(0xFF, 0x7A, 0x7A, 0.30), 1.0 * s);
-        icon_alert(rt, 62.0 * s, 590.0 * s, 16.0 * s, COL_ALERT_ICON, 1.45 * s, stroke);
+        draw::fill_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            14.0 * s,
+            theme::rgba(0xFF, 0x7A, 0x7A, 0.09),
+        );
+        draw::stroke_rr(
+            rt,
+            x,
+            y,
+            bw,
+            bh,
+            14.0 * s,
+            theme::rgba(0xFF, 0x7A, 0x7A, 0.30),
+            1.0 * s,
+        );
+        icon_alert(
+            rt,
+            62.0 * s,
+            590.0 * s,
+            16.0 * s,
+            COL_ALERT_ICON,
+            1.45 * s,
+            stroke,
+        );
         let tf = draw::bold(12.5 * s);
         let tw = draw::measure(dwrite, &title, tf);
-        draw::draw_text(rt, dwrite, &title, 78.0 * s, 576.0 * s, tw + 2.0 * s, 28.0 * s, tf, theme::DANGER_TEXT, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &title,
+            78.0 * s,
+            576.0 * s,
+            tw + 2.0 * s,
+            28.0 * s,
+            tf,
+            theme::DANGER_TEXT,
+            draw::ALIGN_LEFT,
+            true,
+        );
         let bx = 78.0 * s + tw + 8.0 * s;
         let avail = 990.0 * s - bx;
         if avail > 10.0 * s {
             let bf = draw::reg(12.5 * s);
             let body = draw::truncate(dwrite, &msg, bf, avail);
-            draw::draw_text(rt, dwrite, &body, bx, 576.0 * s, avail, 28.0 * s, bf, theme::DANGER_SOFT_TEXT, draw::ALIGN_LEFT, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                &body,
+                bx,
+                576.0 * s,
+                avail,
+                28.0 * s,
+                bf,
+                theme::DANGER_SOFT_TEXT,
+                draw::ALIGN_LEFT,
+                true,
+            );
         }
     }
 
     // ---- footer ------------------------------------------------------------
-    draw::fill_rect(rt, 36.0 * s, 628.0 * s, 968.0 * s, 1.0 * s, theme::white(0.065));
-    icon_shield(rt, 44.0 * s, 649.5 * s, 16.0 * s, theme::FOOTER, 1.4 * s, stroke);
-    draw::draw_text(rt, dwrite, "本地处理 · 不上传音频", 58.0 * s, 639.0 * s, 148.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_LEFT, true);
+    draw::fill_rect(
+        rt,
+        36.0 * s,
+        628.0 * s,
+        968.0 * s,
+        1.0 * s,
+        theme::white(0.065),
+    );
+    icon_shield(
+        rt,
+        44.0 * s,
+        649.5 * s,
+        16.0 * s,
+        theme::FOOTER,
+        1.4 * s,
+        stroke,
+    );
+    draw::draw_text(
+        rt,
+        dwrite,
+        "本地处理 · 不上传音频",
+        58.0 * s,
+        639.0 * s,
+        148.0 * s,
+        22.0 * s,
+        draw::reg(11.5 * s),
+        theme::FOOTER,
+        draw::ALIGN_LEFT,
+        true,
+    );
     for (id, rect, label) in performance_buttons(ctx.config.performance) {
         let (x, y, bw, bh) = phys(rect, s);
         let enabled = resources_editable(ctx);
@@ -1511,8 +2437,19 @@ fn draw_frame(
         let color = if on { theme::AMBER_TEXT } else { theme::TEXT1 };
         let alpha = if enabled && hover(id) { 0.18 } else { 0.08 };
         draw::fill_rr(rt, x, y, bw, bh, 9. * s, theme::with_a(color, alpha));
-        draw::draw_text(rt, dwrite, label, x, y, bw, bh, draw::reg(12. * s),
-            theme::with_a(color, if enabled { 1. } else { 0.6 }), draw::ALIGN_CENTER, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            label,
+            x,
+            y,
+            bw,
+            bh,
+            draw::reg(12. * s),
+            theme::with_a(color, if enabled { 1. } else { 0.6 }),
+            draw::ALIGN_CENTER,
+            true,
+        );
     }
     if ctx.config.performance.monitor {
         let summary = if running {
@@ -1521,11 +2458,34 @@ fn draw_frame(
             "开始识别后显示性能数据"
         };
         for (i, line) in summary.lines().take(2).enumerate() {
-            draw::draw_text(rt, dwrite, line, 452. * s, (632. + i as f32 * 17.) * s,
-                460. * s, 17. * s, draw::reg(11.5 * s), theme::TEXT1, draw::ALIGN_LEFT, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                line,
+                452. * s,
+                (632. + i as f32 * 17.) * s,
+                460. * s,
+                17. * s,
+                draw::reg(11.5 * s),
+                theme::TEXT1,
+                draw::ALIGN_LEFT,
+                true,
+            );
         }
     }
-    draw::draw_text(rt, dwrite, &format!("版本 {}", theme::VERSION), 916.0 * s, 639.0 * s, 88.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_RIGHT, true);
+    draw::draw_text(
+        rt,
+        dwrite,
+        &format!("版本 {}", theme::VERSION),
+        916.0 * s,
+        639.0 * s,
+        88.0 * s,
+        22.0 * s,
+        draw::reg(11.5 * s),
+        theme::FOOTER,
+        draw::ALIGN_RIGHT,
+        true,
+    );
 
     // ---- device dropdown overlay ------------------------------------------
     if ctx.drop_open && device_enabled {
@@ -1549,10 +2509,35 @@ fn draw_dropdown(
     let s = ctx.scale;
     let snap = &ctx.snapshot;
     // soft two-layer shadow + popover body
-    draw::fill_rr(rt, g.x - 1.0 * s, g.y + 8.0 * s, g.w + 2.0 * s, g.h + 2.0 * s, 18.0 * s, theme::black(0.18));
-    draw::fill_rr(rt, g.x - 2.0 * s, g.y + 16.0 * s, g.w + 4.0 * s, g.h + 6.0 * s, 24.0 * s, theme::black(0.14));
+    draw::fill_rr(
+        rt,
+        g.x - 1.0 * s,
+        g.y + 8.0 * s,
+        g.w + 2.0 * s,
+        g.h + 2.0 * s,
+        18.0 * s,
+        theme::black(0.18),
+    );
+    draw::fill_rr(
+        rt,
+        g.x - 2.0 * s,
+        g.y + 16.0 * s,
+        g.w + 4.0 * s,
+        g.h + 6.0 * s,
+        24.0 * s,
+        theme::black(0.14),
+    );
     draw::fill_rr(rt, g.x, g.y, g.w, g.h, 14.0 * s, theme::POPOVER);
-    draw::stroke_rr(rt, g.x, g.y, g.w, g.h, 14.0 * s, theme::white(0.14), 1.0 * s);
+    draw::stroke_rr(
+        rt,
+        g.x,
+        g.y,
+        g.w,
+        g.h,
+        14.0 * s,
+        theme::white(0.14),
+        1.0 * s,
+    );
 
     let rf = draw::reg(13.0 * s);
 
@@ -1562,32 +2547,109 @@ fn draw_dropdown(
         let sel = is_default_selected(ctx);
         let hov = ctx.hover.as_deref() == Some("main.device.option.0");
         if sel {
-            draw::fill_rr(rt, ox, oy, ow, oh, 10.0 * s, theme::with_a(theme::AMBER, 0.10));
+            draw::fill_rr(
+                rt,
+                ox,
+                oy,
+                ow,
+                oh,
+                10.0 * s,
+                theme::with_a(theme::AMBER, 0.10),
+            );
         } else if hov {
             draw::fill_rr(rt, ox, oy, ow, oh, 10.0 * s, theme::white(0.06));
         }
-        let tc = if sel { theme::AMBER_TEXT } else if hov { theme::TEXT1 } else { COL_OPTION_TEXT };
+        let tc = if sel {
+            theme::AMBER_TEXT
+        } else if hov {
+            theme::TEXT1
+        } else {
+            COL_OPTION_TEXT
+        };
         let avail = ow - 24.0 * s - 30.0 * s;
         let txt = draw::truncate(dwrite, DEFAULT_DEVICE_LABEL, rf, avail);
-        draw::draw_text(rt, dwrite, &txt, ox + 12.0 * s, oy, avail, oh, rf, tc, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &txt,
+            ox + 12.0 * s,
+            oy,
+            avail,
+            oh,
+            rf,
+            tc,
+            draw::ALIGN_LEFT,
+            true,
+        );
         if sel {
-            icon_check(rt, ox + ow - 20.0 * s, oy + oh / 2.0, 16.0 * s, theme::AMBER, 1.8 * s, stroke);
+            icon_check(
+                rt,
+                ox + ow - 20.0 * s,
+                oy + oh / 2.0,
+                16.0 * s,
+                theme::AMBER,
+                1.8 * s,
+                stroke,
+            );
         }
     }
-    draw::fill_rect(rt, g.x + 10.0 * s, g.sep_y, g.w - 20.0 * s, 1.0 * s, theme::white(0.08));
+    draw::fill_rect(
+        rt,
+        g.x + 10.0 * s,
+        g.sep_y,
+        g.w - 20.0 * s,
+        1.0 * s,
+        theme::white(0.08),
+    );
 
     if let Some((sx, sy, sw, sh)) = g.status {
         let cf = draw::reg(11.5 * s);
         if snap.devices_loading {
-            draw_spinner(rt, sx + 22.0 * s, sy + sh / 2.0, 6.0 * s, 1.6 * s, spin, theme::AMBER, theme::with_a(theme::AMBER, 0.25), stroke);
-            draw::draw_text(rt, dwrite, "正在查找播放设备…", sx + 40.0 * s, sy, sw - 48.0 * s, sh, draw::reg(12.0 * s), theme::TEXT3, draw::ALIGN_LEFT, true);
+            draw_spinner(
+                rt,
+                sx + 22.0 * s,
+                sy + sh / 2.0,
+                6.0 * s,
+                1.6 * s,
+                spin,
+                theme::AMBER,
+                theme::with_a(theme::AMBER, 0.25),
+                stroke,
+            );
+            draw::draw_text(
+                rt,
+                dwrite,
+                "正在查找播放设备…",
+                sx + 40.0 * s,
+                sy,
+                sw - 48.0 * s,
+                sh,
+                draw::reg(12.0 * s),
+                theme::TEXT3,
+                draw::ALIGN_LEFT,
+                true,
+            );
         } else {
-            draw::draw_text(rt, dwrite, "未检测到其他播放设备", sx + 12.0 * s, sy, sw - 24.0 * s, sh, cf, theme::TEXT3, draw::ALIGN_LEFT, true);
+            draw::draw_text(
+                rt,
+                dwrite,
+                "未检测到其他播放设备",
+                sx + 12.0 * s,
+                sy,
+                sw - 24.0 * s,
+                sh,
+                cf,
+                theme::TEXT3,
+                draw::ALIGN_LEFT,
+                true,
+            );
         }
     }
 
     for row in &g.rows {
-        let Some(dev) = snap.devices.get(row.dev_index) else { continue };
+        let Some(dev) = snap.devices.get(row.dev_index) else {
+            continue;
+        };
         let hid = format!("main.device.option.{}", row.abs_index);
         let hov = ctx.hover.as_deref() == Some(hid.as_str());
         let sel = match snap.selected_device.as_deref() {
@@ -1595,15 +2657,41 @@ fn draw_dropdown(
             _ => false,
         };
         if sel {
-            draw::fill_rr(rt, row.x, row.y, row.w, row.h, 10.0 * s, theme::with_a(theme::AMBER, 0.10));
+            draw::fill_rr(
+                rt,
+                row.x,
+                row.y,
+                row.w,
+                row.h,
+                10.0 * s,
+                theme::with_a(theme::AMBER, 0.10),
+            );
         } else if hov {
             draw::fill_rr(rt, row.x, row.y, row.w, row.h, 10.0 * s, theme::white(0.06));
         }
-        let tc = if sel { theme::AMBER_TEXT } else if hov { theme::TEXT1 } else { COL_OPTION_TEXT };
+        let tc = if sel {
+            theme::AMBER_TEXT
+        } else if hov {
+            theme::TEXT1
+        } else {
+            COL_OPTION_TEXT
+        };
         let avail = row.w - 24.0 * s - 30.0 * s;
         let txt = draw::truncate(dwrite, &dev.name, rf, avail);
         let tw = draw::measure(dwrite, &txt, rf);
-        draw::draw_text(rt, dwrite, &txt, row.x + 12.0 * s, row.y, avail, row.h, rf, tc, draw::ALIGN_LEFT, true);
+        draw::draw_text(
+            rt,
+            dwrite,
+            &txt,
+            row.x + 12.0 * s,
+            row.y,
+            avail,
+            row.h,
+            rf,
+            tc,
+            draw::ALIGN_LEFT,
+            true,
+        );
         if dev.is_default {
             let cf = draw::reg(10.5 * s);
             let cw = draw::measure(dwrite, "默认", cf) + 12.0 * s;
@@ -1611,18 +2699,63 @@ fn draw_dropdown(
             if cx + cw <= row.x + row.w - 34.0 * s {
                 let cy = row.y + (row.h - 18.0 * s) / 2.0;
                 draw::fill_rr(rt, cx, cy, cw, 18.0 * s, 9.0 * s, theme::white(0.06));
-                draw::stroke_rr(rt, cx, cy, cw, 18.0 * s, 9.0 * s, theme::white(0.10), 1.0 * s);
-                draw::draw_text(rt, dwrite, "默认", cx, cy, cw, 18.0 * s, cf, theme::CARD_MICRO, draw::ALIGN_CENTER, true);
+                draw::stroke_rr(
+                    rt,
+                    cx,
+                    cy,
+                    cw,
+                    18.0 * s,
+                    9.0 * s,
+                    theme::white(0.10),
+                    1.0 * s,
+                );
+                draw::draw_text(
+                    rt,
+                    dwrite,
+                    "默认",
+                    cx,
+                    cy,
+                    cw,
+                    18.0 * s,
+                    cf,
+                    theme::CARD_MICRO,
+                    draw::ALIGN_CENTER,
+                    true,
+                );
             }
         }
         if sel {
-            icon_check(rt, row.x + row.w - 20.0 * s, row.y + row.h / 2.0, 16.0 * s, theme::AMBER, 1.8 * s, stroke);
+            icon_check(
+                rt,
+                row.x + row.w - 20.0 * s,
+                row.y + row.h / 2.0,
+                16.0 * s,
+                theme::AMBER,
+                1.8 * s,
+                stroke,
+            );
         }
     }
 
     if let (Some(track), Some(thumb)) = (g.track, g.thumb) {
-        draw::fill_rr(rt, track.0, track.1, track.2, track.3, 1.5 * s, theme::white(0.06));
-        draw::fill_rr(rt, thumb.0, thumb.1, thumb.2, thumb.3, 1.5 * s, theme::white(0.22));
+        draw::fill_rr(
+            rt,
+            track.0,
+            track.1,
+            track.2,
+            track.3,
+            1.5 * s,
+            theme::white(0.06),
+        );
+        draw::fill_rr(
+            rt,
+            thumb.0,
+            thumb.1,
+            thumb.2,
+            thumb.3,
+            1.5 * s,
+            theme::white(0.22),
+        );
     }
 }
 
@@ -1640,7 +2773,12 @@ fn start_drag(hwnd: HWND, lparam: LPARAM) {
     });
     unsafe {
         let _ = ReleaseCapture();
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(lp));
+        SendMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            Some(WPARAM(HTCAPTION as usize)),
+            Some(lp),
+        );
     }
     let _ = with_ctx(sync_ui);
     invalidate(hwnd);
@@ -1650,12 +2788,14 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-
 fn choose_resource_dir(hwnd: HWND) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
-    let Some(dir) = folder_picker::pick_folder(hwnd, "选择识别资源目录（GameSub，包含 .distribution\\resources.json）") else {
+    let Some(dir) = folder_picker::pick_folder(
+        hwnd,
+        "选择识别资源目录（GameSub，包含 .distribution\\resources.json）",
+    ) else {
         return;
     };
     match resources::inspect_dir(&dir) {
@@ -1692,7 +2832,9 @@ fn import_resource_zip(hwnd: HWND) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
-    let Some(paths) = folder_picker::pick_archives(hwnd) else { return };
+    let Some(paths) = folder_picker::pick_archives(hwnd) else {
+        return;
+    };
     let app_dir = with_ctx(|ctx| ctx.app_dir.clone());
     let dest = resources::default_resource_root(&app_dir);
     if dest.exists() && !confirm_import_overwrite(hwnd, &dest) {
@@ -1780,7 +2922,11 @@ pub(crate) fn request_exit(hwnd: HWND) {
 
 fn open_settings(hwnd: HWND) {
     let allowed = with_ctx(|ctx| {
-        !ctx.exiting && !matches!(ctx.snapshot.status, BackendStatus::Starting | BackendStatus::Stopping)
+        !ctx.exiting
+            && !matches!(
+                ctx.snapshot.status,
+                BackendStatus::Starting | BackendStatus::Stopping
+            )
     });
     if !allowed {
         return;
@@ -1826,10 +2972,13 @@ fn refresh_settings(hwnd: HWND) {
 fn on_timer(hwnd: HWND) {
     poll_resource_import(hwnd);
     let (animating, post_destroy, need_focus, relaxed) = update_window(hwnd);
-    unsafe { let _ = SetTimer(Some(hwnd), TIMER_ID, if relaxed { 200 } else { 80 }, None); }
+    unsafe {
+        let _ = SetTimer(Some(hwnd), TIMER_ID, if relaxed { 200 } else { 80 }, None);
+    }
     if post_destroy {
         // Post (never send): DestroyWindow runs later, outside this borrow.
-        let posted = unsafe { PostMessageW(Some(hwnd), WM_APP_DESTROY, WPARAM(0), LPARAM(0)) }.is_ok();
+        let posted =
+            unsafe { PostMessageW(Some(hwnd), WM_APP_DESTROY, WPARAM(0), LPARAM(0)) }.is_ok();
         with_ctx(|ctx| ctx.exit_posted = posted);
         return;
     }
@@ -1867,6 +3016,7 @@ fn on_timer(hwnd: HWND) {
 // Vector icons (Direct2D geometry, physical pixels)
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
 fn draw_spinner(
     rt: &ID2D1HwndRenderTarget,
     cx: f32,
@@ -1883,28 +3033,94 @@ fn draw_spinner(
     draw::polyline(rt, &pts, color, thick, stroke);
 }
 
-fn icon_minimize(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, half: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_minimize(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    half: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     draw::line(rt, cx - half, cy, cx + half, cy, color, thick, stroke);
 }
 
-fn icon_close(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, half: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
-    draw::line(rt, cx - half, cy - half, cx + half, cy + half, color, thick, stroke);
-    draw::line(rt, cx - half, cy + half, cx + half, cy - half, color, thick, stroke);
+fn icon_close(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    half: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
+    draw::line(
+        rt,
+        cx - half,
+        cy - half,
+        cx + half,
+        cy + half,
+        color,
+        thick,
+        stroke,
+    );
+    draw::line(
+        rt,
+        cx - half,
+        cy + half,
+        cx + half,
+        cy - half,
+        color,
+        thick,
+        stroke,
+    );
 }
 
-fn icon_play(rt: &ID2D1HwndRenderTarget, d2d: &ID2D1Factory, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F) {
+fn icon_play(
+    rt: &ID2D1HwndRenderTarget,
+    d2d: &ID2D1Factory,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) {
     let w = size * 0.80;
     let h = size * 0.92;
     let x0 = cx - w * 0.44;
-    draw::fill_triangle(rt, d2d, (x0, cy - h * 0.5), (x0 + w, cy + 0.01 * size), (x0, cy + h * 0.5), color);
+    draw::fill_triangle(
+        rt,
+        d2d,
+        (x0, cy - h * 0.5),
+        (x0 + w, cy + 0.01 * size),
+        (x0, cy + h * 0.5),
+        color,
+    );
 }
 
 fn icon_stop(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F) {
     let side = size * 0.613;
-    draw::fill_rr(rt, cx - side / 2.0, cy - side / 2.0, side, side, size * 0.147, color);
+    draw::fill_rr(
+        rt,
+        cx - side / 2.0,
+        cy - side / 2.0,
+        side,
+        side,
+        size * 0.147,
+        color,
+    );
 }
 
-fn icon_chevron(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, width: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle, up: bool) {
+#[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
+fn icon_chevron(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    width: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+    up: bool,
+) {
     let half = width * 0.42;
     let hh = width * 0.27;
     let pts = if up {
@@ -1915,7 +3131,15 @@ fn icon_chevron(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, width: f32, color:
     draw::polyline(rt, &pts, color, thick, stroke);
 }
 
-fn icon_check(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_check(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     let k = size / 16.0;
     let pts = [
         (cx - 4.4 * k, cy + 0.2 * k),
@@ -1925,7 +3149,15 @@ fn icon_check(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2
     draw::polyline(rt, &pts, color, thick, stroke);
 }
 
-fn icon_refresh(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, r: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_refresh(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     let start = -50.0f32;
     let sweep = 282.0f32;
     let pts = draw::arc_points(cx, cy, r, r, start, sweep, 22);
@@ -1935,23 +3167,61 @@ fn icon_refresh(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, r: f32, color: D2D
     let back = end - std::f32::consts::FRAC_PI_2;
     for d in [-0.62f32, 0.62] {
         let a = back + d;
-        draw::line(rt, tip.0, tip.1, tip.0 + r * 0.55 * a.cos(), tip.1 + r * 0.55 * a.sin(), color, thick, stroke);
+        draw::line(
+            rt,
+            tip.0,
+            tip.1,
+            tip.0 + r * 0.55 * a.cos(),
+            tip.1 + r * 0.55 * a.sin(),
+            color,
+            thick,
+            stroke,
+        );
     }
 }
 
-fn icon_power(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_power(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     let r = size * 0.36;
     let pts = draw::arc_points(cx, cy, r, r, -52.0, 284.0, 24);
     draw::polyline(rt, &pts, color, thick, stroke);
-    draw::line(rt, cx, cy - r * 1.32, cx, cy - r * 0.12, color, thick, stroke);
+    draw::line(
+        rt,
+        cx,
+        cy - r * 1.32,
+        cx,
+        cy - r * 0.12,
+        color,
+        thick,
+        stroke,
+    );
 }
 
 /// Down-arrow into an open tray (hide-to-tray). Drawn on the same 16-unit
 /// grid as the other action-row glyphs.
-fn icon_tray(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_tray(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     let k = size / 16.0;
     draw::line(rt, cx, cy - 6.6 * k, cx, cy - 0.2 * k, color, thick, stroke);
-    let head = [(cx - 3.2 * k, cy - 3.0 * k), (cx, cy + 0.4 * k), (cx + 3.2 * k, cy - 3.0 * k)];
+    let head = [
+        (cx - 3.2 * k, cy - 3.0 * k),
+        (cx, cy + 0.4 * k),
+        (cx + 3.2 * k, cy - 3.0 * k),
+    ];
     draw::polyline(rt, &head, color, thick, stroke);
     let tray = [
         (cx - 6.6 * k, cy + 2.4 * k),
@@ -1962,10 +3232,27 @@ fn icon_tray(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D
     draw::polyline(rt, &tray, color, thick, stroke);
 }
 
-fn icon_sliders(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, size: f32, color: D2D1_COLOR_F, bg: D2D1_COLOR_F, stroke: &ID2D1StrokeStyle) {
+fn icon_sliders(
+    rt: &ID2D1HwndRenderTarget,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    bg: D2D1_COLOR_F,
+    stroke: &ID2D1StrokeStyle,
+) {
     let k = size / 16.0;
     for yy in [4.0f32, 8.0, 12.0] {
-        draw::line(rt, x + 1.0 * k, y + yy * k, x + 15.0 * k, y + yy * k, color, 1.4 * k, stroke);
+        draw::line(
+            rt,
+            x + 1.0 * k,
+            y + yy * k,
+            x + 15.0 * k,
+            y + yy * k,
+            color,
+            1.4 * k,
+            stroke,
+        );
     }
     for (kx, ky) in [(9.8f32, 4.0f32), (5.0, 8.0), (10.5, 12.0)] {
         let px = x + kx * k;
@@ -1976,7 +3263,14 @@ fn icon_sliders(rt: &ID2D1HwndRenderTarget, x: f32, y: f32, size: f32, color: D2
     }
 }
 
-fn icon_waveform(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F, stroke: &ID2D1StrokeStyle) {
+fn icon_waveform(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    stroke: &ID2D1StrokeStyle,
+) {
     let offs = [-0.34f32, -0.17, 0.0, 0.17, 0.34];
     let hs = [0.36f32, 0.66, 0.94, 0.58, 0.28];
     let thick = (size * 0.105).max(1.2);
@@ -1987,7 +3281,15 @@ fn icon_waveform(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color:
     }
 }
 
-fn icon_alert(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_alert(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     let hw = size * 0.44;
     let hh = size * 0.40;
     let pts = [
@@ -1997,11 +3299,28 @@ fn icon_alert(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2
         (cx, cy - hh),
     ];
     draw::polyline(rt, &pts, color, thick, stroke);
-    draw::line(rt, cx, cy - hh * 0.24, cx, cy + hh * 0.28, color, thick, stroke);
+    draw::line(
+        rt,
+        cx,
+        cy - hh * 0.24,
+        cx,
+        cy + hh * 0.28,
+        color,
+        thick,
+        stroke,
+    );
     draw::fill_circle(rt, cx, cy + hh * 0.58, thick * 0.62, color);
 }
 
-fn icon_shield(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F, thick: f32, stroke: &ID2D1StrokeStyle) {
+fn icon_shield(
+    rt: &ID2D1HwndRenderTarget,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+    thick: f32,
+    stroke: &ID2D1StrokeStyle,
+) {
     let k = size / 16.0;
     let pts = [
         (cx - 5.9 * k, cy - 5.6 * k),
@@ -2090,8 +3409,14 @@ mod tests {
         let b = Hit::new("b", 10, 10, 20, 20, "b", "button", None, false);
         let c = Hit::new("c", 10, 10, 20, 20, "c", "button", None, true);
         let hits = vec![a, b, c];
-        assert_eq!(hit_at_enabled(&hits, 15, 15).map(|h| h.id.as_str()), Some("b"));
-        assert_eq!(hit_at_enabled(&hits, 50, 50).map(|h| h.id.as_str()), Some("a"));
+        assert_eq!(
+            hit_at_enabled(&hits, 15, 15).map(|h| h.id.as_str()),
+            Some("b")
+        );
+        assert_eq!(
+            hit_at_enabled(&hits, 50, 50).map(|h| h.id.as_str()),
+            Some("a")
+        );
         assert!(hit_at_enabled(&hits, 200, 200).is_none());
         // padding is inclusive on the top-left and exclusive on the bottom-right
         assert!(hit_at_enabled(&hits, 100, 50).is_none());
@@ -2100,12 +3425,30 @@ mod tests {
 
     #[test]
     fn hit_rects_follow_dpi_scale() {
-        let h = scaled_hit("main.start_stop", theme::BTN_MAIN, 1.25, "启动字幕", "primary", Some("#FFC15A"), None, false);
+        let h = scaled_hit(
+            "main.start_stop",
+            theme::BTN_MAIN,
+            1.25,
+            "启动字幕",
+            "primary",
+            Some("#FFC15A"),
+            None,
+            false,
+        );
         // Edges are rounded independently (322 * 1.25 = 402.5 -> 403; the
         // drawn button starts at the same physical pixel).
         assert_eq!((h.x, h.y), (45, 403));
         assert_eq!((h.w, h.h), (230, 72));
-        let h1 = scaled_hit("main.start_stop", theme::BTN_MAIN, 1.0, "启动字幕", "primary", None, None, false);
+        let h1 = scaled_hit(
+            "main.start_stop",
+            theme::BTN_MAIN,
+            1.0,
+            "启动字幕",
+            "primary",
+            None,
+            None,
+            false,
+        );
         assert_eq!((h1.x, h1.y, h1.w, h1.h), (36, 322, 184, 58));
         assert_eq!(h1.disabled, Some(false));
     }
@@ -2121,7 +3464,10 @@ mod tests {
         assert_eq!(kind_hit_id(config::RegionKey::Police), "main.kind.police");
         assert_eq!(kind_from_hit("main.kind.unknown"), None);
         assert_eq!(kind_from_hit("main.device.option.1"), None);
-        let labels: Vec<&str> = config::RegionKey::ALL.iter().map(|k| kind_label(*k)).collect();
+        let labels: Vec<&str> = config::RegionKey::ALL
+            .iter()
+            .map(|k| kind_label(*k))
+            .collect();
         assert_eq!(labels, vec!["电台", "音乐", "NPC", "警察"]);
         assert_eq!(theme::VERSION, env!("CARGO_PKG_VERSION"));
     }
@@ -2130,7 +3476,10 @@ mod tests {
     fn chip_geometry_stays_inside_the_resources_card() {
         let (cx, cy, cw, ch) = theme::CARD_RESOURCES;
         for (i, &(x, y, w, h)) in theme::KIND_CHIPS.iter().enumerate() {
-            assert!(x >= cx && y >= cy && x + w <= cx + cw && y + h <= cy + ch, "chip {i} escapes the card");
+            assert!(
+                x >= cx && y >= cy && x + w <= cx + cw && y + h <= cy + ch,
+                "chip {i} escapes the card"
+            );
             // Chips stay above the directory line (499) and the buttons (521).
             assert!(y + h <= 499.0);
         }
@@ -2151,13 +3500,22 @@ mod tests {
         assert_eq!(next, vec!["radio", "music", "npc", "police"]);
         // Even when a stored list is out of order the result is canonical.
         cfg.enabled_kinds = vec!["police".to_string(), "radio".to_string()];
-        assert_eq!(toggled_kinds(&cfg, config::RegionKey::Talk).unwrap(), vec!["police"]);
-        assert_eq!(toggled_kinds(&cfg, config::RegionKey::Music).unwrap(), vec!["radio", "music", "police"]);
+        assert_eq!(
+            toggled_kinds(&cfg, config::RegionKey::Talk).unwrap(),
+            vec!["police"]
+        );
+        assert_eq!(
+            toggled_kinds(&cfg, config::RegionKey::Music).unwrap(),
+            vec!["radio", "music", "police"]
+        );
         // The last enabled category cannot be switched off …
         cfg.enabled_kinds = vec!["police".to_string()];
         assert_eq!(toggled_kinds(&cfg, config::RegionKey::Police), None);
         // … but any other chip can still be enabled on top of it.
-        assert_eq!(toggled_kinds(&cfg, config::RegionKey::Talk).unwrap(), vec!["radio", "police"]);
+        assert_eq!(
+            toggled_kinds(&cfg, config::RegionKey::Talk).unwrap(),
+            vec!["radio", "police"]
+        );
     }
 
     #[test]
@@ -2168,11 +3526,17 @@ mod tests {
         assert_eq!(ty, ey);
         assert_eq!(th, eh);
         assert_eq!(tx + tw + 12.0, ex, "12 px gap between tray and exit");
-        assert!(sx + sw < tx, "tray button must not overlap the settings button");
+        assert!(
+            sx + sw < tx,
+            "tray button must not overlap the settings button"
+        );
         assert!(tx >= 0.0 && tx + tw <= theme::LOGICAL_W);
         // icon slot (16) + gap (8) + five CJK glyphs at 14 px must fit with padding
         let needed = 16.0 + 8.0 + 5.0 * 14.0;
-        assert!(needed < tw - 10.0, "label needs {needed} px, button is {tw}");
+        assert!(
+            needed < tw - 10.0,
+            "label needs {needed} px, button is {tw}"
+        );
     }
 
     #[test]
@@ -2200,7 +3564,10 @@ mod tests {
         assert_eq!(ux, mx + mw + 12.0, "12 px gap after the primary button");
         assert_eq!(gx, ux + uw + 8.0, "8 px gap between the two presets");
         assert_eq!(sx, gx + gw + 12.0, "settings follows the presets");
-        assert!(sx + sw < theme::BTN_TRAY.0, "presets/settings must not reach the tray button");
+        assert!(
+            sx + sw < theme::BTN_TRAY.0,
+            "presets/settings must not reach the tray button"
+        );
         // 四个 13 px 汉字必须放得下（左右各留至少 5 px）
         for w in [uw, gw] {
             assert!(4.0 * 13.0 < w - 10.0, "label needs 52 px, button is {w}");
@@ -2212,8 +3579,10 @@ mod tests {
         assert_eq!(preset_from_hit("main.preset.radio"), None);
         assert_eq!(preset_from_hit("main.settings"), None);
         // 预设与配置里的 enabled_kinds 互相推导
-        let mut cfg = config::Config::default();
-        cfg.enabled_kinds = P::Music.kinds().iter().map(|k| k.to_string()).collect();
+        let mut cfg = config::Config {
+            enabled_kinds: P::Music.kinds().iter().map(|k| k.to_string()).collect(),
+            ..config::Config::default()
+        };
         assert_eq!(cfg.recognition_preset(), Some(P::Music));
         cfg.enabled_kinds = P::Game.kinds().iter().map(|k| k.to_string()).collect();
         assert_eq!(cfg.recognition_preset(), Some(P::Game));
@@ -2225,7 +3594,9 @@ fn redraw(hwnd: HWND) {
 }
 
 fn minimize_main_window(hwnd: HWND) {
-    unsafe { let _ = ShowWindow(hwnd, SW_MINIMIZE); }
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_MINIMIZE);
+    }
 }
 
 fn exit_from_click(hwnd: HWND) {
@@ -2233,7 +3604,9 @@ fn exit_from_click(hwnd: HWND) {
 }
 
 fn focus_main_window(hwnd: HWND) {
-    unsafe { let _ = SetForegroundWindow(hwnd); }
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
 }
 
 fn reopen_editor(hwnd: HWND, cfg: config::Config, locked: bool) {

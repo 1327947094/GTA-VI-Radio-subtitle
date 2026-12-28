@@ -5,11 +5,12 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows::core::{implement, Error, Ref, Result as WinResult, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Graphics::DirectWrite::{
-    IDWriteFactory, IDWriteFontCollection, IDWriteFontCollectionLoader, IDWriteFontCollectionLoader_Impl,
-    IDWriteFontFile, IDWriteFontFileEnumerator, IDWriteFontFileEnumerator_Impl,
+    IDWriteFactory, IDWriteFontCollection, IDWriteFontCollectionLoader,
+    IDWriteFontCollectionLoader_Impl, IDWriteFontFile, IDWriteFontFileEnumerator,
+    IDWriteFontFileEnumerator_Impl,
 };
+use windows::core::{BOOL, Error, HSTRING, PCWSTR, Ref, Result as WinResult, implement};
 
 #[implement(IDWriteFontCollectionLoader)]
 struct PathCollectionLoader {
@@ -30,7 +31,11 @@ impl IDWriteFontCollectionLoader_Impl for PathCollectionLoader_Impl {
                 let w = HSTRING::from(path.to_string_lossy().as_ref());
                 files.push(factory.CreateFontFileReference(PCWSTR(w.as_ptr()), None)?);
             }
-            Ok(FontFileEnumerator { files, index: AtomicUsize::new(0) }.into())
+            Ok(FontFileEnumerator {
+                files,
+                index: AtomicUsize::new(0),
+            }
+            .into())
         }
     }
 }
@@ -62,12 +67,22 @@ impl IDWriteFontFileEnumerator_Impl for FontFileEnumerator_Impl {
 }
 
 /// Returns a collection holding `path`, or an error if the font cannot be read.
-pub fn load_font_collection(factory: &IDWriteFactory, path: &PathBuf) -> WinResult<IDWriteFontCollection> {
-    let loader: IDWriteFontCollectionLoader = PathCollectionLoader { paths: vec![path.clone()] }.into();
+pub fn load_font_collection(
+    factory: &IDWriteFactory,
+    path: &std::path::Path,
+) -> WinResult<IDWriteFontCollection> {
+    let loader: IDWriteFontCollectionLoader = PathCollectionLoader {
+        paths: vec![path.to_path_buf()],
+    }
+    .into();
     let key = b"veyrasub-bundled-noto-sans-sc";
     unsafe {
         factory.RegisterFontCollectionLoader(&loader)?;
-        let result = factory.CreateCustomFontCollection(&loader, key.as_ptr() as *const c_void, key.len() as u32);
+        let result = factory.CreateCustomFontCollection(
+            &loader,
+            key.as_ptr() as *const c_void,
+            key.len() as u32,
+        );
         let _ = factory.UnregisterFontCollectionLoader(&loader);
         result
     }

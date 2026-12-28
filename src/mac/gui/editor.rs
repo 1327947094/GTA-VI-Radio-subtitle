@@ -40,16 +40,19 @@
 //!   crosshair for corners — AppKit has no diagonal resize cursor).
 //! * Numeric fields use KeyDown and SelectAll.
 
-
-use crate::config::{CaptionMode, Config, RegionConfig, RegionKey, MAX_LYRIC_LINES, MIN_LYRIC_LINES};
+use crate::config::{
+    CaptionMode, Config, MAX_LYRIC_LINES, MIN_LYRIC_LINES, RegionConfig, RegionKey,
+};
 use objc2::MainThreadMarker;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use super::draw::{self, Target};
-use super::mac_window::{self, MacWindow, MouseButton, ScreenRect, UiEvent, WindowLevel, WindowOptions};
+use super::mac_window::{
+    self, MacWindow, MouseButton, ScreenRect, UiEvent, WindowLevel, WindowOptions,
+};
 use super::theme::Color;
 
 mod gfx;
@@ -80,21 +83,54 @@ const BG_PALETTE: [&str; 12] = [
     "#143C38", "#1D3A2A", "#4A3719", "#5C5043",
 ];
 const BG_NAMES: [&str; 12] = [
-    "墨夜", "藏蓝", "岩灰", "铅灰", "暖棕", "酒红", "暮紫", "靛蓝", "松石", "墨绿", "琥珀棕", "棕灰",
+    "墨夜",
+    "藏蓝",
+    "岩灰",
+    "铅灰",
+    "暖棕",
+    "酒红",
+    "暮紫",
+    "靛蓝",
+    "松石",
+    "墨绿",
+    "琥珀棕",
+    "棕灰",
 ];
 const TEXT_PALETTE: [&str; 12] = [
     "#FFFFFF", "#FFE4A3", "#DDF4FF", "#FFC15A", "#FFD27D", "#FF9F6E", "#FF8B8B", "#FFB3D1",
     "#D7C4FF", "#A8BEFF", "#8FE3F2", "#9BE7B4",
 ];
 const TEXT_NAMES: [&str; 12] = [
-    "纯白", "奶油黄", "冰蓝", "琥珀", "浅金", "杏橙", "珊瑚", "樱粉", "薰衣草", "雾蓝", "天青", "薄荷",
+    "纯白",
+    "奶油黄",
+    "冰蓝",
+    "琥珀",
+    "浅金",
+    "杏橙",
+    "珊瑚",
+    "樱粉",
+    "薰衣草",
+    "雾蓝",
+    "天青",
+    "薄荷",
 ];
 const SHADOW_PALETTE: [&str; 12] = [
     "#000000", "#0B0E17", "#161A22", "#1F1A18", "#2A1D1D", "#241C2E", "#15263A", "#11302C",
     "#16291F", "#3A2A16", "#4B3622", "#2D2D2D",
 ];
 const SHADOW_NAMES: [&str; 12] = [
-    "纯黑", "墨夜", "炭黑", "暖黑", "暗红", "暗紫", "暗蓝", "暗青", "暗绿", "暗琥珀", "棕褐", "中性灰",
+    "纯黑",
+    "墨夜",
+    "炭黑",
+    "暖黑",
+    "暗红",
+    "暗紫",
+    "暗蓝",
+    "暗青",
+    "暗绿",
+    "暗琥珀",
+    "棕褐",
+    "中性灰",
 ];
 
 const MODES: [CaptionMode; 4] = [
@@ -131,6 +167,8 @@ const CAT_HINT: &str = "停止识别后可切换模式和类别";
 
 // ---- public API ------------------------------------------------------------
 
+// Saved carries the whole Config once per save; boxing churns all callers.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum EditorOutcome {
     Saved(Config),
@@ -155,10 +193,15 @@ pub fn open(
     };
     let ww = work_area.width;
     let wh = work_area.height;
-    if !ww.is_finite() || !wh.is_finite() || ww < 64.0 || wh < 64.0 || ww > 32000.0 || wh > 32000.0 {
+    if !ww.is_finite() || !wh.is_finite() || ww < 64.0 || wh < 64.0 || ww > 32000.0 || wh > 32000.0
+    {
         return Err("编辑器：工作区尺寸无效".to_string());
     }
-    let scale = if dpi_scale.is_finite() && (0.25..=4.0).contains(&dpi_scale) { dpi_scale } else { 1.0 };
+    let scale = if dpi_scale.is_finite() && (0.25..=4.0).contains(&dpi_scale) {
+        dpi_scale
+    } else {
+        1.0
+    };
 
     // Already open: ignore. A submitted-but-not-yet-closed editor is replaced.
     {
@@ -188,9 +231,21 @@ pub fn open(
     make_window_translucent(mtm);
 
     let (px_w, px_h) = win.content_px();
-    let cw = if px_w > 0 { px_w as f32 } else { (ww * scale as f64) as f32 };
-    let ch = if px_h > 0 { px_h as f32 } else { (wh * scale as f64) as f32 };
-    let target = Target::from_pixels(cw.round().max(1.0) as u32, ch.round().max(1.0) as u32, scale);
+    let cw = if px_w > 0 {
+        px_w as f32
+    } else {
+        (ww * scale as f64) as f32
+    };
+    let ch = if px_h > 0 {
+        px_h as f32
+    } else {
+        (wh * scale as f64) as f32
+    };
+    let target = Target::from_pixels(
+        cw.round().max(1.0) as u32,
+        ch.round().max(1.0) as u32,
+        scale,
+    );
 
     let mut draft = cfg;
     draft.sanitize();
@@ -227,7 +282,11 @@ pub fn open(
     }
     win.present(&target);
     UI.with(|cell| {
-        *cell.borrow_mut() = Some(UiState { id, win: win.clone(), target });
+        *cell.borrow_mut() = Some(UiState {
+            id,
+            win: win.clone(),
+            target,
+        });
     });
     win.set_handler(move |w, ev| on_event(id, w, ev));
     win.show_and_activate();
@@ -285,7 +344,12 @@ pub fn focus() {
         slot.editor.as_ref().filter(|e| e.open).map(|e| e.id)
     };
     let Some(id) = open_id else { return };
-    let win = UI.with(|cell| cell.borrow().as_ref().filter(|u| u.id == id).map(|u| u.win.clone()));
+    let win = UI.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|u| u.id == id)
+            .map(|u| u.win.clone())
+    });
     if let Some(win) = win {
         win.show_and_activate();
     }
@@ -356,7 +420,12 @@ static STATE: OnceLock<Mutex<Slot>> = OnceLock::new();
 
 fn slot() -> &'static Mutex<Slot> {
     STATE.get_or_init(|| {
-        Mutex::new(Slot { editor: None, outcome: None, close_req: false, focus_req: false })
+        Mutex::new(Slot {
+            editor: None,
+            outcome: None,
+            close_req: false,
+            focus_req: false,
+        })
     })
 }
 
@@ -399,7 +468,12 @@ fn frame_rect_px(frame: ScreenRect, scale: f32) -> [i64; 4] {
     let top = (sb.y + sb.height) - (frame.y + frame.height);
     let s = scale as f64;
     let px = |v: f64| (v * s).round() as i64;
-    [px(left), px(top), px(left + frame.width), px(top + frame.height)]
+    [
+        px(left),
+        px(top),
+        px(left + frame.width),
+        px(top + frame.height),
+    ]
 }
 
 /// Repaint into the thread-local target and present it. Never called while the
@@ -413,7 +487,9 @@ fn repaint(id: i64, win: &MacWindow) -> bool {
         }
         {
             let slot = lock_slot();
-            let Some(ed) = slot.editor.as_ref() else { return false };
+            let Some(ed) = slot.editor.as_ref() else {
+                return false;
+            };
             if !ed.open || ed.id != id {
                 return false;
             }
@@ -426,10 +502,10 @@ fn repaint(id: i64, win: &MacWindow) -> bool {
 fn refresh_rect(id: i64, win: &MacWindow) {
     let f = win.frame();
     let mut slot = lock_slot();
-    if let Some(ed) = slot.editor.as_mut() {
-        if ed.id == id {
-            ed.rect_px = frame_rect_px(f, ed.scale);
-        }
+    if let Some(ed) = slot.editor.as_mut()
+        && ed.id == id
+    {
+        ed.rect_px = frame_rect_px(f, ed.scale);
     }
 }
 
@@ -446,10 +522,17 @@ fn hide_submitted(id: i64, win: &MacWindow) {
 fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
     match ev {
         UiEvent::Tick => on_tick(id),
-        UiEvent::MouseDown { button: MouseButton::Left, x, y, .. } => {
+        UiEvent::MouseDown {
+            button: MouseButton::Left,
+            x,
+            y,
+            ..
+        } => {
             let (finished, cursor) = {
                 let mut slot = lock_slot();
-                let Some(ed) = slot.editor.as_mut() else { return };
+                let Some(ed) = slot.editor.as_mut() else {
+                    return;
+                };
                 if !ed.open || ed.id != id {
                     return;
                 }
@@ -479,7 +562,9 @@ fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
         UiEvent::MouseMove { x, y } => {
             let (changed, cursor) = {
                 let mut slot = lock_slot();
-                let Some(ed) = slot.editor.as_mut() else { return };
+                let Some(ed) = slot.editor.as_mut() else {
+                    return;
+                };
                 if !ed.open || ed.id != id {
                     return;
                 }
@@ -506,10 +591,17 @@ fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
                 repaint(id, win);
             }
         }
-        UiEvent::MouseDrag { button: MouseButton::Left, x, y, .. } => {
+        UiEvent::MouseDrag {
+            button: MouseButton::Left,
+            x,
+            y,
+            ..
+        } => {
             let (changed, cursor) = {
                 let mut slot = lock_slot();
-                let Some(ed) = slot.editor.as_mut() else { return };
+                let Some(ed) = slot.editor.as_mut() else {
+                    return;
+                };
                 if !ed.open || ed.id != id {
                     return;
                 }
@@ -535,10 +627,17 @@ fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
                 repaint(id, win);
             }
         }
-        UiEvent::MouseUp { button: MouseButton::Left, x, y, .. } => {
+        UiEvent::MouseUp {
+            button: MouseButton::Left,
+            x,
+            y,
+            ..
+        } => {
             let (changed, cursor) = {
                 let mut slot = lock_slot();
-                let Some(ed) = slot.editor.as_mut() else { return };
+                let Some(ed) = slot.editor.as_mut() else {
+                    return;
+                };
                 if !ed.open || ed.id != id {
                     return;
                 }
@@ -559,7 +658,9 @@ fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
         UiEvent::MouseLeave => {
             let (changed, cursor, dragging) = {
                 let mut slot = lock_slot();
-                let Some(ed) = slot.editor.as_mut() else { return };
+                let Some(ed) = slot.editor.as_mut() else {
+                    return;
+                };
                 if !ed.open || ed.id != id {
                     return;
                 }
@@ -578,22 +679,37 @@ fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
                 repaint(id, win);
             }
         }
-        UiEvent::KeyDown { key_code, chars, .. } => {
+        UiEvent::KeyDown {
+            key_code, chars, ..
+        } => {
             let key = match key_code {
-                53 => Some('\u{1b}'), 36 | 76 => Some('\r'), 48 => Some('\t'),
-                51 | 117 => Some('\u{8}'), _ => chars.chars().next(),
+                53 => Some('\u{1b}'),
+                36 | 76 => Some('\r'),
+                48 => Some('\t'),
+                51 | 117 => Some('\u{8}'),
+                _ => chars.chars().next(),
             };
             if let Some(c) = key {
                 let keep = {
                     let mut slot = lock_slot();
-                    let Some(ed) = slot.editor.as_mut().filter(|ed| ed.open && ed.id == id) else { return };
+                    let Some(ed) = slot.editor.as_mut().filter(|ed| ed.open && ed.id == id) else {
+                        return;
+                    };
                     editor_key(ed, c)
                 };
-                if keep { repaint(id, win); } else { finish_from_event(id, win, false); }
+                if keep {
+                    repaint(id, win);
+                } else {
+                    finish_from_event(id, win, false);
+                }
             }
         }
         UiEvent::SelectAll => {
-            if let Some(ed) = lock_slot().editor.as_mut().filter(|ed| ed.open && ed.id == id) {
+            if let Some(ed) = lock_slot()
+                .editor
+                .as_mut()
+                .filter(|ed| ed.open && ed.id == id)
+            {
                 editor_key(ed, '\u{1}');
             }
             repaint(id, win);
@@ -610,7 +726,9 @@ fn on_event(id: i64, win: &MacWindow, ev: UiEvent) {
                 slot.outcome = None;
             }
         }
-        UiEvent::Resize { scale: new_scale, .. } => on_resize(id, win, new_scale),
+        UiEvent::Resize {
+            scale: new_scale, ..
+        } => on_resize(id, win, new_scale),
         // Not used by the editor: Copy/Cut/Paste,
         // Scroll (Windows ignores WM_MOUSEWHEEL), FocusChanged (WM_ACTIVATE is
         // not handled), Hotkey (poll_hotkeys = false), Tray (main window only).
@@ -651,10 +769,16 @@ fn on_tick(id: i64) {
         return;
     }
     if focus {
-        let open = lock_slot().editor.as_ref().is_some_and(|e| e.open && e.id == id);
+        let open = lock_slot()
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.open && e.id == id);
         if open {
             let win = UI.with(|cell| {
-                cell.borrow().as_ref().filter(|u| u.id == id).map(|u| u.win.clone())
+                cell.borrow()
+                    .as_ref()
+                    .filter(|u| u.id == id)
+                    .map(|u| u.win.clone())
             });
             if let Some(win) = win {
                 win.show_and_activate();
@@ -662,13 +786,18 @@ fn on_tick(id: i64) {
         }
     }
     // Keep the reported window rect fresh (window server can move the frame).
-    let f = UI.with(|cell| cell.borrow().as_ref().filter(|u| u.id == id).map(|u| u.win.frame()));
+    let f = UI.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|u| u.id == id)
+            .map(|u| u.win.frame())
+    });
     if let Some(f) = f {
         let mut slot = lock_slot();
-        if let Some(ed) = slot.editor.as_mut() {
-            if ed.id == id {
-                ed.rect_px = frame_rect_px(f, ed.scale);
-            }
+        if let Some(ed) = slot.editor.as_mut()
+            && ed.id == id
+        {
+            ed.rect_px = frame_rect_px(f, ed.scale);
         }
     }
 }
@@ -676,7 +805,9 @@ fn on_tick(id: i64) {
 fn on_resize(id: i64, win: &MacWindow, ev_scale: f32) {
     let changed = UI.with(|cell| {
         let mut cell = cell.borrow_mut();
-        let Some(ui) = cell.as_mut() else { return false };
+        let Some(ui) = cell.as_mut() else {
+            return false;
+        };
         if ui.id != id {
             return false;
         }
@@ -685,25 +816,33 @@ fn on_resize(id: i64, win: &MacWindow, ev_scale: f32) {
     let (new_scale, px_w, px_h) = UI.with(|cell| {
         let cell = cell.borrow();
         match cell.as_ref().filter(|u| u.id == id) {
-            Some(ui) => (ui.target.scale(), ui.target.width_px(), ui.target.height_px()),
+            Some(ui) => (
+                ui.target.scale(),
+                ui.target.width_px(),
+                ui.target.height_px(),
+            ),
             None => (ev_scale, 0, 0),
         }
     });
     {
         let mut slot = lock_slot();
-        if let Some(ed) = slot.editor.as_mut() {
-            if ed.id == id {
-                let sc = if new_scale.is_finite() && new_scale > 0.0 { new_scale } else { ed.scale };
-                if (sc - ed.scale).abs() > 0.001 {
-                    ed.scale = sc;
-                    ed.name_w = measure_name_widths(sc);
-                }
-                if px_w > 0 && px_h > 0 {
-                    ed.cw = px_w as f32;
-                    ed.ch = px_h as f32;
-                }
-                ed.rect_px = frame_rect_px(win.frame(), ed.scale);
+        if let Some(ed) = slot.editor.as_mut()
+            && ed.id == id
+        {
+            let sc = if new_scale.is_finite() && new_scale > 0.0 {
+                new_scale
+            } else {
+                ed.scale
+            };
+            if (sc - ed.scale).abs() > 0.001 {
+                ed.scale = sc;
+                ed.name_w = measure_name_widths(sc);
             }
+            if px_w > 0 && px_h > 0 {
+                ed.cw = px_w as f32;
+                ed.ch = px_h as f32;
+            }
+            ed.rect_px = frame_rect_px(win.frame(), ed.scale);
         }
     }
     if changed {
@@ -715,11 +854,21 @@ fn on_resize(id: i64, win: &MacWindow, ev_scale: f32) {
 
 include!("../../editor_model.rs");
 fn col(rgb: Rgb, alpha: f32) -> Color {
-    Color { r: rgb.0, g: rgb.1, b: rgb.2, a: alpha.clamp(0.0, 1.0) }
+    Color {
+        r: rgb.0,
+        g: rgb.1,
+        b: rgb.2,
+        a: alpha.clamp(0.0, 1.0),
+    }
 }
 
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
-    Color { r, g, b, a: a.clamp(0.0, 1.0) }
+    Color {
+        r,
+        g,
+        b,
+        a: a.clamp(0.0, 1.0),
+    }
 }
 
 fn hexc(hex: &str, alpha: f32) -> Color {
@@ -876,13 +1025,53 @@ mod tests {
 
     #[test]
     fn drag_move_and_resize_clamp() {
-        let (x, y, w, h) = drag_geometry(DragMode::Move, 48.0, 500.0, 1270.0, 200.0, 500.0, 500.0, 1280.0, 720.0);
+        let (x, y, w, h) = drag_geometry(
+            DragMode::Move,
+            48.0,
+            500.0,
+            1270.0,
+            200.0,
+            500.0,
+            500.0,
+            1280.0,
+            720.0,
+        );
         assert_eq!((x, y, w, h), (10.0, 520.0, 1270.0, 200.0));
-        let (x, y, w, h) = drag_geometry(DragMode::Resize(Dir::Nw), 100.0, 100.0, 300.0, 200.0, -1000.0, -1000.0, 1280.0, 720.0);
+        let (x, y, w, h) = drag_geometry(
+            DragMode::Resize(Dir::Nw),
+            100.0,
+            100.0,
+            300.0,
+            200.0,
+            -1000.0,
+            -1000.0,
+            1280.0,
+            720.0,
+        );
         assert_eq!((x, y, w, h), (0.0, 0.0, 400.0, 300.0));
-        let (x, _, _, _) = drag_geometry(DragMode::Resize(Dir::E), 100.0, 100.0, 300.0, 200.0, -500.0, 0.0, 1280.0, 720.0);
+        let (x, _, _, _) = drag_geometry(
+            DragMode::Resize(Dir::E),
+            100.0,
+            100.0,
+            300.0,
+            200.0,
+            -500.0,
+            0.0,
+            1280.0,
+            720.0,
+        );
         assert_eq!(x, 100.0);
-        let (_, _, w, h) = drag_geometry(DragMode::Resize(Dir::E), 100.0, 100.0, 300.0, 200.0, -500.0, 0.0, 1280.0, 720.0);
+        let (_, _, w, h) = drag_geometry(
+            DragMode::Resize(Dir::E),
+            100.0,
+            100.0,
+            300.0,
+            200.0,
+            -500.0,
+            0.0,
+            1280.0,
+            720.0,
+        );
         assert_eq!((w, h), (200.0, 200.0));
     }
 
@@ -898,9 +1087,18 @@ mod tests {
         assert!((stepped(Field::BgOpacity, 0.02, -1) - 0.0).abs() < 1e-4);
         assert!((stepped(Field::ShOffX, 1.5, 1) - 2.0).abs() < 1e-4);
         assert!((stepped(Field::ShBlur, 2.0, 1) - 3.0).abs() < 1e-4);
-        assert_eq!(field_value_text(Field::BgOpacity, &RegionConfig::default()), "76%");
-        assert_eq!(field_value_text(Field::ShBlur, &RegionConfig::default()), "2 px");
-        assert_eq!(field_value_text(Field::ShOffX, &RegionConfig::default()), "1.5 px");
+        assert_eq!(
+            field_value_text(Field::BgOpacity, &RegionConfig::default()),
+            "76%"
+        );
+        assert_eq!(
+            field_value_text(Field::ShBlur, &RegionConfig::default()),
+            "2 px"
+        );
+        assert_eq!(
+            field_value_text(Field::ShOffX, &RegionConfig::default()),
+            "1.5 px"
+        );
     }
 
     #[test]
@@ -936,8 +1134,16 @@ mod tests {
         let tgm = toolbar_geom(&ed2, RegionKey::Music);
         let lyrics_extra = 9.0 + LYRIC_LABEL_W + 4.0 + LYRIC_W;
         assert!((tgm.rect.w - (tg.rect.w + lyrics_extra)).abs() < 0.01);
-        assert!(build_hits(&ed2).iter().any(|h| h.id == "toolbar.music.lyrics.plus"));
-        assert!(!build_hits(&ed2).iter().any(|h| h.id == "toolbar.talk.lyrics.plus"));
+        assert!(
+            build_hits(&ed2)
+                .iter()
+                .any(|h| h.id == "toolbar.music.lyrics.plus")
+        );
+        assert!(
+            !build_hits(&ed2)
+                .iter()
+                .any(|h| h.id == "toolbar.talk.lyrics.plus")
+        );
     }
 
     #[test]
@@ -989,7 +1195,10 @@ mod tests {
         dispatch(&mut ed, &Act::Bottom(BotCtl::Category(RegionKey::Npc)));
         assert!(!ed.draft.is_region_enabled(RegionKey::Npc));
         let hits = build_hits(&ed);
-        assert!(hits.iter().any(|h| h.id == "editor.categories.hint" && h.disabled));
+        assert!(
+            hits.iter()
+                .any(|h| h.id == "editor.categories.hint" && h.disabled)
+        );
         // Restore keeps the category selection while locked. The talk default
         // (x=48, w=1270) is clamped into 1280: x becomes 10.
         dispatch(&mut ed, &Act::Bottom(BotCtl::Restore));

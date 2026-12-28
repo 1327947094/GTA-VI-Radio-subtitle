@@ -18,13 +18,25 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
     pub fn msg<M: Display>(message: M) -> Self {
-        Self { message: message.to_string(), source: None }
+        Self {
+            message: message.to_string(),
+            source: None,
+        }
     }
 
     pub fn context<C: Display>(mut self, context: C) -> Self {
         // Preserve the previous chain under the new outer message.
-        let previous = std::mem::replace(&mut self, Error { message: context.to_string(), source: None });
-        Error { message: self.message, source: Some(Box::new(previous)) }
+        let previous = std::mem::replace(
+            &mut self,
+            Error {
+                message: context.to_string(),
+                source: None,
+            },
+        );
+        Error {
+            message: self.message,
+            source: Some(Box::new(previous)),
+        }
     }
 }
 
@@ -56,7 +68,10 @@ where
     E: std::error::Error + Send + Sync + 'static,
 {
     fn from(error: E) -> Self {
-        Self { message: error.to_string(), source: None }
+        Self {
+            message: error.to_string(),
+            source: None,
+        }
     }
 }
 

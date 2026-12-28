@@ -1,9 +1,9 @@
 //! Audio kernels operate on caller-owned input and output buffers.
+pub mod native;
 mod police_index;
 mod postings;
 mod spectrum;
 mod waveform;
-pub mod native;
 use std::{cmp::Reverse, collections::HashMap, slice};
 
 const HASHES: usize = 1 << 20;

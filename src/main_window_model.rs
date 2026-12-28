@@ -85,11 +85,7 @@ fn toggled_kinds(cfg: &config::Config, key: config::RegionKey) -> Option<Vec<Str
 }
 
 fn is_default_selected(ctx: &AppCtx) -> bool {
-    match ctx.snapshot.selected_device.as_deref() {
-        None => true,
-        Some(s) if s.is_empty() => true,
-        _ => false,
-    }
+    matches!(ctx.snapshot.selected_device.as_deref(), None | Some(""))
 }
 
 fn device_label_text(ctx: &AppCtx) -> String {
@@ -118,11 +114,7 @@ fn error_bar(ctx: &AppCtx) -> Option<(String, String)> {
         _ => {
             if let Some(e) = ctx.local_error.as_deref().filter(|e| !e.trim().is_empty()) {
                 Some(("需要注意".to_string(), e.to_string()))
-            } else if let Some(e) = ctx.snapshot.last_error.as_deref().filter(|e| !e.trim().is_empty()) {
-                Some(("需要注意".to_string(), e.to_string()))
-            } else {
-                None
-            }
+            } else { ctx.snapshot.last_error.as_deref().filter(|e| !e.trim().is_empty()).map(|e| ("需要注意".to_string(), e.to_string())) }
         }
     }
 }
@@ -131,11 +123,10 @@ fn effective_error(ctx: &AppCtx) -> Option<String> {
     if let Some(e) = ctx.local_error.as_ref().filter(|e| !e.trim().is_empty()) {
         return Some(e.clone());
     }
-    if let BackendStatus::Error(m) = &ctx.snapshot.status {
-        if !m.trim().is_empty() {
+    if let BackendStatus::Error(m) = &ctx.snapshot.status
+        && !m.trim().is_empty() {
             return Some(m.clone());
         }
-    }
     ctx.snapshot.last_error.as_ref().filter(|e| !e.trim().is_empty()).cloned()
 }
 
@@ -161,6 +152,7 @@ fn fhit(
     h
 }
 
+#[allow(clippy::too_many_arguments)] // hit-test geometry + label/state scalars
 fn scaled_hit(
     id: &str,
     r: (f32, f32, f32, f32),

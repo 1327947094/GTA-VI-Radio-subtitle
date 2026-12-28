@@ -119,7 +119,10 @@ impl CaptionState {
     }
 
     pub fn needs_frame(&self) -> bool {
-        self.regions.iter().any(|r| r.active.is_some() || !r.queue.is_empty()) || !self.police.is_empty()
+        self.regions
+            .iter()
+            .any(|r| r.active.is_some() || !r.queue.is_empty())
+            || !self.police.is_empty()
     }
 
     /// Monotonic change counter; bumping it tells the renderer to repaint even
@@ -177,7 +180,10 @@ impl CaptionState {
                             // Drop the oldest pending event (possibly stale).
                             region.queue.pop_front();
                         }
-                        region.queue.push_back(Pending { event: routed, due_us });
+                        region.queue.push_back(Pending {
+                            event: routed,
+                            due_us,
+                        });
                     } else {
                         self.apply_some(key, routed, now_us, cfg);
                     }
@@ -282,9 +288,9 @@ impl CaptionState {
             self.regions[key.index()].cleared_at_us = None;
             // Each recognition window can report the same sentence again.
             // Anchor its minimum to presentation, not the latest match.
-            if let Some(line) = self.police.iter_mut().find(|line|
+            if let Some(line) = self.police.iter_mut().find(|line| {
                 line.event.source == event.source && line.event.translation == event.translation
-            ) {
+            }) {
                 line.event = event;
             } else {
                 self.police.push_back(PoliceLine {
@@ -336,7 +342,9 @@ impl CaptionState {
         }
         let mut active: Option<ActiveCaption> = None;
         for line in &self.police {
-            let Some(content) = compose_caption(&line.event, cfg.mode) else { continue };
+            let Some(content) = compose_caption(&line.event, cfg.mode) else {
+                continue;
+            };
             if let Some(card) = &mut active {
                 card.content.main.push('\n');
                 card.content.main.push_str(&content.main);
@@ -349,7 +357,10 @@ impl CaptionState {
                 }
                 card.event = line.event.clone();
             } else {
-                active = Some(ActiveCaption { event: line.event.clone(), content });
+                active = Some(ActiveCaption {
+                    event: line.event.clone(),
+                    content,
+                });
             }
         }
         region.active = active;
@@ -386,9 +397,7 @@ impl CaptionState {
                 // Repeated clear events do not extend an already running
                 // linger window; the first clear fixes its origin.
                 let origin = *region.cleared_at_us.get_or_insert(now_us);
-                if effective_now_us(now_us, cfg.delay_ms)
-                    > origin.saturating_add(linger_us)
-                {
+                if effective_now_us(now_us, cfg.delay_ms) > origin.saturating_add(linger_us) {
                     region.active = None;
                     region.cleared_at_us = None;
                     changed = true;
@@ -436,7 +445,7 @@ fn linger_expired(origin_us: i64, now_us: i64, delay_ms: i32, linger_ms: u32) ->
 /// clock that runs ahead by that amount.
 pub fn effective_now_us(now_us: i64, delay_ms: i32) -> i64 {
     if delay_ms < 0 {
-        now_us.saturating_add(i64::from(-i64::from(delay_ms)).saturating_mul(1_000))
+        now_us.saturating_add((-i64::from(delay_ms)).saturating_mul(1_000))
     } else {
         now_us
     }
@@ -456,12 +465,13 @@ mod tests {
     use crate::protocol::{CaptionChannel, CaptionEvent};
 
     fn cfg() -> Config {
-        let mut cfg = Config::default();
-        cfg.opacity = 0.94;
-        cfg.mode = CaptionMode::Bilingual;
-        cfg.delay_ms = 0;
-        cfg.visible = true;
-        cfg
+        Config {
+            opacity: 0.94,
+            mode: CaptionMode::Bilingual,
+            delay_ms: 0,
+            visible: true,
+            ..Config::default()
+        }
     }
 
     fn cue(source_kind: &str, translation: &str, valid_until_us: i64) -> CaptionEvent {
@@ -498,7 +508,10 @@ mod tests {
         assert_eq!(card.main, "请求支援\n收到");
         assert_eq!(card.secondary.as_deref(), Some("source from police\nCopy"));
         state.tick(1_000_000, &config);
-        assert_eq!(state.active_for(RegionKey::Police).unwrap().content.main, "收到");
+        assert_eq!(
+            state.active_for(RegionKey::Police).unwrap().content.main,
+            "收到"
+        );
         state.tick(1_599_999, &config);
         assert!(state.active_for(RegionKey::Police).is_some());
         state.tick(1_600_000, &config);
@@ -518,7 +531,10 @@ mod tests {
         next.mode = CaptionMode::SourceOnly;
         state.on_config_change(&config, &next, 800_000);
         state.tick(1_299_999, &next);
-        assert_eq!(state.active_for(RegionKey::Police).unwrap().content.main, "source from police");
+        assert_eq!(
+            state.active_for(RegionKey::Police).unwrap().content.main,
+            "source from police"
+        );
         state.tick(1_300_000, &next);
         assert!(state.active_for(RegionKey::Police).is_none());
         state.on_event(Some(cue("police", "二", 4_000_000)), 1_400_000, &next);
@@ -549,20 +565,31 @@ mod tests {
         let config = cfg();
         assert_eq!(config.regions.talk.linger_ms, 1_000);
         state.on_event(Some(cue("radio", "中文译文", 5_000)), 1_000, &config);
-        let active = state.active_for(RegionKey::Talk).expect("active after immediate cue");
+        let active = state
+            .active_for(RegionKey::Talk)
+            .expect("active after immediate cue");
         assert_eq!(active.event.source_kind, "radio");
         assert_eq!(active.content.main, "中文译文");
-        assert_eq!(active.content.secondary.as_deref(), Some("source from radio"));
+        assert_eq!(
+            active.content.secondary.as_deref(),
+            Some("source from radio")
+        );
 
         state.tick(5_000, &config);
         assert!(state.is_active());
         state.tick(5_001, &config);
-        assert!(state.is_active(), "cue lingers after its upstream validity ends");
+        assert!(
+            state.is_active(),
+            "cue lingers after its upstream validity ends"
+        );
         // deadline = valid_until 5_000 + 1_000_000 us (inclusive).
         state.tick(1_005_000, &config);
         assert!(state.is_active(), "linger deadline itself is still visible");
         state.tick(1_005_001, &config);
-        assert!(!state.is_active(), "strictly after valid_until + linger it clears");
+        assert!(
+            !state.is_active(),
+            "strictly after valid_until + linger it clears"
+        );
     }
 
     #[test]
@@ -572,7 +599,10 @@ mod tests {
         state.on_event(Some(cue("radio", "译文", 50_000)), 100, &config);
         assert!(state.is_active());
         state.on_event(None, 200, &config);
-        assert!(state.is_active(), "clear holds the current cue for its linger window");
+        assert!(
+            state.is_active(),
+            "clear holds the current cue for its linger window"
+        );
         state.tick(200 + 1_000_000, &config);
         assert!(state.is_active(), "clear + linger deadline is inclusive");
         state.tick(200 + 1_000_001, &config);
@@ -595,7 +625,11 @@ mod tests {
         state.on_event(Some(cue("radio", "译文", 1_000_000)), 1_000, &config);
         assert!(!state.is_active(), "must not show before delay elapses");
         assert_eq!(state.queued(), 1);
-        assert_eq!(state.revision(), before, "queueing alone does not change the active cue");
+        assert_eq!(
+            state.revision(),
+            before,
+            "queueing alone does not change the active cue"
+        );
 
         state.tick(1_000 + 499_999, &config);
         assert!(!state.is_active());
@@ -624,7 +658,10 @@ mod tests {
         state.tick(2_000 + 999_999, &config);
         assert!(state.is_active());
         state.tick(2_000 + 1_000_001, &config);
-        assert!(!state.is_active(), "never replaced by a cue queued before the clear");
+        assert!(
+            !state.is_active(),
+            "never replaced by a cue queued before the clear"
+        );
     }
 
     #[test]
@@ -635,21 +672,34 @@ mod tests {
         config.delay_ms = -1_000;
         let valid_until = 10_000_000;
         state.on_event(Some(cue("radio", "译文", valid_until)), 9_000_000, &config);
-        assert!(state.is_active(), "effective_now == valid_until is still valid");
+        assert!(
+            state.is_active(),
+            "effective_now == valid_until is still valid"
+        );
         state.tick(9_000_000, &config);
         assert!(state.is_active());
         state.tick(9_000_001, &config);
-        assert!(state.is_active(), "negative delay only moves the clock; linger still applies");
+        assert!(
+            state.is_active(),
+            "negative delay only moves the clock; linger still applies"
+        );
         // effective_now = now + 1_000_000 > valid_until + linger = 11_000_000.
         state.tick(10_000_000, &config);
         assert!(state.is_active(), "deadline inclusive");
         state.tick(10_000_001, &config);
-        assert!(!state.is_active(), "effective_now > valid_until + linger expires early");
+        assert!(
+            !state.is_active(),
+            "effective_now > valid_until + linger expires early"
+        );
 
         // Zero lingering restores the strict original early-expiry boundary.
         let mut state = CaptionState::new();
         let config = with_linger(cfg(), RegionKey::Talk, 0);
-        let mut config = { let mut c = config; c.delay_ms = -1_000; c };
+        let mut config = {
+            let mut c = config;
+            c.delay_ms = -1_000;
+            c
+        };
         state.on_event(Some(cue("radio", "译文", valid_until)), 9_000_000, &config);
         state.tick(9_000_000, &config);
         assert!(state.is_active());
@@ -664,7 +714,10 @@ mod tests {
         let mut config = cfg();
         config.delay_ms = -500;
         state.on_event(Some(cue("npc", "译文", 2_000_000)), 1_500_001, &config);
-        assert!(!state.is_active(), "linger does not resurrect a cue that arrives stale");
+        assert!(
+            !state.is_active(),
+            "linger does not resurrect a cue that arrives stale"
+        );
     }
 
     #[test]
@@ -704,7 +757,11 @@ mod tests {
         config.delay_ms = 5000;
         for i in 0..20 {
             let now = i * 250_000;
-            state.on_event(Some(cue("police", &i.to_string(), now + 80_000)), now, &config);
+            state.on_event(
+                Some(cue("police", &i.to_string(), now + 80_000)),
+                now,
+                &config,
+            );
         }
         assert_eq!(state.queued(), 20);
         state.tick(5_000_000, &config);
@@ -730,13 +787,20 @@ mod tests {
         let mut ninth = cue("radio", "译文", 100_000_000);
         ninth.source = "cue 8".into();
         state.on_event(Some(ninth), 8, &config);
-        assert_eq!(state.queued(), MAX_QUEUED_CAPTIONS, "queue never exceeds capacity");
+        assert_eq!(
+            state.queued(),
+            MAX_QUEUED_CAPTIONS,
+            "queue never exceeds capacity"
+        );
 
         // Due times are 1_000_000 ..= 1_000_007 for cues 0..=7. At
         // 1_000_000 nothing is due yet, so the dropped oldest event (cue 0)
         // never appears; each following tick releases exactly one more cue.
         state.tick(1_000_000, &config);
-        assert!(!state.is_active(), "the dropped oldest event must never show");
+        assert!(
+            !state.is_active(),
+            "the dropped oldest event must never show"
+        );
         assert_eq!(state.queued(), MAX_QUEUED_CAPTIONS);
         for expected in 1..=8 {
             state.tick(1_000_000 + expected as i64, &config);
@@ -762,8 +826,15 @@ mod tests {
             c
         };
         state.on_config_change(&config, &next, 20);
-        assert_eq!(state.queued(), 0, "every config change discards delayed events");
-        assert!(state.is_active(), "active cue unaffected when delay is unchanged");
+        assert_eq!(
+            state.queued(),
+            0,
+            "every config change discards delayed events"
+        );
+        assert!(
+            state.is_active(),
+            "active cue unaffected when delay is unchanged"
+        );
 
         let mut changed_delay = next.clone();
         changed_delay.delay_ms = 250;
@@ -793,9 +864,14 @@ mod tests {
         let mut back = zh_only.clone();
         back.mode = CaptionMode::Bilingual;
         state.on_config_change(&zh_only, &back, 1_300);
-        let active = state.active().expect("translated cue survives bilingual switch");
+        let active = state
+            .active()
+            .expect("translated cue survives bilingual switch");
         assert_eq!(active.content.main, "中文译文");
-        assert_eq!(active.content.secondary.as_deref(), Some("source from radio"));
+        assert_eq!(
+            active.content.secondary.as_deref(),
+            Some("source from radio")
+        );
     }
 
     #[test]
@@ -839,10 +915,14 @@ mod tests {
             ],
         };
         state.on_event(Some(event), 0, &config);
-        let talk = state.active_for(RegionKey::Talk).expect("radio channel goes to Talk");
+        let talk = state
+            .active_for(RegionKey::Talk)
+            .expect("radio channel goes to Talk");
         assert_eq!(talk.event.source, "Radio host.");
         assert_eq!(talk.content.main, "电台主持。");
-        let police = state.active_for(RegionKey::Police).expect("police channel goes to Police");
+        let police = state
+            .active_for(RegionKey::Police)
+            .expect("police channel goes to Police");
         assert_eq!(police.event.source, "Police one.");
         assert_eq!(police.content.main, "警务一。");
         assert!(state.active_for(RegionKey::Music).is_none());
@@ -852,11 +932,20 @@ mod tests {
         // Talk lingers until 11_000_000, Police with its shorter linger only
         // until 10_200_000. They expire independently.
         state.tick(10_200_000, &config);
-        assert!(state.active_for(RegionKey::Police).is_some(), "police deadline inclusive");
+        assert!(
+            state.active_for(RegionKey::Police).is_some(),
+            "police deadline inclusive"
+        );
         assert!(state.active_for(RegionKey::Talk).is_some());
         state.tick(10_200_001, &config);
-        assert!(state.active_for(RegionKey::Police).is_none(), "police region cleared on its own");
-        assert!(state.active_for(RegionKey::Talk).is_some(), "talk region is unaffected");
+        assert!(
+            state.active_for(RegionKey::Police).is_none(),
+            "police region cleared on its own"
+        );
+        assert!(
+            state.active_for(RegionKey::Talk).is_some(),
+            "talk region is unaffected"
+        );
         state.tick(11_000_000, &config);
         assert!(state.active_for(RegionKey::Talk).is_some());
         state.tick(11_000_001, &config);
@@ -892,7 +981,11 @@ mod tests {
         state.on_event(Some(cue("radio", "旧译文", 10_000_000)), 0, &config);
         state.on_event(None, 10_500_000, &config);
         assert!(state.is_active());
-        state.on_event(Some(cue("radio", "新译文", 30_000_000)), 10_600_000, &config);
+        state.on_event(
+            Some(cue("radio", "新译文", 30_000_000)),
+            10_600_000,
+            &config,
+        );
         let active = state.active_for(RegionKey::Talk).unwrap();
         assert_eq!(active.content.main, "新译文");
         assert_eq!(active.event.valid_until_us, 30_000_000);
@@ -912,11 +1005,20 @@ mod tests {
         config.delay_ms = 200;
         state.on_event(Some(cue("npc", "新译文", 30_000_000)), 10_600_000, &config);
         assert_eq!(state.queued(), 1);
-        assert_eq!(state.active_for(RegionKey::Npc).unwrap().content.main, "旧译文");
+        assert_eq!(
+            state.active_for(RegionKey::Npc).unwrap().content.main,
+            "旧译文"
+        );
         state.tick(10_600_000 + 199_999, &config);
-        assert_eq!(state.active_for(RegionKey::Npc).unwrap().content.main, "旧译文");
+        assert_eq!(
+            state.active_for(RegionKey::Npc).unwrap().content.main,
+            "旧译文"
+        );
         state.tick(10_600_000 + 200_000, &config);
-        assert_eq!(state.active_for(RegionKey::Npc).unwrap().content.main, "新译文");
+        assert_eq!(
+            state.active_for(RegionKey::Npc).unwrap().content.main,
+            "新译文"
+        );
     }
 
     #[test]
@@ -930,7 +1032,10 @@ mod tests {
         state.on_config_change(&config, &extended, 10_500_000);
         assert!(state.is_active(), "changing linger must not drop the cue");
         state.tick(12_000_000, &extended);
-        assert!(state.is_active(), "extended deadline = 10_000_000 + 2_000_000");
+        assert!(
+            state.is_active(),
+            "extended deadline = 10_000_000 + 2_000_000"
+        );
         state.tick(12_000_001, &extended);
         assert!(!state.is_active());
 
@@ -939,7 +1044,10 @@ mod tests {
         state.on_event(Some(cue("radio", "译文", 10_000_000)), 0, &config);
         let shortened = with_linger(config.clone(), RegionKey::Talk, 100);
         state.on_config_change(&config, &shortened, 10_500_000);
-        assert!(!state.is_active(), "new deadline 10_100_000 is already past");
+        assert!(
+            !state.is_active(),
+            "new deadline 10_100_000 is already past"
+        );
     }
 
     #[test]
@@ -952,7 +1060,10 @@ mod tests {
         state.on_config_change(&config, &longer, 5_500_000);
         assert!(state.active_for(RegionKey::Police).is_some());
         state.tick(8_000_000, &longer);
-        assert!(state.active_for(RegionKey::Police).is_some(), "origin 5_000_000 + 3_000_000");
+        assert!(
+            state.active_for(RegionKey::Police).is_some(),
+            "origin 5_000_000 + 3_000_000"
+        );
         state.tick(8_000_001, &longer);
         assert!(state.active_for(RegionKey::Police).is_none());
     }
@@ -965,7 +1076,10 @@ mod tests {
         state.on_event(Some(cue("radio", "译文", 50_000_000)), 0, &config);
         state.on_event(Some(cue("npc", "译文", 50_000_000)), 0, &config);
         assert!(state.active_for(RegionKey::Talk).is_some());
-        assert!(state.active_for(RegionKey::Npc).is_none(), "disabled npc cue is skipped");
+        assert!(
+            state.active_for(RegionKey::Npc).is_none(),
+            "disabled npc cue is skipped"
+        );
         // Music captions never enter CaptionState.
         state.on_event(Some(cue("music", "歌词", 50_000_000)), 0, &config);
         assert!(state.active_for(RegionKey::Music).is_none());
@@ -974,7 +1088,10 @@ mod tests {
         let mut next = config.clone();
         next.enabled_kinds = vec!["npc".into()];
         state.on_config_change(&config, &next, 100);
-        assert!(state.active_for(RegionKey::Talk).is_none(), "disabled active region clears");
+        assert!(
+            state.active_for(RegionKey::Talk).is_none(),
+            "disabled active region clears"
+        );
         state.on_event(Some(cue("npc", "译文", 50_000_000)), 200, &next);
         state.on_event(Some(cue("radio", "译文", 50_000_000)), 200, &next);
         assert!(state.active_for(RegionKey::Npc).is_some());
@@ -1016,7 +1133,11 @@ mod tests {
             state.on_event(Some(radio), i as i64, &config);
             state.on_event(Some(npc), i as i64, &config);
         }
-        assert_eq!(state.queued(), MAX_QUEUED_CAPTIONS * 2, "each region has its own bound");
+        assert_eq!(
+            state.queued(),
+            MAX_QUEUED_CAPTIONS * 2,
+            "each region has its own bound"
+        );
         // A clear cancels both regions' pending cues without touching anything active.
         state.on_event(None, 10, &config);
         assert_eq!(state.queued(), 0);
@@ -1036,8 +1157,14 @@ mod tests {
         assert!(state.active_for(RegionKey::Talk).is_none());
         assert!(state.active_for(RegionKey::Npc).is_none());
         state.tick(501_001, &config);
-        assert_eq!(state.active_for(RegionKey::Talk).unwrap().event.source, "radio 1");
-        assert_eq!(state.active_for(RegionKey::Npc).unwrap().event.source, "npc 1");
+        assert_eq!(
+            state.active_for(RegionKey::Talk).unwrap().event.source,
+            "radio 1"
+        );
+        assert_eq!(
+            state.active_for(RegionKey::Npc).unwrap().event.source,
+            "npc 1"
+        );
     }
 
     #[test]

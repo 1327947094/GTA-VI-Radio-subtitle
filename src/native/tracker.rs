@@ -308,7 +308,10 @@ mod tests {
                 }
                 t.update(hit, now, false, &c);
             }
-            let e = Evidence { ambiguous, ..Default::default() };
+            let e = Evidence {
+                ambiguous,
+                ..Default::default()
+            };
             let line = t.update(e, 5., silent, &c);
             assert_eq!(line.state == Locked, waits);
             if waits {

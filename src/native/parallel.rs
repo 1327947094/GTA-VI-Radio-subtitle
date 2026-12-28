@@ -18,7 +18,8 @@ impl Job {
         let len = self.samples.len() / if self.stereo { 3 } else { 1 };
         let (mid, rest) = self.samples.split_at(len);
         let sides = self.stereo.then(|| [&rest[..len], &rest[len..]]);
-        self.channel.search(mid, sides, self.end as f64 / RATE as f64, cache)
+        self.channel
+            .search(mid, sides, self.end as f64 / RATE as f64, cache)
     }
 }
 
@@ -39,21 +40,38 @@ impl ChannelWorker {
     pub(super) fn start() -> std::io::Result<Self> {
         let (requests, input) = sync_channel::<Job>(1);
         let (output, replies) = sync_channel(1);
-        let thread = Builder::new().name("channel-search".into()).spawn(move || {
-            let mut scratch = Scratch::default();
-            let mut spectra = Spectra::default();
-            while let Ok(mut job) = input.recv() {
-                let mut stats = QueryStats::default();
-                let mut cache = views::Cache::new(job.lag_us, &mut stats, &mut scratch, &mut spectra);
-                let outcome = job.run(&mut cache).map_err(|e| e.to_string());
-                if output.send(Reply { job, stats, outcome }).is_err() {
-                    break;
+        let thread = Builder::new()
+            .name("channel-search".into())
+            .spawn(move || {
+                let mut scratch = Scratch::default();
+                let mut spectra = Spectra::default();
+                while let Ok(mut job) = input.recv() {
+                    let mut stats = QueryStats::default();
+                    let mut cache =
+                        views::Cache::new(job.lag_us, &mut stats, &mut scratch, &mut spectra);
+                    let outcome = job.run(&mut cache).map_err(|e| e.to_string());
+                    if output
+                        .send(Reply {
+                            job,
+                            stats,
+                            outcome,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
-            }
-        })?;
-        Ok(Self { requests: Some(requests), replies, thread: Some(thread), samples: Vec::new() })
+            })?;
+        Ok(Self {
+            requests: Some(requests),
+            replies,
+            thread: Some(thread),
+            samples: Vec::new(),
+        })
     }
 
+    // Channels are boxed for cheap transfer into the worker thread.
+    #[allow(clippy::vec_box)]
     pub(super) fn search(
         &mut self,
         channels: &mut Vec<Box<Channel>>,
@@ -62,8 +80,13 @@ impl ChannelWorker {
         cache: &mut views::Cache,
         lag_us: u64,
     ) -> Result<Vec<views::Outcome>> {
-        let Some(requests) = &self.requests else { return search_local(channels, window, cache) };
-        let slot = channels[..index].iter().filter(|c| c.next == window.end).count();
+        let Some(requests) = &self.requests else {
+            return search_local(channels, window, cache);
+        };
+        let slot = channels[..index]
+            .iter()
+            .filter(|c| c.next == window.end)
+            .count();
         let count = (channels[index].cfg.window * RATE as f64).round_ties_even() as usize;
         let len = count.min(window.samples.len());
         let mut samples = std::mem::take(&mut self.samples);
@@ -90,7 +113,10 @@ impl ChannelWorker {
         let local = search_local(channels, window, cache);
         // Drain even on local errors. Reset and tracker updates must see all
         // channels in manifest order, with no work pending from an earlier tick.
-        let reply = self.replies.recv().map_err(|_| "channel search worker stopped")?;
+        let reply = self
+            .replies
+            .recv()
+            .map_err(|_| "channel search worker stopped")?;
         channels.insert(index, reply.job.channel);
         self.samples = reply.job.samples;
         cache.add_stats(reply.stats);

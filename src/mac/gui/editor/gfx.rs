@@ -7,20 +7,16 @@
 //! `IDWriteTextLayout`. Everything is in physical pixels (config logical
 //! pixels × `scale`), drawn straight into the editor window's bitmap `Target`.
 
-use super::*;
-use crate::config::{RegionConfig, RegionKey};
 use super::super::draw::{self, Align, Font, Target};
 use super::super::theme::Color;
+use super::*;
+use crate::config::{RegionConfig, RegionKey};
 
 // ---- canvas ----------------------------------------------------------------
 
 fn font_for(size: f32, bold: bool) -> Font {
     let sz = if size.is_finite() { size.max(1.0) } else { 1.0 };
-    if bold {
-        draw::bold(sz)
-    } else {
-        draw::reg(sz)
-    }
+    if bold { draw::bold(sz) } else { draw::reg(sz) }
 }
 
 /// One laid-out text block (preview captions). Mirrors `IDWriteTextLayout` for
@@ -224,7 +220,12 @@ impl<'a> Canvas<'a> {
             let t = (i as f32 + 1.0) / layers as f32;
             let grow = blur * t * 0.5;
             let a = alpha * 0.22 * (1.0 - 0.55 * t);
-            let rr = R::new(r.x - grow, r.y - grow + dy, r.w + grow * 2.0, r.h + grow * 2.0);
+            let rr = R::new(
+                r.x - grow,
+                r.y - grow + dy,
+                r.w + grow * 2.0,
+                r.h + grow * 2.0,
+            );
             self.fill_rr(rr, radius + grow, col(rgb, a));
         }
     }
@@ -239,6 +240,7 @@ impl<'a> Canvas<'a> {
 
     /// Lay out `text` in a `max_w × max_h` box. `center` selects centred
     /// paragraphs (previews) vs leading; `wrap` selects word wrapping.
+    #[allow(clippy::too_many_arguments)] // drawing primitive: geometry + style scalars
     pub(super) fn layout_with(
         &self,
         text: &str,
@@ -250,18 +252,38 @@ impl<'a> Canvas<'a> {
         wrap: bool,
     ) -> Result<Txt, String> {
         let size = if size.is_finite() { size.max(1.0) } else { 1.0 };
-        let max_w = if max_w.is_finite() { max_w.max(1.0) } else { 1.0 };
-        let max_h = if max_h.is_finite() { max_h.max(1.0) } else { 1.0 };
+        let max_w = if max_w.is_finite() {
+            max_w.max(1.0)
+        } else {
+            1.0
+        };
+        let max_h = if max_h.is_finite() {
+            max_h.max(1.0)
+        } else {
+            1.0
+        };
         let font = font_for(size, bold);
         let align = if center { Align::Center } else { Align::Left };
         let line_h = (size * 1.34).max(1.0);
         let mut lines = break_lines(text, font, max_w, wrap);
         let natural_h = lines.len() as f32 * line_h;
-        let w = |ls: &[String]| ls.iter().map(|l| draw::measure(l, font)).fold(0.0f32, f32::max);
+        let w = |ls: &[String]| {
+            ls.iter()
+                .map(|l| draw::measure(l, font))
+                .fold(0.0f32, f32::max)
+        };
 
         if natural_h <= max_h + 0.01 {
             let w = w(&lines);
-            return Ok(Txt { lines, font, align, line_h, max_w, w, h: natural_h });
+            return Ok(Txt {
+                lines,
+                font,
+                align,
+                line_h,
+                max_w,
+                w,
+                h: natural_h,
+            });
         }
 
         // Height-trimmed: keep the lines that fit, append the ellipsis sign to
@@ -271,14 +293,22 @@ impl<'a> Canvas<'a> {
         let mut vis: Vec<String> = lines.drain(..keep).collect();
         // `lines` still holds the unkept tail when keep < total.
         let had_more = !lines.is_empty() || keep < total || natural_h > max_h + 0.01;
-        if let Some(last) = vis.last_mut() {
-            if had_more {
-                last.push('…');
-                *last = draw::truncate(last, font, max_w);
-            }
+        if let Some(last) = vis.last_mut()
+            && had_more
+        {
+            last.push('…');
+            *last = draw::truncate(last, font, max_w);
         }
         let wpx = w(&vis);
-        Ok(Txt { lines: vis, font, align, line_h, max_w, w: wpx, h: (keep as f32 * line_h).min(max_h) })
+        Ok(Txt {
+            lines: vis,
+            font,
+            align,
+            line_h,
+            max_w,
+            w: wpx,
+            h: (keep as f32 * line_h).min(max_h),
+        })
     }
 
     /// Single-line text vertically centred in `rect` (paragraph aligned).
@@ -292,12 +322,19 @@ impl<'a> Canvas<'a> {
         color: Color,
         align: Align,
     ) -> Result<(), String> {
-        if text.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 || !rect.w.is_finite() || !rect.h.is_finite() {
+        if text.is_empty()
+            || rect.w <= 0.0
+            || rect.h <= 0.0
+            || !rect.w.is_finite()
+            || !rect.h.is_finite()
+        {
             return Ok(());
         }
         let font = font_for(size, bold);
         let t = draw::truncate(text, font, rect.w);
-        draw::draw_text(self.rt, &t, rect.x, rect.y, rect.w, rect.h, font, color, align, true);
+        draw::draw_text(
+            self.rt, &t, rect.x, rect.y, rect.w, rect.h, font, color, align, true,
+        );
         Ok(())
     }
 
@@ -333,7 +370,9 @@ fn draw_txt_block(cv: &Canvas, txt: &Txt, x: f32, y: f32, color: Color) {
         } else {
             (ly, txt.line_h + txt.font.size * 0.30)
         };
-        draw::draw_text(cv.rt, line, x, ly, txt.max_w, h, txt.font, color, txt.align, false);
+        draw::draw_text(
+            cv.rt, line, x, ly, txt.max_w, h, txt.font, color, txt.align, false,
+        );
     }
 }
 
@@ -352,13 +391,29 @@ fn shadow_samples(rc: &RegionConfig) -> Vec<ShSample> {
     if !rc.shadow_enabled {
         return Vec::new();
     }
-    let opacity = if rc.shadow_opacity.is_finite() { rc.shadow_opacity.clamp(0.0, 1.0) } else { 0.86 };
+    let opacity = if rc.shadow_opacity.is_finite() {
+        rc.shadow_opacity.clamp(0.0, 1.0)
+    } else {
+        0.86
+    };
     if opacity <= 0.0 {
         return Vec::new();
     }
-    let blur = if rc.shadow_blur.is_finite() { rc.shadow_blur.clamp(0.0, 16.0) } else { 2.0 };
-    let ox = if rc.shadow_offset_x.is_finite() { rc.shadow_offset_x.clamp(-8.0, 8.0) } else { 1.5 };
-    let oy = if rc.shadow_offset_y.is_finite() { rc.shadow_offset_y.clamp(-8.0, 8.0) } else { 2.0 };
+    let blur = if rc.shadow_blur.is_finite() {
+        rc.shadow_blur.clamp(0.0, 16.0)
+    } else {
+        2.0
+    };
+    let ox = if rc.shadow_offset_x.is_finite() {
+        rc.shadow_offset_x.clamp(-8.0, 8.0)
+    } else {
+        1.5
+    };
+    let oy = if rc.shadow_offset_y.is_finite() {
+        rc.shadow_offset_y.clamp(-8.0, 8.0)
+    } else {
+        2.0
+    };
     let ring_count: usize = if blur <= 0.0 {
         4
     } else if blur <= 4.0 {
@@ -373,7 +428,11 @@ fn shadow_samples(rc: &RegionConfig) -> Vec<ShSample> {
     let total_weight = CENTRE_WEIGHT + RING_WEIGHT * ring_count as f32;
     let alpha_for = |w: f32| 1.0 - (1.0 - opacity).powf(w / total_weight);
     let mut out = Vec::with_capacity(ring_count + 1);
-    out.push(ShSample { dx: ox, dy: oy, alpha: alpha_for(CENTRE_WEIGHT) });
+    out.push(ShSample {
+        dx: ox,
+        dy: oy,
+        alpha: alpha_for(CENTRE_WEIGHT),
+    });
     let step = std::f32::consts::TAU / ring_count as f32;
     for i in 0..ring_count {
         let a = step * i as f32;
@@ -401,7 +460,13 @@ fn draw_preview_text(
     if !samples.is_empty() {
         let srgb = parse_hex(&rc.shadow_color).unwrap_or((0.0, 0.0, 0.0));
         for sm in samples {
-            draw_txt_block(cv, txt, x + sm.dx * cv.s, y + sm.dy * cv.s, col(srgb, sm.alpha * opa));
+            draw_txt_block(
+                cv,
+                txt,
+                x + sm.dx * cv.s,
+                y + sm.dy * cv.s,
+                col(srgb, sm.alpha * opa),
+            );
         }
     }
     draw_txt_block(cv, txt, x, y, col(rgb, text_alpha * opa));
@@ -409,7 +474,14 @@ fn draw_preview_text(
 
 // ---- preview cards ---------------------------------------------------------
 
-fn region_pill(cv: &Canvas, rc: &RegionConfig, x: f32, y: f32, label: &str, opa: f32) -> (f32, f32) {
+fn region_pill(
+    cv: &Canvas,
+    rc: &RegionConfig,
+    x: f32,
+    y: f32,
+    label: &str,
+    opa: f32,
+) -> (f32, f32) {
     let s = cv.s;
     let fs = 13.0 * s;
     let rgb = parse_hex(&rc.color).unwrap_or((1.0, 1.0, 1.0));
@@ -432,13 +504,29 @@ fn draw_region(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
     let s = cv.s;
     let rc = ed.draft.region(k);
     let r = region_rect(ed, k);
-    let opa = if ed.draft.opacity.is_finite() { ed.draft.opacity.clamp(0.2, 1.0) } else { 0.94 };
+    let opa = if ed.draft.opacity.is_finite() {
+        ed.draft.opacity.clamp(0.2, 1.0)
+    } else {
+        0.94
+    };
     let rad = 18.0 * s;
     cv.soft_shadow(r, rad, 5.0 * s, 18.0 * s, (0.0, 0.0, 0.0), 0.26);
-    cv.fill_rr(r, rad, hexc(&rc.background_color, rc.background_opacity.clamp(0.0, 1.0) * opa));
+    cv.fill_rr(
+        r,
+        rad,
+        hexc(
+            &rc.background_color,
+            rc.background_opacity.clamp(0.0, 1.0) * opa,
+        ),
+    );
     let hovered = k != ed.selected
         && ed.hover.as_deref() == Some(format!("region.{}.move", k.key()).as_str());
-    cv.stroke_rr(r, rad, rgba(1.0, 1.0, 1.0, if hovered { 0.20 } else { 0.10 } * opa), 1.0 * s);
+    cv.stroke_rr(
+        r,
+        rad,
+        rgba(1.0, 1.0, 1.0, if hovered { 0.20 } else { 0.10 } * opa),
+        1.0 * s,
+    );
     match k {
         RegionKey::Talk => draw_caption_preview(
             cv,
@@ -473,7 +561,11 @@ fn draw_region(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
             // the extra 5/7 rows are not hidden behind the toolbar.
             let tb = toolbar_geom(ed, k);
             let mut guard = r.y;
-            if tb.rect.b() > r.y && tb.rect.b() < r.y + r.h && tb.rect.x < r.r() && tb.rect.r() > r.x {
+            if tb.rect.b() > r.y
+                && tb.rect.b() < r.y + r.h
+                && tb.rect.x < r.r()
+                && tb.rect.r() > r.x
+            {
                 guard = tb.rect.b() + 8.0 * s;
             }
             draw_music_preview(cv, rc, r, opa, guard)?
@@ -527,7 +619,17 @@ fn draw_caption_preview(
     let samples = shadow_samples(rc);
     if ml.h + gap + sl.h <= avail {
         draw_preview_text(cv, &ml, r.x + pad_x, top, rgb, 0.98, rc, opa, &samples);
-        draw_preview_text(cv, &sl, r.x + pad_x, top + ml.h + gap, rgb, 0.80, rc, opa, &samples);
+        draw_preview_text(
+            cv,
+            &sl,
+            r.x + pad_x,
+            top + ml.h + gap,
+            rgb,
+            0.80,
+            rc,
+            opa,
+            &samples,
+        );
     } else {
         // Extremely small card: clip the main line to the available height.
         let fs = (fs0 * f).max(5.0);
@@ -613,7 +715,12 @@ fn draw_music_preview(
     if avail_tw > 4.0 * s {
         let _ = cv.text_in(
             title,
-            R::new(tx, r.y + pad_y + 1.0 * s, avail_tw.min(tw + 8.0 * s), pill_h),
+            R::new(
+                tx,
+                r.y + pad_y + 1.0 * s,
+                avail_tw.min(tw + 8.0 * s),
+                pill_h,
+            ),
             tfs,
             false,
             col(rgb, 0.62 * opa),
@@ -630,8 +737,12 @@ fn draw_music_preview(
     let (n_above, n_below) = music_preview_slots(rc.lyric_lines);
     // `ABOVE` is nearest-first, while draw order is top-to-bottom: reverse the
     // selected prefix so the closest previous line sits directly above MAIN.
-    let above_texts: Vec<&str> = MUSIC_PREVIEW_ABOVE[..n_above].iter().rev().copied().collect();
-    let below_texts: Vec<&str> = MUSIC_PREVIEW_BELOW[..n_below].iter().copied().collect();
+    let above_texts: Vec<&str> = MUSIC_PREVIEW_ABOVE[..n_above]
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    let below_texts: Vec<&str> = MUSIC_PREVIEW_BELOW[..n_below].to_vec();
     let fs0 = (rc.font_size * s).max(6.0);
     let gap4 = 4.0 * s;
     // Same 8 px role gap as overlay.rs's rolling lyric column.
@@ -640,6 +751,8 @@ fn draw_music_preview(
     let mut f = 1.0f32;
     // (main layout, secondary layout, above layouts top→bottom, below layouts
     // nearest-first, chosen font size)
+    // (main, secondary, above, below, chosen font size); local to the fit loop.
+    #[allow(clippy::type_complexity)]
     let mut built: Option<(Txt, Txt, Vec<Txt>, Vec<Txt>, f32)> = None;
     for _ in 0..24 {
         let fs = (fs0 * f).max(5.0);
@@ -779,7 +892,11 @@ fn draw_toolbar_button(cv: &Canvas, r: R, hot: bool, active: bool) {
 
 fn draw_shadow_icon(cv: &Canvas, x: f32, y: f32, size: f32, color: Rgb) {
     let u = size / 14.0;
-    cv.fill_rr(R::new(x + 4.0 * u, y + 4.0 * u, 10.0 * u, 10.0 * u), 2.5 * u, col(color, 0.45));
+    cv.fill_rr(
+        R::new(x + 4.0 * u, y + 4.0 * u, 10.0 * u, 10.0 * u),
+        2.5 * u,
+        col(color, 0.45),
+    );
     cv.fill_rr(R::new(x, y, 10.0 * u, 10.0 * u), 2.5 * u, col(color, 1.0));
 }
 
@@ -794,16 +911,30 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
 
     cv.soft_shadow(tg.rect, 16.0 * s, 10.0 * s, 26.0 * s, (0.0, 0.0, 0.0), 0.45);
     cv.fill_rr(tg.rect, 16.0 * s, hexc("#101722", 0.97));
-    let edge = if sel { col(AMBER, 0.28) } else { rgba(1.0, 1.0, 1.0, 0.125) };
+    let edge = if sel {
+        col(AMBER, 0.28)
+    } else {
+        rgba(1.0, 1.0, 1.0, 0.125)
+    };
     cv.stroke_rr(tg.rect, 16.0 * s, edge, 1.0 * s);
 
     // name pill
     cv.fill_rr(tg.name, 10.0 * s, col(accent, 0.105));
     cv.stroke_rr(tg.name, 10.0 * s, col(accent, 0.22), 1.0 * s);
-    cv.fill_circle(tg.name.x + 13.0 * s, tg.name.cy(), 3.1 * s, col(accent, 0.95));
+    cv.fill_circle(
+        tg.name.x + 13.0 * s,
+        tg.name.cy(),
+        3.1 * s,
+        col(accent, 0.95),
+    );
     let _ = cv.text_in(
         toolbar_name(k),
-        R::new(tg.name.x + 22.0 * s, tg.name.y, (tg.name.w - 26.0 * s).max(1.0), tg.name.h),
+        R::new(
+            tg.name.x + 22.0 * s,
+            tg.name.y,
+            (tg.name.w - 26.0 * s).max(1.0),
+            tg.name.h,
+        ),
         11.5 * s,
         true,
         col(nrgb, 1.0),
@@ -817,7 +948,14 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
         tg.font.r() + 4.5 * s,
         tg.more.r() + 4.5 * s,
     ] {
-        cv.line(x, tg.rect.y + 16.0 * s, x, tg.rect.y + 32.0 * s, rgba(1.0, 1.0, 1.0, 0.09), 1.0 * s);
+        cv.line(
+            x,
+            tg.rect.y + 16.0 * s,
+            x,
+            tg.rect.y + 32.0 * s,
+            rgba(1.0, 1.0, 1.0, 0.09),
+            1.0 * s,
+        );
     }
 
     let pfx = format!("toolbar.{}.", k.key());
@@ -835,7 +973,11 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
         R::new(tg.bg.x + 29.0 * s, tg.bg.y, 30.0 * s, tg.bg.h),
         12.0 * s,
         false,
-        if act { col(AMBER_TEXT, 1.0) } else { col(TEXT1, 0.90) },
+        if act {
+            col(AMBER_TEXT, 1.0)
+        } else {
+            col(TEXT1, 0.90)
+        },
         Align::Left,
     );
 
@@ -843,19 +985,32 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
     let hot = hv == Some(format!("{pfx}text").as_str());
     let act = pop_here == Some(PopKind::Text);
     draw_toolbar_button(cv, tg.text, hot, act);
-    let sw = R::new(tg.text.x + 9.0 * s, tg.text.y + 10.0 * s, 14.0 * s, 14.0 * s);
+    let sw = R::new(
+        tg.text.x + 9.0 * s,
+        tg.text.y + 10.0 * s,
+        14.0 * s,
+        14.0 * s,
+    );
     cv.fill_rr(sw, 4.5 * s, hexc(&rc.color, 1.0));
     cv.stroke_rr(sw, 4.5 * s, rgba(1.0, 1.0, 1.0, 0.30), 1.0 * s);
     let trgb = parse_hex(&rc.color).unwrap_or((1.0, 1.0, 1.0));
     let lum = 0.2126 * trgb.0 + 0.7152 * trgb.1 + 0.0722 * trgb.2;
-    let ink = if lum > 0.60 { (0.043, 0.055, 0.090) } else { (1.0, 0.973, 0.918) };
+    let ink = if lum > 0.60 {
+        (0.043, 0.055, 0.090)
+    } else {
+        (1.0, 0.973, 0.918)
+    };
     let _ = cv.text_in("A", sw, 9.5 * s, true, col(ink, 1.0), Align::Center);
     let _ = cv.text_in(
         "文字",
         R::new(tg.text.x + 29.0 * s, tg.text.y, 30.0 * s, tg.text.h),
         12.0 * s,
         false,
-        if act { col(AMBER_TEXT, 1.0) } else { col(TEXT1, 0.90) },
+        if act {
+            col(AMBER_TEXT, 1.0)
+        } else {
+            col(TEXT1, 0.90)
+        },
         Align::Left,
     );
 
@@ -867,18 +1022,60 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
     let hot_minus = hv == Some(format!("{pfx}font.minus").as_str()) && !minus_dis;
     let hot_plus = hv == Some(format!("{pfx}font.plus").as_str()) && !plus_dis;
     if hot_minus {
-        cv.fill_rr(R::new(tg.font_minus.x + 0.5 * s, tg.font.y + 3.0 * s, 30.0 * s, 30.0 * s), 8.0 * s, rgba(1.0, 1.0, 1.0, 0.06));
+        cv.fill_rr(
+            R::new(
+                tg.font_minus.x + 0.5 * s,
+                tg.font.y + 3.0 * s,
+                30.0 * s,
+                30.0 * s,
+            ),
+            8.0 * s,
+            rgba(1.0, 1.0, 1.0, 0.06),
+        );
     }
     if hot_plus {
-        cv.fill_rr(R::new(tg.font_plus.x, tg.font.y + 3.0 * s, 30.0 * s, 30.0 * s), 8.0 * s, rgba(1.0, 1.0, 1.0, 0.06));
+        cv.fill_rr(
+            R::new(tg.font_plus.x, tg.font.y + 3.0 * s, 30.0 * s, 30.0 * s),
+            8.0 * s,
+            rgba(1.0, 1.0, 1.0, 0.06),
+        );
     }
     let cy = tg.font.cy();
     let half = 4.5 * s;
-    let mc = if minus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.765, 0.808, 0.867, 1.0) };
-    let pc = if plus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.945, 0.961, 0.984, 1.0) };
-    cv.line(tg.font_minus.cx() - half, cy, tg.font_minus.cx() + half, cy, mc, 1.6 * s);
-    cv.line(tg.font_plus.cx() - half, cy, tg.font_plus.cx() + half, cy, pc, 1.6 * s);
-    cv.line(tg.font_plus.cx(), cy - half, tg.font_plus.cx(), cy + half, pc, 1.6 * s);
+    let mc = if minus_dis {
+        rgba(0.275, 0.322, 0.392, 1.0)
+    } else {
+        rgba(0.765, 0.808, 0.867, 1.0)
+    };
+    let pc = if plus_dis {
+        rgba(0.275, 0.322, 0.392, 1.0)
+    } else {
+        rgba(0.945, 0.961, 0.984, 1.0)
+    };
+    cv.line(
+        tg.font_minus.cx() - half,
+        cy,
+        tg.font_minus.cx() + half,
+        cy,
+        mc,
+        1.6 * s,
+    );
+    cv.line(
+        tg.font_plus.cx() - half,
+        cy,
+        tg.font_plus.cx() + half,
+        cy,
+        pc,
+        1.6 * s,
+    );
+    cv.line(
+        tg.font_plus.cx(),
+        cy - half,
+        tg.font_plus.cx(),
+        cy + half,
+        pc,
+        1.6 * s,
+    );
     let _ = cv.text_in(
         &format!("{} px", rc.font_size.round() as i32),
         R::new(tg.font.x + 31.0 * s, tg.font.y, 50.0 * s, tg.font.h),
@@ -897,22 +1094,45 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
         cv.fill_rr(tg.shadow, 10.0 * s, rgba(1.0, 1.0, 1.0, 0.03));
         cv.stroke_rr(tg.shadow, 10.0 * s, rgba(1.0, 1.0, 1.0, 0.08), 1.0 * s);
     }
-    let icon_rgb = if on { (1.0, 0.827, 0.541) } else { (0.549, 0.600, 0.678) };
-    draw_shadow_icon(cv, tg.shadow.x + 9.0 * s, tg.shadow.y + 11.0 * s, 14.0 * s, icon_rgb);
+    let icon_rgb = if on {
+        (1.0, 0.827, 0.541)
+    } else {
+        (0.549, 0.600, 0.678)
+    };
+    draw_shadow_icon(
+        cv,
+        tg.shadow.x + 9.0 * s,
+        tg.shadow.y + 11.0 * s,
+        14.0 * s,
+        icon_rgb,
+    );
     let _ = cv.text_in(
         "阴影",
         R::new(tg.shadow.x + 29.0 * s, tg.shadow.y, 26.0 * s, tg.shadow.h),
         12.0 * s,
         false,
-        if on { col((1.0, 0.886, 0.690), 1.0) } else { rgba(0.729, 0.776, 0.847, 1.0) },
+        if on {
+            col((1.0, 0.886, 0.690), 1.0)
+        } else {
+            rgba(0.729, 0.776, 0.847, 1.0)
+        },
         Align::Left,
     );
     let _ = cv.text_in(
         if on { "开" } else { "关" },
-        R::new(tg.shadow.x + 52.0 * s, tg.shadow.y, (tg.shadow.w - 61.0 * s).max(1.0), tg.shadow.h),
+        R::new(
+            tg.shadow.x + 52.0 * s,
+            tg.shadow.y,
+            (tg.shadow.w - 61.0 * s).max(1.0),
+            tg.shadow.h,
+        ),
         11.0 * s,
         true,
-        if on { col(AMBER_HOVER, 1.0) } else { rgba(0.459, 0.510, 0.596, 1.0) },
+        if on {
+            col(AMBER_HOVER, 1.0)
+        } else {
+            rgba(0.459, 0.510, 0.596, 1.0)
+        },
         Align::Right,
     );
 
@@ -920,7 +1140,11 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
     let hot = hv == Some(format!("{pfx}shadow.more").as_str());
     let act = pop_here == Some(PopKind::Shadow);
     draw_toolbar_button(cv, tg.more, hot, act);
-    let mcol: Rgb = if act { AMBER_TEXT } else { (0.659, 0.702, 0.780) };
+    let mcol: Rgb = if act {
+        AMBER_TEXT
+    } else {
+        (0.659, 0.702, 0.780)
+    };
     let _ = cv.text_in(
         "更多",
         R::new(tg.more.x + 9.0 * s, tg.more.y, 26.0 * s, tg.more.h),
@@ -932,7 +1156,11 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
     let cxc = tg.more.x + 42.0 * s;
     let cyc = tg.more.cy();
     cv.polyline(
-        &[(cxc - 4.5 * s, cyc - 2.2 * s), (cxc, cyc + 2.4 * s), (cxc + 4.5 * s, cyc - 2.2 * s)],
+        &[
+            (cxc - 4.5 * s, cyc - 2.2 * s),
+            (cxc, cyc + 2.4 * s),
+            (cxc + 4.5 * s, cyc - 2.2 * s),
+        ],
         col(mcol, 1.0),
         1.6 * s,
     );
@@ -947,21 +1175,39 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
     let hot_lplus = hv == Some(format!("{pfx}linger.plus").as_str()) && !lplus_dis;
     if hot_lminus {
         cv.fill_rr(
-            R::new(lr.minus.x + 1.0 * s, lr.minus.y + 4.0 * s, lr.minus.w - 2.0 * s, lr.minus.h - 8.0 * s),
+            R::new(
+                lr.minus.x + 1.0 * s,
+                lr.minus.y + 4.0 * s,
+                lr.minus.w - 2.0 * s,
+                lr.minus.h - 8.0 * s,
+            ),
             8.0 * s,
             rgba(1.0, 1.0, 1.0, 0.06),
         );
     }
     if hot_lplus {
         cv.fill_rr(
-            R::new(lr.plus.x + 1.0 * s, lr.plus.y + 4.0 * s, lr.plus.w - 2.0 * s, lr.plus.h - 8.0 * s),
+            R::new(
+                lr.plus.x + 1.0 * s,
+                lr.plus.y + 4.0 * s,
+                lr.plus.w - 2.0 * s,
+                lr.plus.h - 8.0 * s,
+            ),
             8.0 * s,
             rgba(1.0, 1.0, 1.0, 0.06),
         );
     }
     let lcy = lr.rect.cy();
-    let lmcol = if lminus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.765, 0.808, 0.867, 1.0) };
-    let lpcol = if lplus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.945, 0.961, 0.984, 1.0) };
+    let lmcol = if lminus_dis {
+        rgba(0.275, 0.322, 0.392, 1.0)
+    } else {
+        rgba(0.765, 0.808, 0.867, 1.0)
+    };
+    let lpcol = if lplus_dis {
+        rgba(0.275, 0.322, 0.392, 1.0)
+    } else {
+        rgba(0.945, 0.961, 0.984, 1.0)
+    };
     draw_plus_minus(cv, lr.minus.cx(), lcy, false, lmcol, s);
     draw_plus_minus(cv, lr.plus.cx(), lcy, true, lpcol, s);
     let _ = cv.text_in(
@@ -1002,21 +1248,39 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
         let hot_yplus = hv == Some(format!("{pfx}lyrics.plus").as_str()) && !yplus_dis;
         if hot_yminus {
             cv.fill_rr(
-                R::new(yr.minus.x + 1.0 * s, yr.minus.y + 4.0 * s, yr.minus.w - 2.0 * s, yr.minus.h - 8.0 * s),
+                R::new(
+                    yr.minus.x + 1.0 * s,
+                    yr.minus.y + 4.0 * s,
+                    yr.minus.w - 2.0 * s,
+                    yr.minus.h - 8.0 * s,
+                ),
                 8.0 * s,
                 rgba(1.0, 1.0, 1.0, 0.06),
             );
         }
         if hot_yplus {
             cv.fill_rr(
-                R::new(yr.plus.x + 1.0 * s, yr.plus.y + 4.0 * s, yr.plus.w - 2.0 * s, yr.plus.h - 8.0 * s),
+                R::new(
+                    yr.plus.x + 1.0 * s,
+                    yr.plus.y + 4.0 * s,
+                    yr.plus.w - 2.0 * s,
+                    yr.plus.h - 8.0 * s,
+                ),
                 8.0 * s,
                 rgba(1.0, 1.0, 1.0, 0.06),
             );
         }
         let ycy = yr.rect.cy();
-        let ymcol = if yminus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.765, 0.808, 0.867, 1.0) };
-        let ypcol = if yplus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.945, 0.961, 0.984, 1.0) };
+        let ymcol = if yminus_dis {
+            rgba(0.275, 0.322, 0.392, 1.0)
+        } else {
+            rgba(0.765, 0.808, 0.867, 1.0)
+        };
+        let ypcol = if yplus_dis {
+            rgba(0.275, 0.322, 0.392, 1.0)
+        } else {
+            rgba(0.945, 0.961, 0.984, 1.0)
+        };
         draw_plus_minus(cv, yr.minus.cx(), ycy, false, ymcol, s);
         draw_plus_minus(cv, yr.plus.cx(), ycy, true, ypcol, s);
         let _ = cv.text_in(
@@ -1038,12 +1302,27 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
         let row = tg.highlight;
         let track = R::new(row.x + 4. * s, row.y + 5. * s, 38. * s, 22. * s);
         draw_switch(cv, track, rc.estimated_highlight, 1.);
-        let _ = cv.text_in("逐字高亮（估算）",
+        let _ = cv.text_in(
+            "逐字高亮（估算）",
             R::new(track.r() + 8. * s, row.y, 114. * s, row.h),
-            12. * s, true, col(AMBER, 1.), Align::Left);
-        let _ = cv.text_in("按每句歌词的时长估算字词进度，可能与实际演唱不同步。",
-            R::new(row.r() + 8. * s, row.y, tg.rect.r() - row.r() - 16. * s, row.h),
-            12. * s, false, col(BAR_LABEL, 1.), Align::Left);
+            12. * s,
+            true,
+            col(AMBER, 1.),
+            Align::Left,
+        );
+        let _ = cv.text_in(
+            "按每句歌词的时长估算字词进度，可能与实际演唱不同步。",
+            R::new(
+                row.r() + 8. * s,
+                row.y,
+                tg.rect.r() - row.r() - 16. * s,
+                row.h,
+            ),
+            12. * s,
+            false,
+            col(BAR_LABEL, 1.),
+            Align::Left,
+        );
     }
     Ok(())
 }
@@ -1072,21 +1351,41 @@ fn draw_reset_icon(cv: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     // arrowhead at the start of the arc, pointing back along the tangent
     let e = pts[0];
     let tangent = (e.0 - pts[1].0, e.1 - pts[1].1);
-    let tl = (tangent.0 * tangent.0 + tangent.1 * tangent.1).sqrt().max(0.001);
+    let tl = (tangent.0 * tangent.0 + tangent.1 * tangent.1)
+        .sqrt()
+        .max(0.001);
     let tx = tangent.0 / tl;
     let ty = tangent.1 / tl;
     let nx = -ty;
     let ny = tx;
     let l = size * 0.30;
     let w = size * 0.22;
-    cv.line(e.0, e.1, e.0 + tx * l + nx * w, e.1 + ty * l + ny * w, color, 1.6 * size / 14.0);
-    cv.line(e.0, e.1, e.0 + tx * l - nx * w, e.1 + ty * l - ny * w, color, 1.6 * size / 14.0);
+    cv.line(
+        e.0,
+        e.1,
+        e.0 + tx * l + nx * w,
+        e.1 + ty * l + ny * w,
+        color,
+        1.6 * size / 14.0,
+    );
+    cv.line(
+        e.0,
+        e.1,
+        e.0 + tx * l - nx * w,
+        e.1 + ty * l - ny * w,
+        color,
+        1.6 * size / 14.0,
+    );
 }
 
 fn draw_check(cv: &Canvas, cx: f32, cy: f32, size: f32, color: Color) {
     let s = size / 14.0;
     cv.polyline(
-        &[(cx - 6.5 * s, cy + 0.4 * s), (cx - 2.0 * s, cy + 4.8 * s), (cx + 6.5 * s, cy - 4.6 * s)],
+        &[
+            (cx - 6.5 * s, cy + 0.4 * s),
+            (cx - 2.0 * s, cy + 4.8 * s),
+            (cx + 6.5 * s, cy - 4.6 * s),
+        ],
         color,
         1.9 * s,
     );
@@ -1097,20 +1396,58 @@ fn draw_bar_step(cv: &Canvas, ed: &Editor, sg: &StepGeom, value: &str, is_opacit
     cv.fill_rr(sg.rect, 10.0 * s, hexc("#0A1019", 1.0));
     cv.stroke_rr(sg.rect, 10.0 * s, rgba(1.0, 1.0, 1.0, 0.08), 1.0 * s);
     let hv = ed.hover.as_deref();
-    let minus_dis = if is_opacity { ed.draft.opacity <= 0.2001 } else { ed.draft.delay_ms <= 0 };
-    let plus_dis = if is_opacity { ed.draft.opacity >= 0.9999 } else { ed.draft.delay_ms >= 2000 };
-    let pre = if is_opacity { "editor.opacity" } else { "editor.delay" };
+    let minus_dis = if is_opacity {
+        ed.draft.opacity <= 0.2001
+    } else {
+        ed.draft.delay_ms <= 0
+    };
+    let plus_dis = if is_opacity {
+        ed.draft.opacity >= 0.9999
+    } else {
+        ed.draft.delay_ms >= 2000
+    };
+    let pre = if is_opacity {
+        "editor.opacity"
+    } else {
+        "editor.delay"
+    };
     let hot_m = hv == Some(format!("{pre}.minus").as_str()) && !minus_dis;
     let hot_p = hv == Some(format!("{pre}.plus").as_str()) && !plus_dis;
     if hot_m {
-        cv.fill_rr(R::new(sg.minus.x + 2.0 * s, sg.minus.y + 2.0 * s, sg.minus.w - 4.0 * s, sg.minus.h - 4.0 * s), 8.0 * s, rgba(1.0, 1.0, 1.0, 0.07));
+        cv.fill_rr(
+            R::new(
+                sg.minus.x + 2.0 * s,
+                sg.minus.y + 2.0 * s,
+                sg.minus.w - 4.0 * s,
+                sg.minus.h - 4.0 * s,
+            ),
+            8.0 * s,
+            rgba(1.0, 1.0, 1.0, 0.07),
+        );
     }
     if hot_p {
-        cv.fill_rr(R::new(sg.plus.x + 2.0 * s, sg.plus.y + 2.0 * s, sg.plus.w - 4.0 * s, sg.plus.h - 4.0 * s), 8.0 * s, rgba(1.0, 1.0, 1.0, 0.07));
+        cv.fill_rr(
+            R::new(
+                sg.plus.x + 2.0 * s,
+                sg.plus.y + 2.0 * s,
+                sg.plus.w - 4.0 * s,
+                sg.plus.h - 4.0 * s,
+            ),
+            8.0 * s,
+            rgba(1.0, 1.0, 1.0, 0.07),
+        );
     }
     let cy = sg.rect.cy();
-    let mcol = if minus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.765, 0.808, 0.867, 1.0) };
-    let pcol = if plus_dis { rgba(0.275, 0.322, 0.392, 1.0) } else { rgba(0.945, 0.961, 0.984, 1.0) };
+    let mcol = if minus_dis {
+        rgba(0.275, 0.322, 0.392, 1.0)
+    } else {
+        rgba(0.765, 0.808, 0.867, 1.0)
+    };
+    let pcol = if plus_dis {
+        rgba(0.275, 0.322, 0.392, 1.0)
+    } else {
+        rgba(0.945, 0.961, 0.984, 1.0)
+    };
     draw_plus_minus(cv, sg.minus.cx(), cy, false, mcol, s);
     draw_plus_minus(cv, sg.plus.cx(), cy, true, pcol, s);
     let _ = cv.text_in(
@@ -1125,9 +1462,14 @@ fn draw_bar_step(cv: &Canvas, ed: &Editor, sg: &StepGeom, value: &str, is_opacit
 
 fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
     let s = cv.s;
-    if dragging(ed) { return Ok(()); }
+    if dragging(ed) {
+        return Ok(());
+    }
     let bg = bar_geom(ed);
-    if ed.folded { draw_fold_button(cv, ed, &bg); return Ok(()); }
+    if ed.folded {
+        draw_fold_button(cv, ed, &bg);
+        return Ok(());
+    }
     let r = bg.rect;
     let hv = ed.hover.as_deref();
 
@@ -1173,7 +1515,12 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
         let dim = if locked { 0.55 } else { 1.0 };
         if on {
             cv.fill_rr(cr, 9.0 * s, col(a, (if hot { 0.24 } else { 0.12 }) * dim));
-            cv.stroke_rr(cr, 9.0 * s, col(a, (if hot { 0.72 } else { 0.36 }) * dim), 1.0 * s);
+            cv.stroke_rr(
+                cr,
+                9.0 * s,
+                col(a, (if hot { 0.72 } else { 0.36 }) * dim),
+                1.0 * s,
+            );
             cv.fill_circle(cr.x + 9.5 * s, cr.cy(), 2.6 * s, col(a, 0.95 * dim));
         } else if hot {
             cv.fill_rr(cr, 9.0 * s, rgba(1.0, 1.0, 1.0, 0.085));
@@ -1182,14 +1529,29 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
         } else {
             cv.fill_rr(cr, 9.0 * s, rgba(1.0, 1.0, 1.0, 0.03 * dim));
             cv.stroke_rr(cr, 9.0 * s, rgba(1.0, 1.0, 1.0, 0.08 * dim), 1.0 * s);
-            cv.fill_circle(cr.x + 9.5 * s, cr.cy(), 2.6 * s, rgba(1.0, 1.0, 1.0, 0.26 * dim));
+            cv.fill_circle(
+                cr.x + 9.5 * s,
+                cr.cy(),
+                2.6 * s,
+                rgba(1.0, 1.0, 1.0, 0.26 * dim),
+            );
         }
         let tc: Rgb = if on {
-            if hot { (1.0, 0.98, 0.94) } else { name_text_rgb(k) }
+            if hot {
+                (1.0, 0.98, 0.94)
+            } else {
+                name_text_rgb(k)
+            }
         } else {
             (0.66, 0.70, 0.78)
         };
-        let ta = if locked { 0.58 } else if on { 1.0 } else { 0.96 };
+        let ta = if locked {
+            0.58
+        } else if on {
+            1.0
+        } else {
+            0.96
+        };
         let _ = cv.text_in(
             toolbar_name(k),
             R::new(cr.x + 15.5 * s, cr.y, cr.w - 17.0 * s, cr.h),
@@ -1210,23 +1572,67 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
     let lw = cv.measure(label, rfs, false);
     let total = 14.0 * s + 5.0 * s + lw;
     let sx = bg.restore.x + (bg.restore.w - total) * 0.5;
-    let c: Rgb = if hot { (1.0, 0.851, 0.557) } else { (0.706, 0.749, 0.820) };
+    let c: Rgb = if hot {
+        (1.0, 0.851, 0.557)
+    } else {
+        (0.706, 0.749, 0.820)
+    };
     draw_reset_icon(cv, sx + 7.0 * s, bg.restore.cy(), 14.0 * s, col(c, 1.0));
-    let _ = cv.text_in(label, R::new(sx + 19.0 * s, bg.restore.y, lw + 6.0 * s, bg.restore.h), rfs, false, col(c, 1.0), Align::Left);
+    let _ = cv.text_in(
+        label,
+        R::new(sx + 19.0 * s, bg.restore.y, lw + 6.0 * s, bg.restore.h),
+        rfs,
+        false,
+        col(c, 1.0),
+        Align::Left,
+    );
 
     // 取消
     let hot = hv == Some("editor.cancel");
-    cv.fill_rr(bg.cancel, 11.0 * s, rgba(1.0, 1.0, 1.0, if hot { 0.075 } else { 0.04 }));
-    cv.stroke_rr(bg.cancel, 11.0 * s, rgba(1.0, 1.0, 1.0, if hot { 0.16 } else { 0.085 }), 1.0 * s);
-    let _ = cv.text_in("取消", bg.cancel, 13.0 * s, false, rgba(0.847, 0.878, 0.933, 1.0), Align::Center);
+    cv.fill_rr(
+        bg.cancel,
+        11.0 * s,
+        rgba(1.0, 1.0, 1.0, if hot { 0.075 } else { 0.04 }),
+    );
+    cv.stroke_rr(
+        bg.cancel,
+        11.0 * s,
+        rgba(1.0, 1.0, 1.0, if hot { 0.16 } else { 0.085 }),
+        1.0 * s,
+    );
+    let _ = cv.text_in(
+        "取消",
+        bg.cancel,
+        13.0 * s,
+        false,
+        rgba(0.847, 0.878, 0.933, 1.0),
+        Align::Center,
+    );
 
     // 保存并关闭 (amber primary)
     let hot = hv == Some("editor.save");
-    cv.soft_shadow(bg.save, 11.0 * s, 6.0 * s, 16.0 * s, (1.0, 0.658, 0.259), 0.22);
+    cv.soft_shadow(
+        bg.save,
+        11.0 * s,
+        6.0 * s,
+        16.0 * s,
+        (1.0, 0.658, 0.259),
+        0.22,
+    );
     if hot {
-        cv.fill_grad_rr(bg.save, 11.0 * s, hexc("#FFE0A0", 1.0), hexc("#FFC767", 1.0));
+        cv.fill_grad_rr(
+            bg.save,
+            11.0 * s,
+            hexc("#FFE0A0", 1.0),
+            hexc("#FFC767", 1.0),
+        );
     } else {
-        cv.fill_grad_rr(bg.save, 11.0 * s, hexc("#FFD27D", 1.0), hexc("#FFB84D", 1.0));
+        cv.fill_grad_rr(
+            bg.save,
+            11.0 * s,
+            hexc("#FFD27D", 1.0),
+            hexc("#FFB84D", 1.0),
+        );
     }
     cv.stroke_rr(bg.save, 11.0 * s, rgba(1.0, 1.0, 1.0, 0.16), 1.0 * s);
     let label = "保存并关闭";
@@ -1235,10 +1641,24 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
     let total = 14.0 * s + 6.0 * s + lw;
     let sx = bg.save.cx() - total * 0.5;
     draw_check(cv, sx + 7.0 * s, bg.save.cy(), 14.0 * s, col(DARK_INK, 1.0));
-    let _ = cv.text_in(label, R::new(sx + 20.0 * s, bg.save.y, lw + 6.0 * s, bg.save.h), sfs, true, col(DARK_INK, 1.0), Align::Left);
+    let _ = cv.text_in(
+        label,
+        R::new(sx + 20.0 * s, bg.save.y, lw + 6.0 * s, bg.save.h),
+        sfs,
+        true,
+        col(DARK_INK, 1.0),
+        Align::Left,
+    );
 
     // subtitle: 字幕模式 + segmented slot
-    let _ = cv.text_in("字幕模式", R::new(r.x + 24.0 * s, bg.mode_slot.y, 64.0 * s, 34.0 * s), 12.0 * s, false, col(BAR_LABEL, 1.0), Align::Left);
+    let _ = cv.text_in(
+        "字幕模式",
+        R::new(r.x + 24.0 * s, bg.mode_slot.y, 64.0 * s, 34.0 * s),
+        12.0 * s,
+        false,
+        col(BAR_LABEL, 1.0),
+        Align::Left,
+    );
     cv.fill_rr(bg.mode_slot, 10.0 * s, hexc("#0A1019", 1.0));
     cv.stroke_rr(bg.mode_slot, 10.0 * s, rgba(1.0, 1.0, 1.0, 0.08), 1.0 * s);
     for (i, m) in MODES.into_iter().enumerate() {
@@ -1247,17 +1667,39 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
         let id = format!("editor.mode.{}", mode_id(m));
         let hot = hv == Some(id.as_str());
         let (fill, edge, tc, bold) = if on {
-            (col(AMBER, 0.14), col(AMBER, 0.32), (1.0, 0.886, 0.690), true)
+            (
+                col(AMBER, 0.14),
+                col(AMBER, 0.32),
+                (1.0, 0.886, 0.690),
+                true,
+            )
         } else if hot {
-            (rgba(1.0, 1.0, 1.0, 0.04), rgba(1.0, 1.0, 1.0, 0.0), TEXT1, false)
+            (
+                rgba(1.0, 1.0, 1.0, 0.04),
+                rgba(1.0, 1.0, 1.0, 0.0),
+                TEXT1,
+                false,
+            )
         } else {
-            (rgba(1.0, 1.0, 1.0, 0.0), rgba(1.0, 1.0, 1.0, 0.0), TEXT2, false)
+            (
+                rgba(1.0, 1.0, 1.0, 0.0),
+                rgba(1.0, 1.0, 1.0, 0.0),
+                TEXT2,
+                false,
+            )
         };
         cv.fill_rr(sr, 8.0 * s, fill);
         if on {
             cv.stroke_rr(sr, 8.0 * s, edge, 1.0 * s);
         }
-        let _ = cv.text_in(mode_label(m), sr, 12.0 * s, bold, col(tc, 1.0), Align::Center);
+        let _ = cv.text_in(
+            mode_label(m),
+            sr,
+            12.0 * s,
+            bold,
+            col(tc, 1.0),
+            Align::Center,
+        );
     }
 
     // right group: opacity stepper + delay stepper, labels to their left
@@ -1266,7 +1708,12 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
     let label_w = 72.0 * s;
     let _ = cv.text_in(
         "整体不透明度",
-        R::new(bg.opacity.rect.x - 8.0 * s - label_w, bg.opacity.rect.y, label_w, bg.opacity.rect.h),
+        R::new(
+            bg.opacity.rect.x - 8.0 * s - label_w,
+            bg.opacity.rect.y,
+            label_w,
+            bg.opacity.rect.h,
+        ),
         12.0 * s,
         false,
         col(BAR_LABEL, 1.0),
@@ -1278,7 +1725,12 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
     let dl_w = 48.0 * s;
     let _ = cv.text_in(
         "字幕延迟",
-        R::new(bg.delay.rect.x - 8.0 * s - dl_w, bg.delay.rect.y, dl_w, bg.delay.rect.h),
+        R::new(
+            bg.delay.rect.x - 8.0 * s - dl_w,
+            bg.delay.rect.y,
+            dl_w,
+            bg.delay.rect.h,
+        ),
         12.0 * s,
         false,
         col(BAR_LABEL, 1.0),
@@ -1292,21 +1744,46 @@ fn draw_bottom_bar(cv: &Canvas, ed: &Editor) -> Result<(), String> {
 
 fn draw_switch(cv: &Canvas, track: R, on: bool, dim: f32) {
     let s = cv.s;
-    cv.fill_rr(track, track.h * 0.5, if on { col(AMBER, dim) } else { rgba(1.0, 1.0, 1.0, 0.13 * dim) });
+    cv.fill_rr(
+        track,
+        track.h * 0.5,
+        if on {
+            col(AMBER, dim)
+        } else {
+            rgba(1.0, 1.0, 1.0, 0.13 * dim)
+        },
+    );
     let kr = 8.0 * s;
-    let kx = if on { track.r() - 10.0 * s } else { track.x + 10.0 * s };
-    let kc = if on { col(DARK_INK, dim) } else { rgba(0.659, 0.702, 0.780, dim) };
+    let kx = if on {
+        track.r() - 10.0 * s
+    } else {
+        track.x + 10.0 * s
+    };
+    let kc = if on {
+        col(DARK_INK, dim)
+    } else {
+        rgba(0.659, 0.702, 0.780, dim)
+    };
     cv.fill_circle(kx, track.cy(), kr, kc);
 }
 
 fn draw_pop_step_btn(cv: &Canvas, r: R, plus: bool, hot: bool, enabled: bool, dim: f32) {
     let s = cv.s;
     let a = if dim < 0.999 { dim } else { 1.0 };
-    let fill = rgba(1.0, 1.0, 1.0, (if hot && enabled { 0.09 } else { 0.045 }) * a);
+    let fill = rgba(
+        1.0,
+        1.0,
+        1.0,
+        (if hot && enabled { 0.09 } else { 0.045 }) * a,
+    );
     cv.fill_rr(r, 8.0 * s, fill);
     cv.stroke_rr(r, 8.0 * s, rgba(1.0, 1.0, 1.0, 0.085 * a), 1.0 * s);
     let c = if enabled {
-        if plus { rgba(0.945, 0.961, 0.984, 1.0) } else { rgba(0.765, 0.808, 0.867, 1.0) }
+        if plus {
+            rgba(0.945, 0.961, 0.984, 1.0)
+        } else {
+            rgba(0.765, 0.808, 0.867, 1.0)
+        }
     } else {
         rgba(0.275, 0.322, 0.392, a)
     };
@@ -1329,9 +1806,28 @@ fn draw_popover(cv: &Canvas, ed: &Editor, pg: &PopGeom) -> Result<(), String> {
         PopKind::Text => ("文字颜色", rc.color.as_str()),
         PopKind::Shadow => ("文字阴影", rc.shadow_color.as_str()),
     };
-    let _ = cv.text_in(title, R::new(r.x + 16.0 * s, r.y + 13.0 * s, 170.0 * s, 24.0 * s), 13.0 * s, true, col(TEXT1, 1.0), Align::Left);
+    let _ = cv.text_in(
+        title,
+        R::new(r.x + 16.0 * s, r.y + 13.0 * s, 170.0 * s, 24.0 * s),
+        13.0 * s,
+        true,
+        col(TEXT1, 1.0),
+        Align::Left,
+    );
     let hexs = hex.to_uppercase();
-    let _ = cv.text_in(&hexs, R::new(r.x + 150.0 * s, r.y + 13.0 * s, (r.w - 150.0 * s - 16.0 * s).max(1.0), 24.0 * s), 11.0 * s, false, hexc("#8E9BAF", 1.0), Align::Right);
+    let _ = cv.text_in(
+        &hexs,
+        R::new(
+            r.x + 150.0 * s,
+            r.y + 13.0 * s,
+            (r.w - 150.0 * s - 16.0 * s).max(1.0),
+            24.0 * s,
+        ),
+        11.0 * s,
+        false,
+        hexc("#8E9BAF", 1.0),
+        Align::Right,
+    );
 
     let (pal, cur, base_dim): (&[&str; 12], &str, f32) = match pg.kind {
         PopKind::Bg => (&BG_PALETTE, rc.background_color.as_str(), 1.0),
@@ -1342,12 +1838,17 @@ fn draw_popover(cv: &Canvas, ed: &Editor, pg: &PopGeom) -> Result<(), String> {
             if rc.shadow_enabled { 1.0 } else { 0.36 },
         ),
     };
-    let sw_rad = if pg.kind == PopKind::Shadow { 8.0 * s } else { 9.0 * s };
+    let sw_rad = if pg.kind == PopKind::Shadow {
+        8.0 * s
+    } else {
+        9.0 * s
+    };
     let cur_upper = cur.to_ascii_uppercase();
     for (i, sw) in pg.swatches.iter().enumerate() {
         let base = pal.get(i).copied().unwrap_or("#000000");
         let selected = cur_upper.eq_ignore_ascii_case(base);
-        let hovered = base_dim >= 1.0 && hv == Some(format!("{}.swatch.{}", pg.kind.id(), i).as_str());
+        let hovered =
+            base_dim >= 1.0 && hv == Some(format!("{}.swatch.{}", pg.kind.id(), i).as_str());
         cv.fill_rr(*sw, sw_rad, hexc(base, base_dim));
         cv.stroke_rr(
             *sw,
@@ -1356,31 +1857,94 @@ fn draw_popover(cv: &Canvas, ed: &Editor, pg: &PopGeom) -> Result<(), String> {
             if hovered { 1.6 * s } else { 1.0 * s },
         );
         if selected {
-            cv.stroke_rr(sw.expand(3.0 * s), sw_rad + 3.0 * s, col(AMBER_HOVER, 0.95 * base_dim), 2.2 * s);
+            cv.stroke_rr(
+                sw.expand(3.0 * s),
+                sw_rad + 3.0 * s,
+                col(AMBER_HOVER, 0.95 * base_dim),
+                2.2 * s,
+            );
             let rgb = parse_hex(base).unwrap_or((0.0, 0.0, 0.0));
             let lum = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
-            let cc: Rgb = if lum > 0.60 { (0.043, 0.055, 0.090) } else { (1.0, 0.973, 0.918) };
+            let cc: Rgb = if lum > 0.60 {
+                (0.043, 0.055, 0.090)
+            } else {
+                (1.0, 0.973, 0.918)
+            };
             draw_check(cv, sw.cx(), sw.cy(), 14.0 * s, col(cc, base_dim));
         }
     }
 
     // 阴影 popover: enabled row + colour label + divider (above the rows)
     if pg.kind == PopKind::Shadow {
-        let track = R::new(r.r() - 16.0 * s - 36.0 * s, r.y + 17.0 * s, 36.0 * s, 20.0 * s);
+        let track = R::new(
+            r.r() - 16.0 * s - 36.0 * s,
+            r.y + 17.0 * s,
+            36.0 * s,
+            20.0 * s,
+        );
         draw_switch(cv, track, rc.shadow_enabled, 1.0);
-        let _ = cv.text_in("启用", R::new(track.x - 8.0 * s - 42.0 * s, r.y + 16.0 * s, 42.0 * s, 22.0 * s), 11.5 * s, false, col(TEXT2, 1.0), Align::Right);
+        let _ = cv.text_in(
+            "启用",
+            R::new(
+                track.x - 8.0 * s - 42.0 * s,
+                r.y + 16.0 * s,
+                42.0 * s,
+                22.0 * s,
+            ),
+            11.5 * s,
+            false,
+            col(TEXT2, 1.0),
+            Align::Right,
+        );
         let dim = if rc.shadow_enabled { 1.0 } else { 0.36 };
-        let _ = cv.text_in("阴影颜色", R::new(r.x + 16.0 * s, r.y + 44.0 * s, 120.0 * s, 20.0 * s), 12.0 * s, false, col(TEXT2, dim), Align::Left);
-        cv.line(r.x + 16.0 * s, r.y + 144.0 * s, r.r() - 16.0 * s, r.y + 144.0 * s, rgba(1.0, 1.0, 1.0, 0.075 * dim), 1.0 * s);
+        let _ = cv.text_in(
+            "阴影颜色",
+            R::new(r.x + 16.0 * s, r.y + 44.0 * s, 120.0 * s, 20.0 * s),
+            12.0 * s,
+            false,
+            col(TEXT2, dim),
+            Align::Left,
+        );
+        cv.line(
+            r.x + 16.0 * s,
+            r.y + 144.0 * s,
+            r.r() - 16.0 * s,
+            r.y + 144.0 * s,
+            rgba(1.0, 1.0, 1.0, 0.075 * dim),
+            1.0 * s,
+        );
     }
 
     // stepper rows (bgpop opacity / shadowpop 4 rows)
-    let dim = if pg.kind == PopKind::Shadow && !rc.shadow_enabled { 0.36 } else { 1.0 };
+    let dim = if pg.kind == PopKind::Shadow && !rc.shadow_enabled {
+        0.36
+    } else {
+        1.0
+    };
     for (field, row) in &pg.rows {
         let cy = row.minus.cy();
-        let _ = cv.text_in(field.label(), R::new(r.x + 16.0 * s, cy - 10.0 * s, 104.0 * s, 20.0 * s), 12.0 * s, false, col(TEXT2, dim), Align::Left);
+        let _ = cv.text_in(
+            field.label(),
+            R::new(r.x + 16.0 * s, cy - 10.0 * s, 104.0 * s, 20.0 * s),
+            12.0 * s,
+            false,
+            col(TEXT2, dim),
+            Align::Left,
+        );
         let val = field_value_text(*field, rc);
-        let _ = cv.text_in(&val, R::new(row.minus.r(), row.minus.y, row.plus.x - row.minus.r(), row.minus.h), 12.5 * s, true, col((0.945, 0.961, 0.984), dim), Align::Center);
+        let _ = cv.text_in(
+            &val,
+            R::new(
+                row.minus.r(),
+                row.minus.y,
+                row.plus.x - row.minus.r(),
+                row.minus.h,
+            ),
+            12.5 * s,
+            true,
+            col((0.945, 0.961, 0.984), dim),
+            Align::Center,
+        );
         for dir in [-1i32, 1i32] {
             let rect = if dir < 0 { row.minus } else { row.plus };
             let enabled = dim >= 0.999 && !field_disabled(rc, *field, dir);
@@ -1399,16 +1963,29 @@ pub(super) fn draw_editor(rt: &Target, ed: &Editor) {
     let h = rt.height_px() as f32;
     let s = ed.scale;
     let cv = Canvas::new(rt, s, w, h);
-    draw::clear(rt, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 });
+    draw::clear(
+        rt,
+        Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        },
+    );
     // 1. full-screen scrim: the desktop/game stays visible underneath.
-    cv.fill_rect(R::new(0.0, 0.0, cv.w, cv.h), rgba(4.0 / 255.0, 7.0 / 255.0, 12.0 / 255.0, 0.60));
+    cv.fill_rect(
+        R::new(0.0, 0.0, cv.w, cv.h),
+        rgba(4.0 / 255.0, 7.0 / 255.0, 12.0 / 255.0, 0.60),
+    );
     // 2. preview cards (selected last, on top)
     for k in paint_order(ed.selected) {
         let _ = draw_region(&cv, ed, k);
     }
     // 3. selection ring + 8 handles, then the hint capsule
     draw_selection(&cv, ed);
-    if dragging(ed) { return; }
+    if dragging(ed) {
+        return;
+    }
     draw_hint(&cv, ed);
     // 4. toolbars (selected last, on top)
     for k in paint_order(ed.selected) {

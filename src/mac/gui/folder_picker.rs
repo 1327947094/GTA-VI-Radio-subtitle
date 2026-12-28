@@ -20,11 +20,21 @@ pub fn pick_archives(_owner: &MacWindow) -> Option<Vec<PathBuf>> {
     panel.setCanChooseFiles(true);
     panel.setAllowsMultipleSelection(true);
     #[allow(deprecated)]
-    panel.setAllowedFileTypes(Some(&objc2_foundation::NSArray::from_slice(&[&*NSString::from_str("zip")])));
-    panel.setTitle(Some(&NSString::from_str("选择 GameSub 资源 ZIP 压缩包（可多选）")));
+    panel.setAllowedFileTypes(Some(&objc2_foundation::NSArray::from_slice(&[
+        &*NSString::from_str("zip"),
+    ])));
+    panel.setTitle(Some(&NSString::from_str(
+        "选择 GameSub 资源 ZIP 压缩包（可多选）",
+    )));
     panel.setPrompt(Some(&NSString::from_str("导入")));
-    if panel.runModal() != 1 { return None; }
-    panel.URLs().iter().map(|url| url.path().map(|p| PathBuf::from(p.to_string()))).collect()
+    if panel.runModal() != 1 {
+        return None;
+    }
+    panel
+        .URLs()
+        .iter()
+        .map(|url| url.path().map(|p| PathBuf::from(p.to_string())))
+        .collect()
 }
 
 /// Show the modal folder chooser. Returns `None` on cancel/error.
@@ -52,7 +62,10 @@ pub fn pick_dir(title: &str, start_dir: Option<&std::path::Path>) -> Option<Path
     if let Some(dir) = start_dir {
         let dir_str = dir.to_string_lossy();
         if !dir_str.is_empty() {
-            let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(&NSString::from_str(&dir_str), true);
+            let url = objc2_foundation::NSURL::fileURLWithPath_isDirectory(
+                &NSString::from_str(&dir_str),
+                true,
+            );
             panel.setDirectoryURL(Some(&url));
         }
     }
@@ -63,5 +76,9 @@ pub fn pick_dir(title: &str, start_dir: Option<&std::path::Path>) -> Option<Path
     let url = panel.URL()?;
     let path = url.path()?;
     let text = path.to_string();
-    if text.is_empty() { None } else { Some(PathBuf::from(text)) }
+    if text.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(text))
+    }
 }

@@ -6,7 +6,7 @@
 use std::fs::{File, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, AtomicU32, Ordering};
 
 // ---------------------------------------------------------------------------
 // 数据目录 / 安装目录
@@ -14,15 +14,16 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU8, Ordering};
 
 /// 可写的用户数据目录，与 `config::default_app_dir()` 的 macOS 分支保持一致。
 pub fn default_data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("VEYRASUB_APP_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Some(dir) = std::env::var_os("VEYRASUB_APP_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
     match std::env::var_os("HOME") {
-        Some(home) if !home.is_empty() => {
-            PathBuf::from(home).join("Library").join("Application Support").join("VeyraSub")
-        }
+        Some(home) if !home.is_empty() => PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("VeyraSub"),
         _ => std::env::temp_dir().join("VeyraSub"),
     }
 }
@@ -30,13 +31,16 @@ pub fn default_data_dir() -> PathBuf {
 /// 只读安装根目录：打包后的 `.app/Contents/Resources`，开发时为 `VeyraSub/` 源码目录。
 /// 可用 `VEYRASUB_INSTALL_DIR` 显式覆盖（测试/特殊部署用）。
 pub fn install_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("VEYRASUB_INSTALL_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Some(dir) = std::env::var_os("VEYRASUB_INSTALL_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("veyrasub-core"));
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let dir = exe
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
     if let Some(parent) = dir.parent() {
         // <App>.app/Contents/MacOS/<exe> -> <App>.app/Contents/Resources
         if dir.file_name().is_some_and(|n| n == "MacOS")
@@ -55,7 +59,11 @@ pub fn install_root() -> PathBuf {
     // 开发布局：VeyraSub/target[/<triple>]/<profile>/<exe> -> 向上找含 Cargo.toml 的 VeyraSub。
     for ancestor in exe.ancestors().skip(1) {
         if ancestor.join("Cargo.toml").is_file()
-            && ancestor.join("assets").join("fonts").join("NotoSansSC-VF.ttf").is_file()
+            && ancestor
+                .join("assets")
+                .join("fonts")
+                .join("NotoSansSC-VF.ttf")
+                .is_file()
         {
             return ancestor.to_path_buf();
         }
@@ -67,8 +75,11 @@ pub fn install_root() -> PathBuf {
 // POSIX 信号 -> CTRL_STOP
 // ---------------------------------------------------------------------------
 
-static CTRL_STOP_PTR: AtomicPtr<std::sync::atomic::AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+#[allow(dead_code)] // core-bin only; GUI bin shares this module
+static CTRL_STOP_PTR: AtomicPtr<std::sync::atomic::AtomicBool> =
+    AtomicPtr::new(std::ptr::null_mut());
 
+#[allow(dead_code)] // core-bin only; GUI bin shares this module
 extern "C" fn handle_stop_signal(_sig: libc::c_int) {
     let ptr = CTRL_STOP_PTR.load(Ordering::SeqCst);
     if !ptr.is_null() {
@@ -78,11 +89,12 @@ extern "C" fn handle_stop_signal(_sig: libc::c_int) {
 }
 
 /// 安装 SIGINT/SIGTERM/SIGHUP 处理：只把 `stop` 置 true，主循环下一帧自行收尾。
+#[allow(dead_code)] // core-bin only; GUI bin shares this module
 pub fn install_signal_handler(stop: &'static std::sync::atomic::AtomicBool) -> bool {
     CTRL_STOP_PTR.store(stop as *const _ as *mut _, Ordering::SeqCst);
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = handle_stop_signal as usize;
+        action.sa_sigaction = handle_stop_signal as *const () as usize;
         libc::sigemptyset(&mut action.sa_mask);
         action.sa_flags = 0;
         let mut ok = true;
@@ -110,7 +122,12 @@ impl FileLock {
         let dir = default_data_dir();
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(name);
-        let file = OpenOptions::new().create(true).read(true).write(true).open(&path)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false) // lock file: never truncate, flock is the state
+            .read(true)
+            .write(true)
+            .open(&path)?;
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc == 0 {
             return Ok(Some(Self { file }));
@@ -132,22 +149,26 @@ impl Drop for FileLock {
     }
 }
 
-/// 核心进程单实例锁，对应 Windows 的 `Local\\VeyraSubOverlay` 互斥量。
+/// 核心进程单实例锁，对应 Windows 的 `Local\\VeyraSubOverlay` 互斥量。仅核心 bin 使用。
+#[allow(dead_code)]
 pub struct InstanceLock {
     _lock: FileLock,
 }
 
+#[allow(dead_code)] // core-bin only, see struct comment
 impl InstanceLock {
     pub fn acquire() -> std::io::Result<Option<Self>> {
         Ok(FileLock::try_acquire("core.instance.lock")?.map(|lock| Self { _lock: lock }))
     }
 }
 
-/// GUI 进程单实例锁（防止重复启动主窗口）。
+/// GUI 进程单实例锁（防止重复启动主窗口）。仅 GUI bin 使用，核心 bin 共享本模块。
+#[allow(dead_code)]
 pub struct GuiInstanceLock {
     _lock: FileLock,
 }
 
+#[allow(dead_code)] // GUI-bin only, see struct comment
 impl GuiInstanceLock {
     pub fn acquire() -> std::io::Result<Option<Self>> {
         Ok(FileLock::try_acquire("gui.instance.lock")?.map(|lock| Self { _lock: lock }))
@@ -187,7 +208,8 @@ pub mod hotkeys {
         event_kind: u32,
     }
 
-    type EventHandlerProc = extern "C" fn(EventHandlerCallRef, EventRef, *mut std::ffi::c_void) -> OSStatus;
+    type EventHandlerProc =
+        extern "C" fn(EventHandlerCallRef, EventRef, *mut std::ffi::c_void) -> OSStatus;
 
     #[link(name = "Carbon", kind = "framework")]
     unsafe extern "C" {
@@ -219,6 +241,7 @@ pub mod hotkeys {
             out_actual_size: *mut usize,
             out_data: *mut std::ffi::c_void,
         ) -> OSStatus;
+        #[allow(dead_code)] // core-bin only (hotkeys::pump); GUI shares this module
         fn RunCurrentEventLoop(in_duration: f64) -> OSStatus;
     }
 
@@ -253,7 +276,10 @@ pub mod hotkeys {
         event: EventRef,
         _user_data: *mut std::ffi::c_void,
     ) -> OSStatus {
-        let mut id = EventHotKeyID { signature: 0, id: 0 };
+        let mut id = EventHotKeyID {
+            signature: 0,
+            id: 0,
+        };
         let status = unsafe {
             GetEventParameter(
                 event,
@@ -308,7 +334,10 @@ pub mod hotkeys {
                 keys.push((KEY_O, id_o, "⌃⌥O（打开设置编辑器）"));
             }
             for (code, id, label) in keys {
-                let hot_id = EventHotKeyID { signature: SIGNATURE, id };
+                let hot_id = EventHotKeyID {
+                    signature: SIGNATURE,
+                    id,
+                };
                 let mut href: EventHotKeyRef = std::ptr::null_mut();
                 let rc = RegisterEventHotKey(code, modifiers, hot_id, target, 0, &mut href);
                 if rc == 0 {
@@ -323,11 +352,13 @@ pub mod hotkeys {
 
     /// 核心进程用的热键：id 1=退出(Q)，id 2=显示/隐藏字幕(H)。
     /// 与 `src/main.rs` 的 HOTKEY_QUIT/HOTKEY_TOGGLE 一致；核心不注册 O。
+    #[allow(dead_code)] // core-bin only; GUI registers via register_gui
     pub fn register_core() {
         register_with(1, 2, None);
     }
 
     /// GUI 进程用的热键：在核心两键之外加 id 3=打开设置编辑器(O)。
+    #[allow(dead_code)] // GUI-bin only; core registers Q/H via register_core
     pub fn register_gui() {
         register_with(1, 2, Some(3));
     }
@@ -352,6 +383,7 @@ pub mod hotkeys {
 
     /// 驱动当前线程的 Carbon 事件循环，让已排队的 kEventHotKeyPressed 回调尽快执行。
     /// 只应在注册热键的同一线程（主线程）调用；每帧调用一次即可。
+    #[allow(dead_code)] // core-bin only; GUI is driven by the AppKit run loop
     pub fn pump() {
         if REGISTERED.load(Ordering::SeqCst) == 1 {
             unsafe {
@@ -369,7 +401,10 @@ pub mod hotkeys {
             }
             let id = mask.trailing_zeros();
             let next = mask & !(1u32 << id);
-            if PRESSED.compare_exchange(mask, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if PRESSED
+                .compare_exchange(mask, next, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
                 return Some(id);
             }
         }

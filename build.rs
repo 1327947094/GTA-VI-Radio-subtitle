@@ -191,7 +191,7 @@ fn build_res(images: &[IconImage]) -> Vec<u8> {
         group.extend_from_slice(&image.planes.to_le_bytes()); // wPlanes
         group.extend_from_slice(&image.bit_count.to_le_bytes()); // wBitCount
         group.extend_from_slice(&(image.payload.len() as u32).to_le_bytes()); // dwBytesInRes
-        group.extend_from_slice(&(u16::from(APP_ICON_ID) + index as u16).to_le_bytes()); // nID
+        group.extend_from_slice(&(APP_ICON_ID + index as u16).to_le_bytes()); // nID
     }
     push_resource(
         &mut out,

@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub const ALLOWED_IDS: [&str; 4] = ["radio", "music", "npc", "police_unified"];
-pub const DEFAULT_RELATIVE_SOURCE: &str = "data/GameSub/.distribution/resources.json";
+#[allow(dead_code)] // core-bin only; GUI bin shares this module
 pub const FILTERED_RELATIVE_OUTPUT: &str = "runtime/manifests/veyrasub-resources.json";
 
 /// Resource fields whose string values are filesystem paths. `config` is only
@@ -37,6 +37,8 @@ const PATH_FIELDS: [&str; 12] = [
     "subtitles",
 ];
 
+// Fields are read by the core bin; the GUI bin shares this module.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct FilteredManifest {
     /// Path of the filtered manifest written for the worker.
@@ -49,41 +51,19 @@ pub struct FilteredManifest {
     pub excluded: Vec<String>,
 }
 
+#[allow(dead_code)] // core-bin only, see struct comment
 impl FilteredManifest {
     pub fn expected_resources(&self) -> u32 {
         self.enabled.len() as u32
     }
 }
 
-/// First default raw manifest that exists, trying both the app directory and
-/// the installation root (the executable lives in `<root>/bin`). Looking next
-/// to the executable matters for `--app-dir` overrides such as test fixtures
-/// while the data still lives in the shipped tree.
-pub fn default_source(app_dir: &Path) -> Option<PathBuf> {
-    let mut roots: Vec<PathBuf> = vec![app_dir.to_path_buf()];
-    if let Some(parent) = app_dir.parent() {
-        roots.push(parent.to_path_buf());
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            roots.push(dir.to_path_buf());
-            if let Some(parent) = dir.parent() {
-                roots.push(parent.to_path_buf());
-                if let Some(grandparent) = parent.parent() {
-                    roots.push(grandparent.to_path_buf());
-                }
-            }
-        }
-    }
-    roots
-        .into_iter()
-        .map(|root| root.join(DEFAULT_RELATIVE_SOURCE))
-        .find(|candidate| candidate.is_file())
-}
-
 /// Parse, filter and rewrite a raw resource manifest in memory.
 /// Returns `(filtered_document, excluded_ids, enabled_ids)`.
-pub fn filter_document(document: &Value, base_dir: &Path) -> Result<(Value, Vec<String>, Vec<String>)> {
+pub fn filter_document(
+    document: &Value,
+    base_dir: &Path,
+) -> Result<(Value, Vec<String>, Vec<String>)> {
     filter_document_with_selection(document, base_dir, None)
 }
 
@@ -96,7 +76,10 @@ fn filter_document_with_selection(
         bail!("识别资源清单顶层必须是 JSON 对象");
     };
     if document.get("version").and_then(Value::as_i64) != Some(1) {
-        bail!("识别资源清单要求 version=1（实际为 {:?}）", root.get("version"));
+        bail!(
+            "识别资源清单要求 version=1（实际为 {:?}）",
+            root.get("version")
+        );
     }
     let Some(rows) = document.get("resources").and_then(Value::as_array) else {
         bail!("识别资源清单缺少 resources[] 数组");
@@ -113,7 +96,11 @@ fn filter_document_with_selection(
         let Some(object) = row.as_object() else {
             bail!("识别资源清单 resources[{index}] 必须是对象");
         };
-        let Some(id) = object.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+        let Some(id) = object
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
             bail!("识别资源清单 resources[{index}] 缺少非空 id");
         };
         if seen.iter().any(|other| other == id) {
@@ -121,10 +108,10 @@ fn filter_document_with_selection(
         }
         seen.push(id.to_string());
 
-        if let Some(flag) = object.get("enabled") {
-            if !flag.is_boolean() {
-                bail!("识别资源 {id} 的 enabled 必须是布尔值");
-            }
+        if let Some(flag) = object.get("enabled")
+            && !flag.is_boolean()
+        {
+            bail!("识别资源 {id} 的 enabled 必须是布尔值");
         }
 
         let known = match &selected_ids {
@@ -139,7 +126,10 @@ fn filter_document_with_selection(
         // worker's loader is not asked to skip disabled ones, and a disabled
         // category must not keep its resource files open.
         if selected_ids.is_some()
-            && !object.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+            && !object
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
         {
             excluded.push(id.to_string());
             continue;
@@ -147,7 +137,9 @@ fn filter_document_with_selection(
 
         let mut cleaned: Map<String, Value> = object.clone();
         for field in PATH_FIELDS {
-            let Some(value) = cleaned.get_mut(field) else { continue };
+            let Some(value) = cleaned.get_mut(field) else {
+                continue;
+            };
             if field == "config" && !value.is_string() {
                 // Inline engine configuration, not a path.
                 continue;
@@ -155,7 +147,10 @@ fn filter_document_with_selection(
             absolutize_paths(value, base_dir);
         }
 
-        let is_enabled = cleaned.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let is_enabled = cleaned
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         if is_enabled {
             enabled.push(id.to_string());
         }
@@ -256,11 +251,20 @@ pub fn prepare(source: &Path, output: &Path) -> Result<FilteredManifest> {
 /// category is unselected, unknown packs, and rows with `enabled: false` are
 /// all dropped and reported in `excluded`; at least one selected resource must
 /// remain enabled or this returns an error.
-pub fn prepare_selected(source: &Path, output: &Path, selected: &[RegionKey]) -> Result<FilteredManifest> {
+#[allow(dead_code)] // core bin + tests; GUI bin shares this module
+pub fn prepare_selected(
+    source: &Path,
+    output: &Path,
+    selected: &[RegionKey],
+) -> Result<FilteredManifest> {
     prepare_with(source, output, Some(selected))
 }
 
-fn prepare_with(source: &Path, output: &Path, selected: Option<&[RegionKey]>) -> Result<FilteredManifest> {
+fn prepare_with(
+    source: &Path,
+    output: &Path,
+    selected: Option<&[RegionKey]>,
+) -> Result<FilteredManifest> {
     let source_abs = std::path::absolute(source)
         .with_context(|| format!("无法解析资源清单路径：{}", source.display()))?;
     let text = fs::read_to_string(&source_abs)
@@ -272,21 +276,22 @@ fn prepare_with(source: &Path, output: &Path, selected: Option<&[RegionKey]>) ->
     // (`radio/`, `music/`, `npc/`, `police/`, ...). Relative paths are therefore rooted
     // at `.distribution`'s parent. A manifest kept directly in the resource
     // root (the other upstream layout) uses its own parent.
-    let base_dir = resource_base_dir(&source_abs)
-        .ok_or_else(|| crate::error::Error::msg(format!("资源清单没有父目录：{}", source_abs.display())))?;
-    let (filtered, excluded, enabled) = filter_document_with_selection(&document, &base_dir, selected)?;
+    let base_dir = resource_base_dir(&source_abs).ok_or_else(|| {
+        crate::error::Error::msg(format!("资源清单没有父目录：{}", source_abs.display()))
+    })?;
+    let (filtered, excluded, enabled) =
+        filter_document_with_selection(&document, &base_dir, selected)?;
 
-    let parent = output
-        .parent()
-        .ok_or_else(|| crate::error::Error::msg(format!("无效的过滤清单输出路径：{}", output.display())))?;
+    let parent = output.parent().ok_or_else(|| {
+        crate::error::Error::msg(format!("无效的过滤清单输出路径：{}", output.display()))
+    })?;
     fs::create_dir_all(parent)
         .with_context(|| format!("无法创建过滤清单目录：{}", parent.display()))?;
     let body = serde_json::to_string_pretty(&filtered).context("序列化过滤清单失败")? + "\n";
     let tmp = output.with_extension("json.tmp");
     fs::write(&tmp, body.as_bytes())
         .with_context(|| format!("写入过滤清单临时文件失败：{}", tmp.display()))?;
-    fs::rename(&tmp, output)
-        .with_context(|| format!("替换过滤清单失败：{}", output.display()))?;
+    fs::rename(&tmp, output).with_context(|| format!("替换过滤清单失败：{}", output.display()))?;
 
     Ok(FilteredManifest {
         path: output.to_path_buf(),
@@ -307,7 +312,10 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             let dir = std::env::temp_dir().join(format!(
                 "veyrasub-manifest-{tag}-{}-{nanos}-{}",
                 std::process::id(),
@@ -390,7 +398,10 @@ mod tests {
                 }
             ]
         });
-        document["resources"].as_array_mut().unwrap().push(sample_police_row());
+        document["resources"]
+            .as_array_mut()
+            .unwrap()
+            .push(sample_police_row());
         document
     }
 
@@ -400,7 +411,10 @@ mod tests {
         let (filtered, excluded, enabled) = filter_document(&sample_document(), &base).unwrap();
         assert_eq!(filtered["version"], 1);
         assert_eq!(filtered["generator"], "test");
-        assert!(excluded.is_empty(), "no known resource id may be dropped: {excluded:?}");
+        assert!(
+            excluded.is_empty(),
+            "no known resource id may be dropped: {excluded:?}"
+        );
         assert_eq!(enabled, vec!["radio", "npc", "music", "police_unified"]);
         let rows = filtered["resources"].as_array().unwrap();
         assert_eq!(rows.len(), 4);
@@ -408,7 +422,10 @@ mod tests {
         assert_eq!(rows[0]["database"], joined(&base, "radio/tracks.sqlite"));
         assert_eq!(rows[0]["index"], joined(&base, "radio/postings.index.json"));
         assert_eq!(rows[0]["config"], joined(&base, "radio/engine.json"));
-        assert_eq!(rows[0]["subtitles"]["zh-Hans"], joined(&base, "radio/subtitles.zh-Hans.sqlite"));
+        assert_eq!(
+            rows[0]["subtitles"]["zh-Hans"],
+            joined(&base, "radio/subtitles.zh-Hans.sqlite")
+        );
         // Untouched fields survive.
         assert_eq!(rows[0]["enabled"], true);
         assert_eq!(rows[0]["priority"], 30);
@@ -416,9 +433,15 @@ mod tests {
         assert_eq!(rows[0]["backend"], "compact");
         // Inline config object must not be path-rewritten.
         assert_eq!(rows[1]["config"], json!({"window": 2.5, "label": "npc"}));
-        assert_eq!(rows[1]["conversations"], joined(&base, "npc/conversations.json"));
+        assert_eq!(
+            rows[1]["conversations"],
+            joined(&base, "npc/conversations.json")
+        );
         // A plain string subtitles field is rewritten as well.
-        assert_eq!(rows[2]["subtitles"], joined(&base, "music/subtitles.zh-Hans.sqlite"));
+        assert_eq!(
+            rows[2]["subtitles"],
+            joined(&base, "music/subtitles.zh-Hans.sqlite")
+        );
 
         // The unified police row survives together with all of its path fields.
         let police = &rows[3];
@@ -428,13 +451,28 @@ mod tests {
         let prefix = base.join("police");
         assert_eq!(police["database"], joined(&prefix, "unified.sqlite"));
         assert_eq!(police["index"], joined(&prefix, "track.index.json"));
-        assert_eq!(police["track_index"], joined(&prefix, "track-postings.index.json"));
+        assert_eq!(
+            police["track_index"],
+            joined(&prefix, "track-postings.index.json")
+        );
         assert_eq!(police["templates"], joined(&prefix, "dct.templates.json"));
-        assert_eq!(police["spectral_templates"], joined(&prefix, "spectral.templates.json"));
+        assert_eq!(
+            police["spectral_templates"],
+            joined(&prefix, "spectral.templates.json")
+        );
         assert_eq!(police["config"], joined(&prefix, "engine.json"));
-        assert_eq!(police["police_metadata"], joined(&prefix, "metadata.sqlite"));
-        assert_eq!(police["subtitles"]["zh-Hans"], joined(&prefix, "unified.subtitles.zh-Hans.sqlite"));
-        assert_eq!(police["subtitles"]["default"], joined(&prefix, "unified.subtitles.zh-Hans.sqlite"));
+        assert_eq!(
+            police["police_metadata"],
+            joined(&prefix, "metadata.sqlite")
+        );
+        assert_eq!(
+            police["subtitles"]["zh-Hans"],
+            joined(&prefix, "unified.subtitles.zh-Hans.sqlite")
+        );
+        assert_eq!(
+            police["subtitles"]["default"],
+            joined(&prefix, "unified.subtitles.zh-Hans.sqlite")
+        );
         for field in [
             "database",
             "index",
@@ -454,7 +492,10 @@ mod tests {
         }
         for row in rows {
             for field in ["database", "index"] {
-                assert!(Path::new(row[field].as_str().unwrap()).is_absolute(), "{field} not absolute");
+                assert!(
+                    Path::new(row[field].as_str().unwrap()).is_absolute(),
+                    "{field} not absolute"
+                );
             }
         }
     }
@@ -473,7 +514,10 @@ mod tests {
         assert!(excluded.is_empty());
         assert_eq!(enabled, vec!["music", "radio"]);
         assert_eq!(filtered["resources"].as_array().unwrap().len(), 2);
-        assert_eq!(filtered["resources"][0]["database"], joined(&base, "music/tracks.sqlite"));
+        assert_eq!(
+            filtered["resources"][0]["database"],
+            joined(&base, "music/tracks.sqlite")
+        );
         // Already absolute paths stay unchanged.
         assert_eq!(filtered["resources"][1]["database"], already_db);
     }
@@ -508,27 +552,53 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["id"], "police_unified");
         assert_eq!(rows[1]["enabled"], false);
-        assert_eq!(rows[1]["database"], joined(&test_base(&[]), "police/unified.sqlite"));
+        assert_eq!(
+            rows[1]["database"],
+            joined(&test_base(&[]), "police/unified.sqlite")
+        );
     }
 
     #[test]
     fn police_unified_only_manifest_is_accepted_and_absolutized() {
         let document = json!({"version": 1, "resources": [sample_police_row()]});
-        let (filtered, excluded, enabled) =
-            filter_document(&document, &test_base(&[])).unwrap();
+        let (filtered, excluded, enabled) = filter_document(&document, &test_base(&[])).unwrap();
         assert!(excluded.is_empty());
         assert_eq!(enabled, vec!["police_unified"]);
         let rows = filtered["resources"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         let police = &rows[0];
-        assert_eq!(police["database"], joined(&test_base(&[]), "police/unified.sqlite"));
-        assert_eq!(police["index"], joined(&test_base(&[]), "police/track.index.json"));
-        assert_eq!(police["track_index"], joined(&test_base(&[]), "police/track-postings.index.json"));
-        assert_eq!(police["templates"], joined(&test_base(&[]), "police/dct.templates.json"));
-        assert_eq!(police["spectral_templates"], joined(&test_base(&[]), "police/spectral.templates.json"));
-        assert_eq!(police["config"], joined(&test_base(&[]), "police/engine.json"));
-        assert_eq!(police["police_metadata"], joined(&test_base(&[]), "police/metadata.sqlite"));
-        assert_eq!(police["subtitles"]["zh-Hans"], joined(&test_base(&[]), "police/unified.subtitles.zh-Hans.sqlite"));
+        assert_eq!(
+            police["database"],
+            joined(&test_base(&[]), "police/unified.sqlite")
+        );
+        assert_eq!(
+            police["index"],
+            joined(&test_base(&[]), "police/track.index.json")
+        );
+        assert_eq!(
+            police["track_index"],
+            joined(&test_base(&[]), "police/track-postings.index.json")
+        );
+        assert_eq!(
+            police["templates"],
+            joined(&test_base(&[]), "police/dct.templates.json")
+        );
+        assert_eq!(
+            police["spectral_templates"],
+            joined(&test_base(&[]), "police/spectral.templates.json")
+        );
+        assert_eq!(
+            police["config"],
+            joined(&test_base(&[]), "police/engine.json")
+        );
+        assert_eq!(
+            police["police_metadata"],
+            joined(&test_base(&[]), "police/metadata.sqlite")
+        );
+        assert_eq!(
+            police["subtitles"]["zh-Hans"],
+            joined(&test_base(&[]), "police/unified.subtitles.zh-Hans.sqlite")
+        );
     }
 
     #[test]
@@ -549,16 +619,46 @@ mod tests {
         let base = Path::new(r"D:\base");
         assert!(filter_document(&json!([]), base).is_err());
         assert!(filter_document(&json!({"version": 2, "resources": []}), base).is_err());
-        assert!(filter_document(&json!({"version": 1, "resources": [{"id": "radio", "enabled": "yes"}]}), base).is_err());
+        assert!(
+            filter_document(
+                &json!({"version": 1, "resources": [{"id": "radio", "enabled": "yes"}]}),
+                base
+            )
+            .is_err()
+        );
         // Only unknown ids: nothing usable remains after filtering.
-        assert!(filter_document(&json!({"version": 1, "resources": [{"id": "unknown_pack", "enabled": true}]}), base).is_err());
-        assert!(filter_document(&json!({"version": 1, "resources": [
-            {"id": "radio", "enabled": false}, {"id": "npc", "enabled": false}
-        ]}), base).is_err());
-        assert!(filter_document(&json!({"version": 1, "resources": [
-            {"id": "police_unified", "enabled": false}
-        ]}), base).is_err());
-        assert!(filter_document(&json!({"version": 1, "resources": [{"id": "radio"}, {"id": "radio"}]}), base).is_err());
+        assert!(
+            filter_document(
+                &json!({"version": 1, "resources": [{"id": "unknown_pack", "enabled": true}]}),
+                base
+            )
+            .is_err()
+        );
+        assert!(
+            filter_document(
+                &json!({"version": 1, "resources": [
+                    {"id": "radio", "enabled": false}, {"id": "npc", "enabled": false}
+                ]}),
+                base
+            )
+            .is_err()
+        );
+        assert!(
+            filter_document(
+                &json!({"version": 1, "resources": [
+                    {"id": "police_unified", "enabled": false}
+                ]}),
+                base
+            )
+            .is_err()
+        );
+        assert!(
+            filter_document(
+                &json!({"version": 1, "resources": [{"id": "radio"}, {"id": "radio"}]}),
+                base
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -567,14 +667,23 @@ mod tests {
         let source = temp.0.join("raw").join("resources.json");
         fs::create_dir_all(source.parent().unwrap()).unwrap();
         fs::write(&source, serde_json::to_string(&sample_document()).unwrap()).unwrap();
-        let output = temp.0.join("runtime").join("manifests").join("veyrasub-resources.json");
+        let output = temp
+            .0
+            .join("runtime")
+            .join("manifests")
+            .join("veyrasub-resources.json");
         let info = prepare(&source, &output).unwrap();
         assert!(info.path.is_file());
         assert_eq!(info.expected_resources(), 4);
         assert!(info.excluded.is_empty());
         let written: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
         assert_eq!(written["version"], 1);
-        let ids: Vec<_> = written["resources"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        let ids: Vec<_> = written["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, ["radio", "npc", "music", "police_unified"]);
         let database = written["resources"][0]["database"].as_str().unwrap();
         assert!(Path::new(database).is_absolute());
@@ -601,17 +710,31 @@ mod tests {
             {"id": "radio", "enabled": true, "database": "radio/tracks.sqlite", "index": "radio/postings.index.json", "subtitles": {}}
         ]});
         fs::write(&source, serde_json::to_string(&doc).unwrap()).unwrap();
-        let output = temp.0.join("runtime").join("manifests").join("veyrasub-resources.json");
+        let output = temp
+            .0
+            .join("runtime")
+            .join("manifests")
+            .join("veyrasub-resources.json");
         let info = prepare(&source, &output).unwrap();
         assert_eq!(info.expected_resources(), 1);
         let written: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
         let database = written["resources"][0]["database"].as_str().unwrap();
         // Must resolve into data/GameSub/radio, not data/GameSub/.distribution/radio.
         let expected = game_sub.join("radio").join("tracks.sqlite");
-        assert_eq!(Path::new(database), expected, "database path rooted at data/GameSub");
-        assert!(Path::new(database).is_file(), "rewritten path must point at the real payload file");
+        assert_eq!(
+            Path::new(database),
+            expected,
+            "database path rooted at data/GameSub"
+        );
+        assert!(
+            Path::new(database).is_file(),
+            "rewritten path must point at the real payload file"
+        );
         let index = written["resources"][0]["index"].as_str().unwrap();
-        assert_eq!(Path::new(index), game_sub.join("radio").join("postings.index.json"));
+        assert_eq!(
+            Path::new(index),
+            game_sub.join("radio").join("postings.index.json")
+        );
     }
 
     fn write_sample_for_selected(tag: &str) -> (TempDir, PathBuf, PathBuf) {
@@ -619,7 +742,11 @@ mod tests {
         let source = temp.0.join("raw").join("resources.json");
         fs::create_dir_all(source.parent().unwrap()).unwrap();
         fs::write(&source, serde_json::to_string(&sample_document()).unwrap()).unwrap();
-        let output = temp.0.join("runtime").join("manifests").join("veyrasub-resources.json");
+        let output = temp
+            .0
+            .join("runtime")
+            .join("manifests")
+            .join("veyrasub-resources.json");
         (temp, source, output)
     }
 
@@ -641,9 +768,18 @@ mod tests {
         // Kept rows are the same shape with rewritten absolute paths.
         let base = temp.0.join("raw");
         let path_of = |row: &Value, field: &str| PathBuf::from(row[field].as_str().unwrap());
-        assert_eq!(path_of(&rows[0], "database"), base.join("radio").join("tracks.sqlite"));
-        assert_eq!(path_of(&rows[0], "index"), base.join("radio").join("postings.index.json"));
-        assert_eq!(path_of(&rows[1], "conversations"), base.join("npc").join("conversations.json"));
+        assert_eq!(
+            path_of(&rows[0], "database"),
+            base.join("radio").join("tracks.sqlite")
+        );
+        assert_eq!(
+            path_of(&rows[0], "index"),
+            base.join("radio").join("postings.index.json")
+        );
+        assert_eq!(
+            path_of(&rows[1], "conversations"),
+            base.join("npc").join("conversations.json")
+        );
         assert_eq!(rows[1]["config"], json!({"window": 2.5, "label": "npc"}));
         // A second run replaces the output cleanly.
         let again = prepare_selected(&source, &output, &[RegionKey::Music]).unwrap();
@@ -668,7 +804,8 @@ mod tests {
     #[test]
     fn prepare_selected_supports_police_and_all_four() {
         let (temp, source, output) = write_sample_for_selected("selected-police");
-        let music = prepare_selected(&source, &output, &[RegionKey::Talk, RegionKey::Music]).unwrap();
+        let music =
+            prepare_selected(&source, &output, &[RegionKey::Talk, RegionKey::Music]).unwrap();
         assert_eq!(music.enabled, vec!["radio", "music"]);
         assert_eq!(music.excluded, vec!["npc", "police_unified"]);
         let info = prepare_selected(&source, &output, &[RegionKey::Police]).unwrap();
@@ -680,8 +817,14 @@ mod tests {
         assert_eq!(rows[0]["id"], "police_unified");
         let base = temp.0.join("raw");
         let path_of = |row: &Value, field: &str| PathBuf::from(row[field].as_str().unwrap());
-        assert_eq!(path_of(&rows[0], "database"), base.join("police").join("unified.sqlite"));
-        assert_eq!(path_of(&rows[0], "track_index"), base.join("police").join("track-postings.index.json"));
+        assert_eq!(
+            path_of(&rows[0], "database"),
+            base.join("police").join("unified.sqlite")
+        );
+        assert_eq!(
+            path_of(&rows[0], "track_index"),
+            base.join("police").join("track-postings.index.json")
+        );
         assert_eq!(
             path_of(&rows[0]["subtitles"], "zh-Hans"),
             base.join("police").join("unified.subtitles.zh-Hans.sqlite")
@@ -689,7 +832,10 @@ mod tests {
 
         let all: Vec<RegionKey> = RegionKey::ALL.to_vec();
         let info = prepare_selected(&source, &output, &all).unwrap();
-        assert_eq!(info.enabled, vec!["radio", "npc", "music", "police_unified"]);
+        assert_eq!(
+            info.enabled,
+            vec!["radio", "npc", "music", "police_unified"]
+        );
         assert!(info.excluded.is_empty());
         assert_eq!(info.expected_resources(), 4);
         let plain = prepare(&source, &output).unwrap();
@@ -717,9 +863,17 @@ mod tests {
         // rows never reach the output.
         let info = prepare_selected(&source, &output, &[RegionKey::Talk, RegionKey::Npc]).unwrap();
         assert_eq!(info.enabled, vec!["radio", "npc"]);
-        assert_eq!(info.excluded, vec!["music", "police_unified", "future_pack"]);
+        assert_eq!(
+            info.excluded,
+            vec!["music", "police_unified", "future_pack"]
+        );
         let written: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
-        let ids: Vec<_> = written["resources"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        let ids: Vec<_> = written["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, ["radio", "npc"]);
 
         // Selecting only disabled/missing categories leaves nothing usable.
@@ -727,9 +881,13 @@ mod tests {
         assert!(prepare_selected(&source, &output, &[RegionKey::Police]).is_err());
         assert!(prepare_selected(&source, &output, &[]).is_err());
         // Selecting radio plus a disabled category keeps radio only.
-        let info = prepare_selected(&source, &output, &[RegionKey::Talk, RegionKey::Music]).unwrap();
+        let info =
+            prepare_selected(&source, &output, &[RegionKey::Talk, RegionKey::Music]).unwrap();
         assert_eq!(info.enabled, vec!["radio"]);
-        assert_eq!(info.excluded, vec!["music", "npc", "police_unified", "future_pack"]);
+        assert_eq!(
+            info.excluded,
+            vec!["music", "npc", "police_unified", "future_pack"]
+        );
         drop(temp);
     }
 
@@ -750,7 +908,10 @@ mod tests {
                 "should reject {bad}"
             );
         }
-        assert!(!output.exists(), "rejected input must not leave an output manifest");
+        assert!(
+            !output.exists(),
+            "rejected input must not leave an output manifest"
+        );
         drop(temp);
     }
 }

@@ -22,20 +22,20 @@
 
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::ops::Deref;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 /// Label of the implicit "follow the Windows default output" selection.
@@ -94,19 +94,14 @@ pub struct Device {
     pub is_default: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub enum BackendStatus {
+    #[default]
     Idle,
     Starting,
     Running,
     Stopping,
     Error(String),
-}
-
-impl Default for BackendStatus {
-    fn default() -> Self {
-        BackendStatus::Idle
-    }
 }
 
 impl BackendStatus {
@@ -188,6 +183,9 @@ struct Shared {
 
 /// Commands handled by the manager thread. `DevicesListed` is internal: it is
 /// sent by the short-lived device-enumeration threads.
+// ApplyConfig carries a whole Config by value once per save; boxing it
+// would churn every send site for a cold path.
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     Start,
     Stop,
@@ -270,7 +268,11 @@ impl BackendControl {
     pub fn shutdown(&self) {
         if self.tx.send(Cmd::Shutdown).is_err() {
             // Manager thread is already gone; make sure waiters are released.
-            let mut s = self.shared.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = self
+                .shared
+                .snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if !s.shutdown_done {
                 s.shutdown_done = true;
                 s.generation = s.generation.wrapping_add(1);
@@ -303,12 +305,14 @@ impl BackendHandle {
         let (selected_device, selected_device_name) = load_ui_selection(&cfg.app_dir);
         let manifest_total = read_manifest_total(&manifest_path(&cfg));
 
-        let mut snapshot = BackendSnapshot::default();
-        snapshot.selected_device = selected_device;
-        snapshot.selected_device_name = selected_device_name;
-        snapshot.resources_loaded = manifest_total;
-        snapshot.resources_total = manifest_total;
-        snapshot.devices_loading = true;
+        let snapshot = BackendSnapshot {
+            selected_device,
+            selected_device_name,
+            resources_loaded: manifest_total,
+            resources_total: manifest_total,
+            devices_loading: true,
+            ..BackendSnapshot::default()
+        };
 
         let shared = Arc::new(Shared {
             snapshot: Mutex::new(snapshot),
@@ -431,7 +435,11 @@ impl Manager {
     /// Apply `f` to a copy of the snapshot; publish it and bump `generation`
     /// only if something other than `generation` actually changed.
     fn update<F: FnOnce(&mut BackendSnapshot)>(&self, f: F) {
-        let mut guard = self.shared.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .shared
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut next = guard.clone();
         f(&mut next);
         let generation = guard.generation;
@@ -471,9 +479,7 @@ impl Manager {
                 // Running state arrives via the long-poll watch thread and
                 // Idle/Error need no wakeups at all.
                 let received = match self.status() {
-                    BackendStatus::Starting | BackendStatus::Stopping => {
-                        rx.recv_timeout(RECV_TICK)
-                    }
+                    BackendStatus::Starting | BackendStatus::Stopping => rx.recv_timeout(RECV_TICK),
                     _ => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 match received {
@@ -571,32 +577,32 @@ impl Manager {
         });
 
         // 1) Adopt an already-running core described by runtime/instance.json.
-        if let Some(info) = read_instance_file(&self.cfg.app_dir) {
-            if let Ok(fields) = query_state(
+        if let Some(info) = read_instance_file(&self.cfg.app_dir)
+            && let Ok(fields) = query_state(
                 &info.settings_url,
                 info.token.as_deref(),
                 PROBE_CONNECT_TIMEOUT,
                 PROBE_IO_TIMEOUT,
-            ) {
-                self.adopted = true;
-                self.backend_url = Some(info.settings_url.clone());
-                self.backend_token = info.token.clone();
-                self.backend_pid = Some(info.pid);
-                self.starting = None;
-                self.consecutive_failures = 0;
-                let url = info.settings_url;
-                let pid = info.pid;
-                self.update(|s| {
-                    s.status = BackendStatus::Running;
-                    s.backend_url = Some(url.clone());
-                    s.backend_pid = Some(pid);
-                    fields.apply(s);
-                    s.last_error = None;
-                });
-                let rev = fields.rev;
-                self.begin_state_watch(url, info.token.clone(), rev);
-                return;
-            }
+            )
+        {
+            self.adopted = true;
+            self.backend_url = Some(info.settings_url.clone());
+            self.backend_token = info.token.clone();
+            self.backend_pid = Some(info.pid);
+            self.starting = None;
+            self.consecutive_failures = 0;
+            let url = info.settings_url;
+            let pid = info.pid;
+            self.update(|s| {
+                s.status = BackendStatus::Running;
+                s.backend_url = Some(url.clone());
+                s.backend_pid = Some(pid);
+                fields.apply(s);
+                s.last_error = None;
+            });
+            let rev = fields.rev;
+            self.begin_state_watch(url, info.token.clone(), rev);
+            return;
         }
 
         // 2) No live instance: spawn our own core process.
@@ -624,16 +630,13 @@ impl Manager {
         };
 
         // An early exit is an error during Starting.
-        if let Some(child) = self.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let code = status.code();
-                    self.child = None;
-                    self.enter_error(format!("核心进程提前退出（退出码 {code:?}）"));
-                    return;
-                }
-                _ => {}
-            }
+        if let Some(child) = self.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            let code = status.code();
+            self.child = None;
+            self.enter_error(format!("核心进程提前退出（退出码 {code:?}）"));
+            return;
         }
 
         if now >= self.next_start_poll {
@@ -641,31 +644,31 @@ impl Manager {
             if let Some(info) = read_instance_file(&self.cfg.app_dir) {
                 // Only trust the instance descriptor if it belongs to our child.
                 let pid_matches = self.child.as_ref().is_some_and(|c| c.id() == info.pid);
-                if pid_matches {
-                    if let Ok(fields) = query_state(
+                if pid_matches
+                    && let Ok(fields) = query_state(
                         &info.settings_url,
                         info.token.as_deref(),
                         STATE_CONNECT_TIMEOUT,
                         STATE_IO_TIMEOUT,
-                    ) {
-                        let url = info.settings_url;
-                        let pid = info.pid;
-                        self.starting = None;
-                        self.backend_url = Some(url.clone());
-                        self.backend_token = info.token.clone();
-                        self.backend_pid = Some(pid);
-                        self.consecutive_failures = 0;
-                        self.update(|s| {
-                            s.status = BackendStatus::Running;
-                            s.backend_url = Some(url.clone());
-                            s.backend_pid = Some(pid);
-                            fields.apply(s);
-                            s.last_error = None;
-                        });
-                        let rev = fields.rev;
-                        self.begin_state_watch(url, info.token.clone(), rev);
-                        return;
-                    }
+                    )
+                {
+                    let url = info.settings_url;
+                    let pid = info.pid;
+                    self.starting = None;
+                    self.backend_url = Some(url.clone());
+                    self.backend_token = info.token.clone();
+                    self.backend_pid = Some(pid);
+                    self.consecutive_failures = 0;
+                    self.update(|s| {
+                        s.status = BackendStatus::Running;
+                        s.backend_url = Some(url.clone());
+                        s.backend_pid = Some(pid);
+                        fields.apply(s);
+                        s.last_error = None;
+                    });
+                    let rev = fields.rev;
+                    self.begin_state_watch(url, info.token.clone(), rev);
+                    return;
                 }
             }
         }
@@ -676,7 +679,9 @@ impl Manager {
     }
 
     fn start_timeout(&mut self) {
-        let our_pid = self.backend_pid.or_else(|| self.child.as_ref().map(|c| c.id()));
+        let our_pid = self
+            .backend_pid
+            .or_else(|| self.child.as_ref().map(|c| c.id()));
         if let Some(pid) = our_pid {
             cleanup_instance_if_pid(&self.cfg.app_dir, pid);
         }
@@ -742,13 +747,13 @@ impl Manager {
                     return;
                 }
                 // An owned child that exited is an error immediately.
-                if let Some(child) = self.child.as_mut() {
-                    if let Ok(Some(status)) = child.try_wait() {
-                        let code = status.code();
-                        self.child = None;
-                        self.enter_error(format!("核心进程已退出（退出码 {code:?}）"));
-                        return;
-                    }
+                if let Some(child) = self.child.as_mut()
+                    && let Ok(Some(status)) = child.try_wait()
+                {
+                    let code = status.code();
+                    self.child = None;
+                    self.enter_error(format!("核心进程已退出（退出码 {code:?}）"));
+                    return;
                 }
                 self.consecutive_failures = self.consecutive_failures.saturating_add(1);
                 let failures = self.consecutive_failures;
@@ -763,7 +768,7 @@ impl Manager {
                     }
                 } else if self.adopted {
                     let gone = read_instance_file(&self.cfg.app_dir)
-                        .map_or(true, |i| Some(i.pid) != self.backend_pid);
+                        .is_none_or(|i| Some(i.pid) != self.backend_pid);
                     if gone || failures >= FAIL_HARD {
                         let mut msg = "核心实例已退出或无法连接".to_string();
                         if failures >= FAIL_HARD {
@@ -786,7 +791,9 @@ impl Manager {
     /// Move to `Error(msg)`, make sure no child or instance descriptor is left
     /// behind, and expose the same text through `last_error`.
     fn enter_error(&mut self, msg: String) {
-        let our_pid = self.backend_pid.or_else(|| self.child.as_ref().map(|c| c.id()));
+        let our_pid = self
+            .backend_pid
+            .or_else(|| self.child.as_ref().map(|c| c.id()));
         if let Some(pid) = our_pid {
             cleanup_instance_if_pid(&self.cfg.app_dir, pid);
         }
@@ -838,10 +845,7 @@ impl Manager {
             BackendStatus::Starting => {
                 // The settings URL may not exist yet: keep probing the instance
                 // file until the original start deadline, then ask it to quit.
-                let deadline = self
-                    .starting
-                    .map(|s| s.deadline)
-                    .unwrap_or(now + STOP_WAIT);
+                let deadline = self.starting.map(|s| s.deadline).unwrap_or(now + STOP_WAIT);
                 self.starting = None;
                 self.update(|s| s.status = BackendStatus::Stopping);
                 self.stopping = Some(StoppingState {
@@ -862,40 +866,46 @@ impl Manager {
         };
 
         // An owned core that exited by itself completes the stop normally.
-        if let Some(child) = self.child.as_mut() {
-            if let Ok(Some(_)) = child.try_wait() {
-                self.complete_stop();
-                return;
-            }
+        if let Some(child) = self.child.as_mut()
+            && let Ok(Some(_)) = child.try_wait()
+        {
+            self.complete_stop();
+            return;
         }
 
         if !st.quit_sent {
             // Starting -> Stopping: look for our instance descriptor.
-            if self.backend_url.is_none() {
-                if let Some(info) = read_instance_file(&self.cfg.app_dir) {
-                    let ours = match self.child.as_ref() {
-                        Some(c) => c.id() == info.pid,
-                        None => self.backend_pid == Some(info.pid),
-                    };
-                    if ours {
-                        self.backend_url = Some(info.settings_url.clone());
-                        self.backend_token = info.token.clone();
-                        self.backend_pid = Some(info.pid);
-                        let url = info.settings_url;
-                        self.update(|s| s.backend_url = Some(url));
-                    }
+            if self.backend_url.is_none()
+                && let Some(info) = read_instance_file(&self.cfg.app_dir)
+            {
+                let ours = match self.child.as_ref() {
+                    Some(c) => c.id() == info.pid,
+                    None => self.backend_pid == Some(info.pid),
+                };
+                if ours {
+                    self.backend_url = Some(info.settings_url.clone());
+                    self.backend_token = info.token.clone();
+                    self.backend_pid = Some(info.pid);
+                    let url = info.settings_url;
+                    self.update(|s| s.backend_url = Some(url));
                 }
             }
-            if let Some(url) = self.backend_url.clone() {
-                if now >= st.next_action {
-                    st.next_action = now + Duration::from_millis(120);
-                    if post_action(&url, self.backend_token.as_deref(), QUIT_BODY, ACTION_CONNECT_TIMEOUT, ACTION_IO_TIMEOUT)
-                        .is_ok()
-                    {
-                        st.quit_sent = true;
-                        st.deadline = now + STOP_WAIT;
-                        st.next_action = now;
-                    }
+            if let Some(url) = self.backend_url.clone()
+                && now >= st.next_action
+            {
+                st.next_action = now + Duration::from_millis(120);
+                if post_action(
+                    &url,
+                    self.backend_token.as_deref(),
+                    QUIT_BODY,
+                    ACTION_CONNECT_TIMEOUT,
+                    ACTION_IO_TIMEOUT,
+                )
+                .is_ok()
+                {
+                    st.quit_sent = true;
+                    st.deadline = now + STOP_WAIT;
+                    st.next_action = now;
                 }
             }
             if !st.quit_sent && now >= st.deadline {
@@ -906,23 +916,21 @@ impl Manager {
         } else {
             // Quit accepted. Owned children are detected by try_wait above; an
             // adopted instance is detected by its HTTP endpoint going away.
-            if self.child.is_none() {
-                if now >= st.next_action {
-                    st.next_action = now + Duration::from_millis(100);
-                    let alive = match self.backend_url.as_ref() {
-                        Some(url) => http_get(
-                            &endpoint(url, "api/state"),
-                            PROBE_CONNECT_TIMEOUT,
-                            PROBE_IO_TIMEOUT,
-                            self.backend_token.as_deref(),
-                        )
-                        .is_ok(),
-                        None => false,
-                    };
-                    if !alive {
-                        self.complete_stop();
-                        return;
-                    }
+            if self.child.is_none() && now >= st.next_action {
+                st.next_action = now + Duration::from_millis(100);
+                let alive = match self.backend_url.as_ref() {
+                    Some(url) => http_get(
+                        &endpoint(url, "api/state"),
+                        PROBE_CONNECT_TIMEOUT,
+                        PROBE_IO_TIMEOUT,
+                        self.backend_token.as_deref(),
+                    )
+                    .is_ok(),
+                    None => false,
+                };
+                if !alive {
+                    self.complete_stop();
+                    return;
                 }
             }
             if now >= st.deadline {
@@ -939,17 +947,19 @@ impl Manager {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
-        } else if self.adopted {
-            if let Some(pid) = self.backend_pid {
-                terminate_pid(pid);
-            }
+        } else if self.adopted
+            && let Some(pid) = self.backend_pid
+        {
+            terminate_pid(pid);
         }
     }
 
     /// Finish either a user-requested stop or shutdown: clear process/URL state,
     /// restore Idle with manifest totals, and exit when shutdown was requested.
     fn complete_stop(&mut self) {
-        let our_pid = self.backend_pid.or_else(|| self.child.as_ref().map(|c| c.id()));
+        let our_pid = self
+            .backend_pid
+            .or_else(|| self.child.as_ref().map(|c| c.id()));
         if let Some(pid) = our_pid {
             cleanup_instance_if_pid(&self.cfg.app_dir, pid);
         }
@@ -1123,15 +1133,11 @@ impl Manager {
     }
 
     fn cmd_select_device(&mut self, id: Option<String>, name: Option<String>) {
-        let id = id
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let id = id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let (selected, display) = match id {
             None => (None, DEFAULT_DEVICE_LABEL.to_string()),
             Some(id) => {
-                let given = name
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                let given = name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 let display = given
                     .or_else(|| {
                         self.snapshot()
@@ -1197,20 +1203,24 @@ fn spawn_core(cfg: &BackendConfig, snap: &BackendSnapshot) -> Result<Child, Stri
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     if let Ok((mut reader, writer)) = std::io::pipe()
         && let Ok(dup) = writer.try_clone()
-        && let Ok(mut log) = crate::rolling_log::RollingLog::open(runtime_dir.join("gui-core.log"), true)
-        && thread::Builder::new().name("core-log".into()).spawn(move || {
-            let mut buf = [0u8; 8192];
-            let mut enabled = true;
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) if enabled => enabled = log.append(&buf[..n]).is_ok(),
-                    Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+        && let Ok(mut log) =
+            crate::rolling_log::RollingLog::open(runtime_dir.join("gui-core.log"), true)
+        && thread::Builder::new()
+            .name("core-log".into())
+            .spawn(move || {
+                let mut buf = [0u8; 8192];
+                let mut enabled = true;
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) if enabled => enabled = log.append(&buf[..n]).is_ok(),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
                 }
-            }
-        }).is_ok()
+            })
+            .is_ok()
     {
         cmd.stdout(Stdio::from(dup)).stderr(Stdio::from(writer));
     }
@@ -1225,7 +1235,7 @@ fn spawn_core(cfg: &BackendConfig, snap: &BackendSnapshot) -> Result<Child, Stri
 #[cfg(windows)]
 fn terminate_pid(pid: u32) -> bool {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
     unsafe {
         let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
             return false;
@@ -1261,9 +1271,7 @@ fn list_devices_blocking(core_exe: &Path) -> Result<Vec<Device>, String> {
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("无法运行设备枚举：{e}"))?;
+    let output = cmd.output().map_err(|e| format!("无法运行设备枚举：{e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr
@@ -1291,11 +1299,11 @@ fn parse_devices(text: &str) -> Result<Vec<Device>, String> {
             // from each '[' until one yields a valid JSON value.
             let mut parsed = None;
             for (i, b) in cleaned.bytes().enumerate() {
-                if b == b'[' {
-                    if let Ok(v) = serde_json::from_str::<Value>(&cleaned[i..]) {
-                        parsed = Some(v);
-                        break;
-                    }
+                if b == b'['
+                    && let Ok(v) = serde_json::from_str::<Value>(&cleaned[i..])
+                {
+                    parsed = Some(v);
+                    break;
                 }
             }
             parsed.ok_or_else(|| format!("设备列表不是有效 JSON：{first_err}"))?
@@ -1350,10 +1358,10 @@ fn manifest_path(cfg: &BackendConfig) -> PathBuf {
         .as_ref()
         .map(|dir| dir.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if let Some(root) = crate::resources::resolve_resource_root(&cfg.app_dir, &configured) {
-        if let Some(manifest) = crate::resources::find_manifest(&root) {
-            return manifest;
-        }
+    if let Some(root) = crate::resources::resolve_resource_root(&cfg.app_dir, &configured)
+        && let Some(manifest) = crate::resources::find_manifest(&root)
+    {
+        return manifest;
     }
     crate::resources::configured_selection(&cfg.app_dir, &configured)
         .join(".distribution")
@@ -1437,17 +1445,16 @@ fn selection_from_json(value: &Value) -> Option<(Option<String>, Option<String>)
 /// when it explicitly records `device_id: null` (follow the system default).
 fn load_ui_selection(app_dir: &Path) -> (Option<String>, String) {
     let mut found: Option<(Option<String>, Option<String>)> = None;
-    if let Ok(text) = fs::read_to_string(ui_state_path(app_dir)) {
-        if let Ok(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-            found = selection_from_json(&value);
-        }
+    if let Ok(text) = fs::read_to_string(ui_state_path(app_dir))
+        && let Ok(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+    {
+        found = selection_from_json(&value);
     }
-    if found.is_none() {
-        if let Ok(text) = fs::read_to_string(launcher_path(app_dir)) {
-            if let Ok(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-                found = selection_from_json(&value);
-            }
-        }
+    if found.is_none()
+        && let Ok(text) = fs::read_to_string(launcher_path(app_dir))
+        && let Ok(value) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}'))
+    {
+        found = selection_from_json(&value);
     }
     match found.and_then(|(id, name)| id.map(|id| (id, name))) {
         Some((id, name)) => {
@@ -1562,10 +1569,10 @@ fn cleanup_instance_if_pid(app_dir: &Path, pid: u32) {
     let Ok(text) = fs::read_to_string(&path) else {
         return;
     };
-    if let Some(info) = parse_instance(&text) {
-        if info.pid == pid {
-            let _ = fs::remove_file(&path);
-        }
+    if let Some(info) = parse_instance(&text)
+        && info.pid == pid
+    {
+        let _ = fs::remove_file(&path);
     }
 }
 
@@ -1597,12 +1604,7 @@ impl StateFields {
             .get("status")
             .and_then(Value::as_object)
             .ok_or_else(|| "状态响应缺少 status 对象".to_string())?;
-        let text = |key: &str| {
-            status
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        };
+        let text = |key: &str| status.get(key).and_then(Value::as_str).map(str::to_string);
         let count32 = |key: &str| {
             status
                 .get(key)
@@ -1696,7 +1698,13 @@ fn state_watch_loop(
             Ok(fields) => {
                 let new_rev = fields.rev;
                 let long_polling = new_rev.is_some();
-                if tx.send(Cmd::CoreState { session, result: Ok(fields) }).is_err() {
+                if tx
+                    .send(Cmd::CoreState {
+                        session,
+                        result: Ok(fields),
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 backoff = Duration::from_millis(100);
@@ -1708,7 +1716,13 @@ fn state_watch_loop(
                 }
             }
             Err(err) => {
-                if tx.send(Cmd::CoreState { session, result: Err(err) }).is_err() {
+                if tx
+                    .send(Cmd::CoreState {
+                        session,
+                        result: Err(err),
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 sleep_interruptible(backoff, &stop);
@@ -1938,10 +1952,10 @@ fn response_complete(buf: &[u8]) -> bool {
     }
     let mut content_length: Option<usize> = None;
     for line in head.split('\n').skip(1) {
-        if let Some((name, value)) = line.split_once(':') {
-            if name.trim() == "content-length" {
-                content_length = value.trim().parse::<usize>().ok();
-            }
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim() == "content-length"
+        {
+            content_length = value.trim().parse::<usize>().ok();
         }
     }
     match content_length {
@@ -1985,9 +1999,7 @@ fn http_exchange(
             .write_all(body)
             .map_err(|e| format!("发送请求失败：{e}"))?;
     }
-    stream
-        .flush()
-        .map_err(|e| format!("发送请求失败：{e}"))?;
+    stream.flush().map_err(|e| format!("发送请求失败：{e}"))?;
 
     let mut buf: Vec<u8> = Vec::with_capacity(2048);
     let mut tmp = [0u8; 4096];
@@ -2098,10 +2110,10 @@ mod tests {
                     let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
                     let mut len = 0usize;
                     for line in head.split('\n') {
-                        if let Some((name, value)) = line.split_once(':') {
-                            if name.trim() == "content-length" {
-                                len = value.trim().parse().unwrap_or(0);
-                            }
+                        if let Some((name, value)) = line.split_once(':')
+                            && name.trim() == "content-length"
+                        {
+                            len = value.trim().parse().unwrap_or(0);
                         }
                     }
                     if buf.len() >= head_end + sep_len + len {
@@ -2172,32 +2184,65 @@ mod tests {
         assert_eq!(
             devices,
             vec![
-                Device { id: "a".into(), name: "Speaker".into(), is_default: true },
-                Device { id: "b".into(), name: "Headset".into(), is_default: false },
-                Device { id: "c".into(), name: "C".into(), is_default: false },
+                Device {
+                    id: "a".into(),
+                    name: "Speaker".into(),
+                    is_default: true
+                },
+                Device {
+                    id: "b".into(),
+                    name: "Headset".into(),
+                    is_default: false
+                },
+                Device {
+                    id: "c".into(),
+                    name: "C".into(),
+                    is_default: false
+                },
             ]
         );
         // BOM + surrounding whitespace are fine.
-        assert_eq!(parse_devices("\u{feff}  []  ").unwrap(), Vec::<Device>::new());
+        assert_eq!(
+            parse_devices("\u{feff}  []  ").unwrap(),
+            Vec::<Device>::new()
+        );
         // Leading log lines before the array are tolerated.
         let noisy = "warning: something\n[{\"id\":\"d\",\"name\":\"D\"}]\n";
         assert_eq!(parse_devices(noisy).unwrap()[0].id, "d");
         assert!(parse_devices("not json").is_err());
         assert!(parse_devices("{\"id\":\"a\"}").is_err());
         // Wire shape stays exactly id/name/is_default.
-        let value = serde_json::to_value(Device { id: "x".into(), name: "X".into(), is_default: true }).unwrap();
+        let value = serde_json::to_value(Device {
+            id: "x".into(),
+            name: "X".into(),
+            is_default: true,
+        })
+        .unwrap();
         assert_eq!(value, json!({"id":"x","name":"X","is_default":true}));
     }
 
     #[test]
     fn instance_descriptor_rules() {
-        let info = parse_instance(r#"{"pid": 4321, "settings_url": "http://127.0.0.1:51234/"}"#).unwrap();
-        assert_eq!(info, InstanceInfo { pid: 4321, settings_url: "http://127.0.0.1:51234/".into(), token: None });
+        let info =
+            parse_instance(r#"{"pid": 4321, "settings_url": "http://127.0.0.1:51234/"}"#).unwrap();
+        assert_eq!(
+            info,
+            InstanceInfo {
+                pid: 4321,
+                settings_url: "http://127.0.0.1:51234/".into(),
+                token: None
+            }
+        );
         // New cores publish an API token in the descriptor.
-        let info = parse_instance(r#"{"pid": 9, "settings_url": "http://127.0.0.1:8080/", "token": "abc123"}"#).unwrap();
+        let info = parse_instance(
+            r#"{"pid": 9, "settings_url": "http://127.0.0.1:8080/", "token": "abc123"}"#,
+        )
+        .unwrap();
         assert_eq!(info.token.as_deref(), Some("abc123"));
         // Missing trailing slash is normalised; extra fields are ignored.
-        let info = parse_instance(r#"{"font":"x","pid": 7, "settings_url": "http://127.0.0.1:8080"}"#).unwrap();
+        let info =
+            parse_instance(r#"{"font":"x","pid": 7, "settings_url": "http://127.0.0.1:8080"}"#)
+                .unwrap();
         assert_eq!(info.settings_url, "http://127.0.0.1:8080/");
         for bad in [
             "not json",
@@ -2219,9 +2264,18 @@ mod tests {
 
     #[test]
     fn endpoints_join_with_exactly_one_slash() {
-        assert_eq!(endpoint("http://127.0.0.1:9/", "api/state"), "http://127.0.0.1:9/api/state");
-        assert_eq!(endpoint("http://127.0.0.1:9", "/api/state"), "http://127.0.0.1:9/api/state");
-        assert_eq!(endpoint("http://127.0.0.1:9/base", "api/config"), "http://127.0.0.1:9/base/api/config");
+        assert_eq!(
+            endpoint("http://127.0.0.1:9/", "api/state"),
+            "http://127.0.0.1:9/api/state"
+        );
+        assert_eq!(
+            endpoint("http://127.0.0.1:9", "/api/state"),
+            "http://127.0.0.1:9/api/state"
+        );
+        assert_eq!(
+            endpoint("http://127.0.0.1:9/base", "api/config"),
+            "http://127.0.0.1:9/base/api/config"
+        );
     }
 
     #[test]
@@ -2230,9 +2284,14 @@ mod tests {
             parse_http_url("http://127.0.0.1:8080/api/state").unwrap(),
             (8080, "/api/state".to_string())
         );
-        assert_eq!(parse_http_url("http://127.0.0.1:8080").unwrap(), (8080, "/".to_string()));
         assert_eq!(
-            parse_http_url("http://127.0.0.1:1/api/state?x=1").unwrap().1,
+            parse_http_url("http://127.0.0.1:8080").unwrap(),
+            (8080, "/".to_string())
+        );
+        assert_eq!(
+            parse_http_url("http://127.0.0.1:1/api/state?x=1")
+                .unwrap()
+                .1,
             "/api/state?x=1"
         );
         for bad in [
@@ -2265,18 +2324,35 @@ mod tests {
         assert_eq!(parse_http_response(chunked).unwrap().body, b"Wikipedia");
 
         // No Content-Length: everything after the head is the body.
-        assert_eq!(parse_http_response(b"HTTP/1.0 404 Not Found\r\n\r\nnope").unwrap().status, 404);
-        assert_eq!(parse_http_response(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap().body, b"");
+        assert_eq!(
+            parse_http_response(b"HTTP/1.0 404 Not Found\r\n\r\nnope")
+                .unwrap()
+                .status,
+            404
+        );
+        assert_eq!(
+            parse_http_response(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .unwrap()
+                .body,
+            b""
+        );
 
         assert!(parse_http_response(b"garbage").is_err());
         assert!(parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc").is_err());
-        assert!(parse_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n").is_err());
+        assert!(
+            parse_http_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")
+                .is_err()
+        );
     }
 
     #[test]
     fn response_complete_detects_content_length() {
-        assert!(!response_complete(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc"));
-        assert!(response_complete(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"));
+        assert!(!response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc"
+        ));
+        assert!(response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"
+        ));
         assert!(!response_complete(b"HTTP/1.1 200 OK\r\n\r\nabc"));
         assert!(!response_complete(b"HTTP/1.1 200"));
     }
@@ -2287,11 +2363,23 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}",
         );
         let url = format!("http://127.0.0.1:{port}/api/state");
-        let body = http_get(&url, Duration::from_millis(500), Duration::from_millis(1000), None).unwrap();
+        let body = http_get(
+            &url,
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            None,
+        )
+        .unwrap();
         assert_eq!(body, br#"{"ok":true}"#);
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
-        assert!(request.starts_with("GET /api/state HTTP/1.1\r\n"), "{request}");
-        assert!(request.contains(&format!("Host: 127.0.0.1:{port}\r\n")), "{request}");
+        assert!(
+            request.starts_with("GET /api/state HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains(&format!("Host: 127.0.0.1:{port}\r\n")),
+            "{request}"
+        );
         assert!(request.contains("Connection: close\r\n"), "{request}");
         assert!(request.ends_with("\r\n\r\n"), "{request}");
     }
@@ -2303,14 +2391,33 @@ mod tests {
         );
         let url = format!("http://127.0.0.1:{port}/api/action");
         let payload = br#"{"action":"quit"}"#;
-        let body = http_post_json(&url, payload, Duration::from_millis(500), Duration::from_millis(1000), Some("bc12")).unwrap();
+        let body = http_post_json(
+            &url,
+            payload,
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            Some("bc12"),
+        )
+        .unwrap();
         assert_eq!(body, br#"{"ok":true}"#);
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
-        assert!(request.starts_with("POST /api/action HTTP/1.1\r\n"), "{request}");
+        assert!(
+            request.starts_with("POST /api/action HTTP/1.1\r\n"),
+            "{request}"
+        );
         assert!(request.contains("X-Veyra-Token: bc12\r\n"), "{request}");
-        assert!(request.contains("Content-Type: application/json\r\n"), "{request}");
-        assert!(request.contains(&format!("Content-Length: {}\r\n", payload.len())), "{request}");
-        assert!(request.ends_with(std::str::from_utf8(payload).unwrap()), "{request}");
+        assert!(
+            request.contains("Content-Type: application/json\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains(&format!("Content-Length: {}\r\n", payload.len())),
+            "{request}"
+        );
+        assert!(
+            request.ends_with(std::str::from_utf8(payload).unwrap()),
+            "{request}"
+        );
     }
 
     #[test]
@@ -2318,15 +2425,32 @@ mod tests {
         let response = b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 30\r\n\r\n{\"ok\":false,\"error\":\"bad cfg\"}x";
         let (port, handle) = spawn_fake_server(response);
         let url = format!("http://127.0.0.1:{port}/api/config");
-        let result = http_post_json(&url, b"{}", Duration::from_millis(500), Duration::from_millis(1000), None);
+        let result = http_post_json(
+            &url,
+            b"{}",
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            None,
+        );
         assert_eq!(result.unwrap_err(), "HTTP 400");
         let _ = handle.join().unwrap();
 
         let (port, handle) = spawn_fake_server(response);
         let url = format!("http://127.0.0.1:{port}/api/config");
-        let resp = http_exchange(&url, "POST", Some(b"{}"), Duration::from_millis(500), Duration::from_millis(1000), None).unwrap();
+        let resp = http_exchange(
+            &url,
+            "POST",
+            Some(b"{}"),
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            None,
+        )
+        .unwrap();
         assert_eq!(resp.status, 400);
-        assert_eq!(error_message_from_body(&resp.body).as_deref(), Some("bad cfg"));
+        assert_eq!(
+            error_message_from_body(&resp.body).as_deref(),
+            Some("bad cfg")
+        );
         let _ = handle.join().unwrap();
     }
 
@@ -2338,16 +2462,27 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let worker = thread::spawn(move || state_watch_loop(
-            9, format!("http://127.0.0.1:{port}/"), Some("abc123".into()), Some(5), flag, tx,
-        ));
+        let worker = thread::spawn(move || {
+            state_watch_loop(
+                9,
+                format!("http://127.0.0.1:{port}/"),
+                Some("abc123".into()),
+                Some(5),
+                flag,
+                tx,
+            )
+        });
         let received = rx.recv_timeout(Duration::from_secs(3));
         stop.store(true, Ordering::SeqCst);
         worker.join().unwrap();
         let request = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(request.starts_with("GET /api/state?since=5&wait_ms=25000 HTTP/1.1\r\n"));
         assert!(request.contains("X-Veyra-Token: abc123\r\n"));
-        let Ok(Cmd::CoreState { session: 9, result: Ok(fields) }) = received else {
+        let Ok(Cmd::CoreState {
+            session: 9,
+            result: Ok(fields),
+        }) = received
+        else {
             panic!("missing watch reply");
         };
         assert_eq!(fields.rev, Some(6));
@@ -2367,19 +2502,32 @@ mod tests {
         let (port, handle) = spawn_fake_server(response);
         // Base URL without trailing slash: endpoint() must add exactly one.
         let base = format!("http://127.0.0.1:{port}");
-        let fields = query_state(&base, None, Duration::from_millis(500), Duration::from_millis(1000)).unwrap();
+        let fields = query_state(
+            &base,
+            None,
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+        )
+        .unwrap();
         assert_eq!(fields.worker.as_deref(), Some("starting"));
         assert_eq!(fields.packets_sent, Some(7));
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
-        assert!(request.starts_with("GET /api/state HTTP/1.1\r\n"), "{request}");
+        assert!(
+            request.starts_with("GET /api/state HTTP/1.1\r\n"),
+            "{request}"
+        );
     }
 
     #[test]
     fn performance_summary_clears_when_core_restarts() {
         let mut snap = BackendSnapshot::default();
-        StateFields::from_body(br#"{"status":{"performance":"P95 42 ms"}}"#).unwrap().apply(&mut snap);
+        StateFields::from_body(br#"{"status":{"performance":"P95 42 ms"}}"#)
+            .unwrap()
+            .apply(&mut snap);
         assert_eq!(snap.performance.as_deref(), Some("P95 42 ms"));
-        StateFields::from_body(br#"{"status":{}}"#).unwrap().apply(&mut snap);
+        StateFields::from_body(br#"{"status":{}}"#)
+            .unwrap()
+            .apply(&mut snap);
         assert!(snap.performance.is_none());
     }
 
@@ -2432,14 +2580,21 @@ mod tests {
         let default_path = manifest_path(&fake_backend_config(&td));
         assert_eq!(
             default_path,
-            td.path().join("data").join(".distribution").join("resources.json")
+            td.path()
+                .join("data")
+                .join(".distribution")
+                .join("resources.json")
         );
     }
 
     #[test]
     fn manifest_path_resolves_default_data_and_legacy_gamesub() {
         let td = TempDir::new("manifest-data");
-        let manifest = td.path().join("data").join(".distribution").join("resources.json");
+        let manifest = td
+            .path()
+            .join("data")
+            .join(".distribution")
+            .join("resources.json");
         fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         fs::write(
             &manifest,
@@ -2512,7 +2667,9 @@ mod tests {
             s.resources_total == 0 && s.resources_loaded == 0
         }));
         h.shutdown();
-        assert!(wait_until(Duration::from_secs(2), || h.snapshot().shutdown_done));
+        assert!(wait_until(Duration::from_secs(2), || h
+            .snapshot()
+            .shutdown_done));
     }
 
     #[test]
@@ -2537,7 +2694,9 @@ mod tests {
 
         // Selecting the system default writes null ids and displays the label.
         assert!(write_ui_state(td.path(), None, Some("ignored")));
-        let value: Value = serde_json::from_str(&fs::read_to_string(td.path().join("ui-state.json")).unwrap()).unwrap();
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(td.path().join("ui-state.json")).unwrap())
+                .unwrap();
         assert!(value["device_id"].is_null());
         assert!(value["device_name"].is_null());
         let (id, name) = load_ui_selection(td.path());
@@ -2571,7 +2730,11 @@ mod tests {
 
         // Legacy `device` field object shape.
         fs::remove_file(ui_state_path(td.path())).unwrap();
-        fs::write(td.path().join("launcher.json"), r#"{"device":{"id":"obj-dev","name":"Obj Speaker"}}"#).unwrap();
+        fs::write(
+            td.path().join("launcher.json"),
+            r#"{"device":{"id":"obj-dev","name":"Obj Speaker"}}"#,
+        )
+        .unwrap();
         let (id, name) = load_ui_selection(td.path());
         assert_eq!(id.as_deref(), Some("obj-dev"));
         assert_eq!(name, "Obj Speaker");
@@ -2587,7 +2750,11 @@ mod tests {
         let td = TempDir::new("instance");
         fs::create_dir_all(td.path().join("runtime")).unwrap();
         let path = instance_file_path(td.path());
-        fs::write(&path, r#"{"pid": 42, "settings_url": "http://127.0.0.1:5555/"}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"pid": 42, "settings_url": "http://127.0.0.1:5555/"}"#,
+        )
+        .unwrap();
         cleanup_instance_if_pid(td.path(), 7);
         assert!(path.exists(), "a different pid must not delete the file");
         cleanup_instance_if_pid(td.path(), 42);
@@ -2621,21 +2788,36 @@ mod tests {
         let s = h.snapshot();
         assert_eq!(s.status, BackendStatus::Idle);
         assert!(s.devices.is_empty());
-        assert!(s.last_error.as_deref().unwrap_or("").contains("无法枚举音频设备"), "{:?}", s.last_error);
+        assert!(
+            s.last_error
+                .as_deref()
+                .unwrap_or("")
+                .contains("无法枚举音频设备"),
+            "{:?}",
+            s.last_error
+        );
 
         let generation_before = s.generation;
         h.select_device(Some("dev-x".into()), Some("Speakers X".into()));
-        assert!(wait_until(Duration::from_secs(2), || h.snapshot().selected_device.as_deref() == Some("dev-x")));
+        assert!(wait_until(Duration::from_secs(2), || h
+            .snapshot()
+            .selected_device
+            .as_deref()
+            == Some("dev-x")));
         let s = h.snapshot();
         assert_eq!(s.selected_device_name, "Speakers X");
         assert!(s.generation > generation_before);
-        let stored: Value = serde_json::from_str(&fs::read_to_string(ui_state_path(td.path())).unwrap()).unwrap();
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(ui_state_path(td.path())).unwrap()).unwrap();
         assert_eq!(stored["device_id"], json!("dev-x"));
         assert_eq!(stored["device_name"], json!("Speakers X"));
 
         // Selecting the system default clears the choice and restores the label.
         h.select_device(None, None);
-        assert!(wait_until(Duration::from_secs(2), || h.snapshot().selected_device.is_none()));
+        assert!(wait_until(Duration::from_secs(2), || h
+            .snapshot()
+            .selected_device
+            .is_none()));
         assert_eq!(h.snapshot().selected_device_name, DEFAULT_DEVICE_LABEL);
 
         // Commands that need a running core are harmless no-ops while Idle.
@@ -2644,7 +2826,10 @@ mod tests {
         h.apply_config(Config::default());
 
         h.shutdown();
-        assert!(wait_until(Duration::from_secs(3), || h.snapshot().shutdown_done), "shutdown_done should be set");
+        assert!(
+            wait_until(Duration::from_secs(3), || h.snapshot().shutdown_done),
+            "shutdown_done should be set"
+        );
         // The handle clones observe the same state.
         let clone = h.clone();
         assert!(clone.snapshot().shutdown_done);
@@ -2654,10 +2839,15 @@ mod tests {
     fn idle_start_with_missing_core_reports_error() {
         let td = TempDir::new("missing-core");
         let h = BackendHandle::start(fake_backend_config(&td));
-        assert!(wait_until(Duration::from_secs(5), || !h.snapshot().devices_loading));
+        assert!(wait_until(Duration::from_secs(5), || !h
+            .snapshot()
+            .devices_loading));
         h.start();
         assert!(
-            wait_until(Duration::from_secs(5), || matches!(h.snapshot().status, BackendStatus::Error(_))),
+            wait_until(Duration::from_secs(5), || matches!(
+                h.snapshot().status,
+                BackendStatus::Error(_)
+            )),
             "missing core should surface Error; got {:?}",
             h.snapshot().status
         );
@@ -2679,7 +2869,9 @@ mod tests {
             matches!(s.status, BackendStatus::Error(_)) && s.last_error.is_some()
         }));
         h.shutdown();
-        assert!(wait_until(Duration::from_secs(3), || h.snapshot().shutdown_done));
+        assert!(wait_until(Duration::from_secs(3), || h
+            .snapshot()
+            .shutdown_done));
     }
 
     #[test]

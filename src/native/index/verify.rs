@@ -213,7 +213,8 @@ pub(super) fn confirm_tail(q: &[f64], r: &[f64], nominal: f64, fitted: f64) -> R
         // has a slightly larger absolute correlation with opposite polarity.
         let segment = &x[start + expected..start + expected + reference.len()];
         let sign = dot(segment, reference).is_sign_negative();
-        if polarity.is_some_and(|prev| prev != sign) || score(segment, reference, min, 4.).is_none() {
+        if polarity.is_some_and(|prev| prev != sign) || score(segment, reference, min, 4.).is_none()
+        {
             return Ok(false);
         }
         polarity = Some(sign);

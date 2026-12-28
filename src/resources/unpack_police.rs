@@ -79,14 +79,13 @@ pub(super) fn prepare(stage: &Path, status: &impl Fn(&str)) -> Result<()> {
 }
 
 fn parse_offsets(bytes: &[u8]) -> Result<Vec<usize>> {
-    let data = bytes
-        .get(128..)
-        .ok_or("警频索引缺少表头")?;
+    let data = bytes.get(128..).ok_or("警频索引缺少表头")?;
     let (words, tail) = data.as_chunks::<4>();
     if !tail.is_empty() {
         return Err("警频轨道偏移表被截断".into());
     }
-    let offsets: Vec<_> = words.iter()
+    let offsets: Vec<_> = words
+        .iter()
         .map(|b| u32::from_le_bytes(*b) as usize)
         .collect();
     if offsets.first() != Some(&0)

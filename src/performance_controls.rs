@@ -1,7 +1,9 @@
 const PROFILE_RECT: (f32, f32, f32, f32) = (210., 635., 114., 30.);
 const MONITOR_RECT: (f32, f32, f32, f32) = (332., 635., 106., 30.);
 
-fn performance_buttons(settings: config::PerformanceSettings) -> [(&'static str, (f32, f32, f32, f32), &'static str); 2] {
+type PerfButton = (&'static str, (f32, f32, f32, f32), &'static str);
+
+fn performance_buttons(settings: config::PerformanceSettings) -> [PerfButton; 2] {
     use veyra_dsp::native::Profile;
     let profile = match settings.profile {
         Profile::Eco => "性能 · 节能  ↻",

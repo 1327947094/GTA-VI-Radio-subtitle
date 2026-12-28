@@ -2,9 +2,9 @@
 mod captions;
 pub use captions::{Cue, Placement};
 mod bands;
+mod parallel;
 mod tracker;
 mod views;
-mod parallel;
 use parallel::ChannelWorker;
 use tracker::{Evidence, Tracker};
 pub use tracker::{State, Timeline};
@@ -31,8 +31,11 @@ mod tests {
         let manifest = std::env::var_os("VEYRA_TEST_MANIFEST").unwrap();
         let bytes = std::fs::read(std::env::var_os("VEYRA_TEST_MIX").unwrap()).unwrap();
         assert_eq!(bytes.len(), 10 * RATE * 2 * 4);
-        let pcm: Vec<_> = bytes.chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+        let pcm: Vec<_> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
             .collect();
         let mut engine = Engine::open(Path::new(&manifest), false).unwrap();
         for (ticks, lag) in [(0, 0), (1, 0), (2, 0), (3, 0), (1, 150_000), (3, 300_000)] {
@@ -42,11 +45,14 @@ mod tests {
             let mut stats = QueryStats::default();
             let rows = engine.push_stereo_live(&pcm, lag, &mut stats).unwrap();
             for (text, deadline) in [("预计到场时间", 4.55), ("空中支援", 7.5)] {
-                assert!(rows.iter().any(|row| {
-                    row.channel == "police_unified"
-                        && (row.end_sample as usize - pad) as f64 / RATE as f64 <= deadline
-                        && row.cues.iter().any(|cue| cue.translation.contains(text))
-                }), "missing {text} with {ticks} ticks padding and {lag} us backlog");
+                assert!(
+                    rows.iter().any(|row| {
+                        row.channel == "police_unified"
+                            && (row.end_sample as usize - pad) as f64 / RATE as f64 <= deadline
+                            && row.cues.iter().any(|cue| cue.translation.contains(text))
+                    }),
+                    "missing {text} with {ticks} ticks padding and {lag} us backlog"
+                );
             }
         }
     }
@@ -56,7 +62,11 @@ mod tests {
     fn parallel_search_matches_serial_after_reset() {
         let manifest = std::env::var_os("VEYRA_TEST_MANIFEST").unwrap();
         let mut engine = Engine::open(Path::new(&manifest), false).unwrap();
-        let police = engine.channels.iter().position(|c| c.id == "police_unified").unwrap();
+        let police = engine
+            .channels
+            .iter()
+            .position(|c| c.id == "police_unified")
+            .unwrap();
         engine.channels.swap(1, police);
         let pcm: Vec<_> = (0..RATE * 4)
             .flat_map(|i| {
@@ -79,7 +89,13 @@ mod tests {
             let stereo = serde_json::to_string(&output).unwrap();
             engine.reset();
             let mono = serde_json::to_string(&engine.push(&pcm[..RATE * 3]).unwrap()).unwrap();
-            (stereo, mono, stats.police_probes, stats.rescues, stats.skipped)
+            (
+                stereo,
+                mono,
+                stats.police_probes,
+                stats.rescues,
+                stats.skipped,
+            )
         };
         engine.parallel = None;
         let reference = run(&mut engine);
@@ -94,7 +110,10 @@ mod tests {
         let serial = serde_json::to_string(&engine.push_stereo(&pcm).unwrap()).unwrap();
         engine.parallel = Some(ChannelWorker::start().unwrap());
         engine.reset();
-        assert_eq!(serial, serde_json::to_string(&engine.push_stereo(&pcm).unwrap()).unwrap());
+        assert_eq!(
+            serial,
+            serde_json::to_string(&engine.push_stereo(&pcm).unwrap()).unwrap()
+        );
         let music = Engine::open(Path::new(&manifest), true).unwrap();
         assert!(music.parallel.is_none());
     }
@@ -111,7 +130,15 @@ mod tests {
             assert!(!direct.is_empty());
             assert_eq!(
                 direct,
-                extract_cached(&pcm, density, [0, 128], enhanced, Some(&mut spectra), &mut scratch).unwrap()
+                extract_cached(
+                    &pcm,
+                    density,
+                    [0, 128],
+                    enhanced,
+                    Some(&mut spectra),
+                    &mut scratch
+                )
+                .unwrap()
             );
         }
     }
@@ -284,7 +311,14 @@ fn phases(pcm: &[f32], density: f64, shifts: [usize; 2]) -> Result<Vec<[u32; 2]>
 }
 #[cfg(test)]
 fn extract(pcm: &[f32], density: f64, shifts: [usize; 2], enhanced: bool) -> Result<Vec<[u32; 2]>> {
-    extract_cached(pcm, density, shifts, enhanced, None, &mut Scratch::default())
+    extract_cached(
+        pcm,
+        density,
+        shifts,
+        enhanced,
+        None,
+        &mut Scratch::default(),
+    )
 }
 #[derive(Default)]
 struct Scratch {
@@ -309,10 +343,17 @@ fn extract_cached(
     static WINDOW: LazyLock<[f64; 512]> = LazyLock::new(|| {
         std::array::from_fn(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i + 1) as f64 / 513.).cos())
     });
-    static GAUSSIAN: LazyLock<[f64; 513]> = LazyLock::new(|| {
-        std::array::from_fn(|i| (-0.5 * ((i as f64 - 256.) / 30.).powi(2)).exp())
-    });
-    let Scratch { input, spectrum: s, regular, enhanced_points, filtered, seen, pairs } = scratch;
+    static GAUSSIAN: LazyLock<[f64; 513]> =
+        LazyLock::new(|| std::array::from_fn(|i| (-0.5 * ((i as f64 - 256.) / 30.).powi(2)).exp()));
+    let Scratch {
+        input,
+        spectrum: s,
+        regular,
+        enhanced_points,
+        filtered,
+        seen,
+        pairs,
+    } = scratch;
     let mut converted = false;
     let decay = 1. - 0.01 * density * (256_f64 / 352.8).sqrt() / 35.;
     let mut result = Vec::new();
@@ -324,7 +365,11 @@ fn extract_cached(
         let cols = (pcm.len() - shift) / 256 + 1;
         // Peak extraction mutates the matrix. Share only normalized spectra
         // for the same view, window and sample offset within this tick.
-        if let Some(saved) = cache.as_ref().map(|pair| &pair[slot]).filter(|v| !v.is_empty()) {
+        if let Some(saved) = cache
+            .as_ref()
+            .map(|pair| &pair[slot])
+            .filter(|v| !v.is_empty())
+        {
             s.clone_from(saved);
         } else {
             if !converted {
@@ -366,7 +411,15 @@ fn extract_cached(
         regular.resize(5 * cols, [0; 2]);
         let points;
         let count = if enhanced {
-            bands::peaks(s, cols, decay, &GAUSSIAN, filtered, regular, enhanced_points)?;
+            bands::peaks(
+                s,
+                cols,
+                decay,
+                &GAUSSIAN,
+                filtered,
+                regular,
+                enhanced_points,
+            )?;
             points = &*enhanced_points;
             points.len() as i64
         } else {
@@ -483,7 +536,11 @@ impl Channel {
             .round_ties_even() as u64;
     }
 
-    fn search_window(&mut self, window: Window<'_>, cache: &mut views::Cache) -> Result<views::Outcome> {
+    fn search_window(
+        &mut self,
+        window: Window<'_>,
+        cache: &mut views::Cache,
+    ) -> Result<views::Outcome> {
         let count = (self.cfg.window * RATE as f64).round_ties_even() as usize;
         let pcm = &window.samples[window.samples.len().saturating_sub(count)..];
         let parts = window.sides.map(|s| s.map(|p| &p[p.len() - pcm.len()..]));
@@ -519,14 +576,22 @@ fn parallel_slot<'a>(due: impl Iterator<Item = (usize, &'a str, Profile)>) -> Op
 #[test]
 fn dispatch_only_simultaneous_channels_by_profile() {
     use Profile::*;
-    let choose = |ids: &[&str], profile| parallel_slot(ids.iter().enumerate().map(|(i, id)| (i, *id, profile)));
+    let choose = |ids: &[&str], profile| {
+        parallel_slot(ids.iter().enumerate().map(|(i, id)| (i, *id, profile)))
+    };
     assert_eq!(choose(&["music"], Accurate), None);
     assert_eq!(choose(&["radio", "npc"], Balanced), None);
     assert_eq!(choose(&["radio", "npc"], Accurate), Some(1));
     assert_eq!(choose(&["npc", "music"], Accurate), Some(1));
-    assert_eq!(choose(&["radio", "police_unified", "npc"], Accurate), Some(1));
+    assert_eq!(
+        choose(&["radio", "police_unified", "npc"], Accurate),
+        Some(1)
+    );
 }
 
+// Channels are boxed so one can be moved to the parallel worker without
+// moving its index/tracker buffers; see `Engine::channels`.
+#[allow(clippy::vec_box)]
 fn search_due(
     channels: &mut Vec<Box<Channel>>,
     window: Window<'_>,
@@ -535,9 +600,13 @@ fn search_due(
     lag_us: u64,
 ) -> Result<Vec<views::Outcome>> {
     if let Some(worker) = parallel
-        && let Some(i) = parallel_slot(channels.iter().enumerate()
-            .filter(|(_, c)| c.next == window.end)
-            .map(|(i, c)| (i, c.id.as_str(), c.profile)))
+        && let Some(i) = parallel_slot(
+            channels
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.next == window.end)
+                .map(|(i, c)| (i, c.id.as_str(), c.profile)),
+        )
     {
         return worker.search(channels, i, window, cache, lag_us);
     }
@@ -549,7 +618,8 @@ fn search_local(
     window: Window<'_>,
     cache: &mut views::Cache,
 ) -> Result<Vec<views::Outcome>> {
-    channels.iter_mut()
+    channels
+        .iter_mut()
         .filter(|c| c.next == window.end)
         .map(|c| c.search_window(window, cache))
         .collect()
@@ -579,11 +649,18 @@ pub struct QueryStats {
 
 // Keep the costly channel opens independent, then restore manifest order.
 // Each helper owns its SQLite handles. Only owned channels or strings cross threads.
-fn open_channels(root: &Path, resources: &[Resource], music_only: bool, cpus: usize)
-    -> Result<Vec<Box<Channel>>>
-{
-    let open = |r: &Resource| Channel::open(root, r.clone(), music_only)
-        .map(Box::new).map_err(|e| format!("{}: {e}", r.id));
+#[allow(clippy::vec_box)] // boxed for cheap transfer to the parallel worker
+fn open_channels(
+    root: &Path,
+    resources: &[Resource],
+    music_only: bool,
+    cpus: usize,
+) -> Result<Vec<Box<Channel>>> {
+    let open = |r: &Resource| {
+        Channel::open(root, r.clone(), music_only)
+            .map(Box::new)
+            .map_err(|e| format!("{}: {e}", r.id))
+    };
     let workers = (cpus / 2).clamp(1, 4);
     let mut channels = Vec::with_capacity(resources.len());
     for group in resources.chunks(workers) {
@@ -593,17 +670,29 @@ fn open_channels(root: &Path, resources: &[Resource], music_only: bool, cpus: us
         }
         std::thread::scope(|scope| -> Result<()> {
             let (last, others) = group.split_last().ok_or("empty channel group")?;
-            let jobs: Vec<_> = others.iter().map(|r| {
-                std::thread::Builder::new().name(format!("open-{}", r.id))
-                    .spawn_scoped(scope, move || open(r))
-            }).collect();
+            let jobs: Vec<_> = others
+                .iter()
+                .map(|r| {
+                    std::thread::Builder::new()
+                        .name(format!("open-{}", r.id))
+                        .spawn_scoped(scope, move || open(r))
+                })
+                .collect();
             let last_result = open(last);
             // Join every helper even if an earlier channel failed.
-            let results: Vec<_> = others.iter().zip(jobs).map(|(r, job)| match job {
-                Ok(handle) => handle.join().unwrap_or_else(|_| Err(format!("{}: channel open panicked", r.id))),
-                Err(_) => open(r),
-            }).collect();
-            for result in results { channels.push(result?); }
+            let results: Vec<_> = others
+                .iter()
+                .zip(jobs)
+                .map(|(r, job)| match job {
+                    Ok(handle) => handle
+                        .join()
+                        .unwrap_or_else(|_| Err(format!("{}: channel open panicked", r.id))),
+                    Err(_) => open(r),
+                })
+                .collect();
+            for result in results {
+                channels.push(result?);
+            }
             channels.push(last_result?);
             Ok(())
         })?;
@@ -616,15 +705,27 @@ fn open_channels(root: &Path, resources: &[Resource], music_only: bool, cpus: us
 fn compare_channel_open_order_and_time() {
     let path = PathBuf::from(std::env::var_os("VEYRA_TEST_MANIFEST").unwrap());
     let manifest: Manifest = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
-    let resources: Vec<Resource> = manifest.resources.into_iter()
-        .map(|row| serde_json::from_value(row).unwrap()).collect();
+    let resources: Vec<Resource> = manifest
+        .resources
+        .into_iter()
+        .map(|row| serde_json::from_value(row).unwrap())
+        .collect();
     assert_eq!(resources.len(), 4);
     let root = path.parent().unwrap();
     for cpus in [1, 4, 8, 8, 4, 1, 4, 1, 8, 8, 1, 4] {
         let start = std::time::Instant::now();
         let channels = open_channels(root, &resources, false, cpus).unwrap();
-        println!("workers={} open_ms={}", (cpus / 2).max(1), start.elapsed().as_millis());
-        assert!(channels.iter().map(|c| &c.id).eq(resources.iter().map(|r| &r.id)));
+        println!(
+            "workers={} open_ms={}",
+            (cpus / 2).max(1),
+            start.elapsed().as_millis()
+        );
+        assert!(
+            channels
+                .iter()
+                .map(|c| &c.id)
+                .eq(resources.iter().map(|r| &r.id))
+        );
     }
     let mut invalid = resources;
     invalid[0].config = serde_json::Value::Null;
@@ -633,6 +734,7 @@ fn compare_channel_open_order_and_time() {
     assert!(err.to_string().starts_with(&invalid[0].id));
 }
 
+#[allow(clippy::vec_box)] // boxed for cheap transfer to the parallel worker
 pub struct Engine {
     parallel: Option<ChannelWorker>,
     stereo: Option<[AudioWindow; 2]>,
@@ -646,7 +748,9 @@ pub struct Engine {
 impl Engine {
     pub fn set_profile(&mut self, profile: Profile) {
         // Leave CPU headroom for the game on smaller systems.
-        if profile == Profile::Accurate && self.parallel.is_none() && self.channels.len() > 1
+        if profile == Profile::Accurate
+            && self.parallel.is_none()
+            && self.channels.len() > 1
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
         {
             self.parallel = ChannelWorker::start().ok();
@@ -676,7 +780,11 @@ impl Engine {
         Self::from_manifest(root, manifest, music_only)
     }
 
-    pub fn open_document(root: &Path, document: serde_json::Value, music_only: bool) -> Result<Self> {
+    pub fn open_document(
+        root: &Path,
+        document: serde_json::Value,
+        music_only: bool,
+    ) -> Result<Self> {
         Self::from_manifest(root, serde_json::from_value(document)?, music_only)
     }
 
@@ -711,7 +819,8 @@ impl Engine {
             .max()
             .ok_or("no enabled resources")?;
         let mut engine = Self {
-            parallel: if !music_only && channels.len() > 1
+            parallel: if !music_only
+                && channels.len() > 1
                 && channels.iter().any(|c| c.id == "police_unified")
                 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
             {
@@ -765,10 +874,21 @@ impl Engine {
     pub fn push_stereo(&mut self, audio: &[f32]) -> Result<Vec<Observation>> {
         self.push_stereo_live(audio, 0, &mut QueryStats::default())
     }
-    pub fn push_stereo_live(&mut self, audio: &[f32], lag_us: u64, stats: &mut QueryStats) -> Result<Vec<Observation>> {
+    pub fn push_stereo_live(
+        &mut self,
+        audio: &[f32],
+        lag_us: u64,
+        stats: &mut QueryStats,
+    ) -> Result<Vec<Observation>> {
         self.process(audio, true, lag_us, stats)
     }
-    fn process(&mut self, mut audio: &[f32], stereo: bool, lag_us: u64, stats: &mut QueryStats) -> Result<Vec<Observation>> {
+    fn process(
+        &mut self,
+        mut audio: &[f32],
+        stereo: bool,
+        lag_us: u64,
+        stats: &mut QueryStats,
+    ) -> Result<Vec<Observation>> {
         if stereo && audio.len() % 2 != 0 {
             return Err("incomplete stereo frame".into());
         }
@@ -794,11 +914,17 @@ impl Engine {
                 let block = &mut self.mix_block;
                 for (i, ch) in channels.iter_mut().enumerate() {
                     block.clear();
-                    block.extend(frames.chunks_exact(2).map(|f| f[i]));
+                    block.extend(frames.as_chunks::<2>().0.iter().map(|f| f[i]));
                     ch.append(block)
                 }
                 block.clear();
-                block.extend(frames.chunks_exact(2).map(|f| 0.5 * f[0] + 0.5 * f[1]));
+                block.extend(
+                    frames
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|f| 0.5 * f[0] + 0.5 * f[1]),
+                );
                 self.window.append(block)
             } else {
                 self.window.append(&audio[..n]);
@@ -814,9 +940,24 @@ impl Engine {
                 .map(|[l, r]| [&*l.samples.make_contiguous(), &*r.samples.make_contiguous()]);
             let mut shared = views::Cache::new(lag_us, stats, &mut self.scratch, &mut self.spectra);
             let mut dispatch = false;
-            let window = Window { samples, sides, end: next };
-            let outcomes = search_due(&mut self.channels, window, &mut shared, self.parallel.as_mut(), lag_us)?;
-            for (c, outcome) in self.channels.iter_mut().filter(|c| c.next == next).zip(outcomes) {
+            let window = Window {
+                samples,
+                sides,
+                end: next,
+            };
+            let outcomes = search_due(
+                &mut self.channels,
+                window,
+                &mut shared,
+                self.parallel.as_mut(),
+                lag_us,
+            )?;
+            for (c, outcome) in self
+                .channels
+                .iter_mut()
+                .filter(|c| c.next == next)
+                .zip(outcomes)
+            {
                 let now = next as f64 / RATE as f64;
                 let views::Outcome {
                     view,

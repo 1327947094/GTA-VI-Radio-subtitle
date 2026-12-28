@@ -125,8 +125,15 @@ fn continuous_clock_and_alias_rejection() {
         }
         assert_eq!(whole, y);
         assert_eq!(y.len(), 2 * RATE);
-        let power =
-            |i: usize| y[100..].chunks_exact(2).map(|s| s[i] * s[i]).sum::<f32>() / RATE as f32;
+        let power = |i: usize| {
+            y[100..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|s| s[i] * s[i])
+                .sum::<f32>()
+                / RATE as f32
+        };
         assert!(power(0) > 0.45 && power(1) < 0.00001);
     }
 }

@@ -16,13 +16,13 @@ use std::ptr;
 use std::ptr::NonNull;
 
 use objc2_core_foundation::{
-    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionary, CFError, CFNumber, CFRetained,
-    CFString, CFURL,
+    CFDictionary, CFError, CFNumber, CFRetained, CFString, CFURL, kCFTypeDictionaryKeyCallBacks,
+    kCFTypeDictionaryValueCallBacks,
 };
 use objc2_core_text::{
-    kCTFontFamilyNameAttribute, kCTFontVariationAttribute, CTFont, CTFontDescriptor,
-    CTFontManagerCreateFontDescriptorsFromURL, CTFontManagerRegisterFontsForURL, CTFontManagerScope,
-    CTFontSymbolicTraits, CTFontUIFontType,
+    CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromURL,
+    CTFontManagerRegisterFontsForURL, CTFontManagerScope, CTFontSymbolicTraits, CTFontUIFontType,
+    kCTFontFamilyNameAttribute, kCTFontVariationAttribute,
 };
 
 use super::log_line;
@@ -67,7 +67,6 @@ impl Weight {
             Weight::SemiBold | Weight::Bold => Some(CTFontSymbolicTraits(TRAIT_BOLD)),
         }
     }
-
 }
 
 /// 进程级注册字体文件；已注册过（错误 105）也返回 true。重复调用幂等。
@@ -79,7 +78,8 @@ pub fn register_bundled_font(path: &Path) -> bool {
         return false;
     };
     let mut error: *mut CFError = ptr::null_mut();
-    let ok = unsafe { CTFontManagerRegisterFontsForURL(&url, CTFontManagerScope::Process, &mut error) };
+    let ok =
+        unsafe { CTFontManagerRegisterFontsForURL(&url, CTFontManagerScope::Process, &mut error) };
     if ok {
         return true;
     }
@@ -103,7 +103,10 @@ fn descriptor_from_url(path: &Path) -> Option<CFRetained<CTFontDescriptor>> {
 }
 
 /// 用裸 `CFDictionary`（CFType 键值回调）拼一个属性字典。
-fn raw_dictionary(keys: &[*const c_void], values: &[*const c_void]) -> Option<CFRetained<CFDictionary>> {
+fn raw_dictionary(
+    keys: &[*const c_void],
+    values: &[*const c_void],
+) -> Option<CFRetained<CFDictionary>> {
     debug_assert_eq!(keys.len(), values.len());
     let mut key_ptrs: Vec<*const c_void> = keys.to_vec();
     let mut value_ptrs: Vec<*const c_void> = values.to_vec();
@@ -220,7 +223,10 @@ impl FontBook {
         let mut descriptors: [Option<CFRetained<CTFontDescriptor>>; 3] = [None, None, None];
         if variable {
             let axis = CFNumber::new_i32(WGHT_TAG);
-            for (slot, weight) in [Weight::Normal, Weight::SemiBold, Weight::Bold].into_iter().enumerate() {
+            for (slot, weight) in [Weight::Normal, Weight::SemiBold, Weight::Bold]
+                .into_iter()
+                .enumerate()
+            {
                 // 首选：字体族 + variation 属性字典（CoreText 可变字体的标准写法）。
                 let by_family = variation_descriptor(&family, weight.wght())
                     .filter(|candidate| family_matches(candidate, &family));
@@ -229,7 +235,11 @@ impl FontBook {
                     None => {
                         // 次选：直接对文件描述符 CopyWithVariation。
                         let varied = unsafe { base.copy_with_variation(&axis, weight.wght()) };
-                        if family_matches(&varied, &family) { varied } else { base.clone() }
+                        if family_matches(&varied, &family) {
+                            varied
+                        } else {
+                            base.clone()
+                        }
                     }
                 };
                 descriptors[slot] = Some(chosen);
@@ -277,14 +287,18 @@ impl FontBook {
         let mut descriptors: [Option<CFRetained<CTFontDescriptor>>; 3] = [None, None, None];
         if variable {
             let axis = CFNumber::new_i32(WGHT_TAG);
-            for (slot, weight) in [Weight::Normal, Weight::SemiBold, Weight::Bold].into_iter().enumerate() {
+            for (slot, weight) in [Weight::Normal, Weight::SemiBold, Weight::Bold]
+                .into_iter()
+                .enumerate()
+            {
                 descriptors[slot] = Some(unsafe { base.copy_with_variation(&axis, weight.wght()) });
             }
         } else {
             descriptors[0] = Some(base.clone());
             for (slot, weight) in [(1usize, Weight::SemiBold), (2usize, Weight::Bold)] {
                 descriptors[slot] = Some(match weight.symbolic() {
-                    Some(bold) => unsafe { base.copy_with_symbolic_traits(bold, bold) }.unwrap_or_else(|| base.clone()),
+                    Some(bold) => unsafe { base.copy_with_symbolic_traits(bold, bold) }
+                        .unwrap_or_else(|| base.clone()),
                     None => base.clone(),
                 });
             }
@@ -304,7 +318,15 @@ impl FontBook {
     /// 状态栏/设置界面显示的字体描述，与 Windows 的 `font_description()` 同构：
     /// `Noto Sans SC（内置字体）` / `PingFang SC（系统回退）`。
     pub fn description(&self) -> String {
-        format!("{}（{}）", self.family, if self.bundled { "内置字体" } else { "系统回退" })
+        format!(
+            "{}（{}）",
+            self.family,
+            if self.bundled {
+                "内置字体"
+            } else {
+                "系统回退"
+            }
+        )
     }
 
     /// 按逻辑字号（points）与字重创建 `CTFont`。
@@ -314,7 +336,11 @@ impl FontBook {
             Weight::SemiBold => 1,
             Weight::Bold => 2,
         };
-        let size = if size.is_finite() { size.max(1.0) } else { 12.0 } as f64;
+        let size = if size.is_finite() {
+            size.max(1.0)
+        } else {
+            12.0
+        } as f64;
         unsafe { CTFont::with_font_descriptor(&self.descriptors[index], size, ptr::null()) }
     }
 }

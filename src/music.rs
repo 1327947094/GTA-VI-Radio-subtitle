@@ -35,7 +35,9 @@ pub fn focus_target(music: &MusicState) -> i64 {
                     && cue.end_seconds > music.position_seconds
             })
             .map(|cue| cue.index);
-        upcoming.or_else(|| music.first_cue_index()).unwrap_or(music.current_index)
+        upcoming
+            .or_else(|| music.first_cue_index())
+            .unwrap_or(music.current_index)
     }
 }
 
@@ -61,7 +63,11 @@ pub fn focus_slot(visible_lines: usize) -> usize {
 /// the target, the remaining visible cues below it, plus one hidden cue.
 /// The returned vector always has `visible_lines + 1` slots; slots without a
 /// cue at the start/end of the song are `None`.
-pub fn build_buffer(music: &MusicState, target: i64, visible_lines: usize) -> Vec<Option<MusicCue>> {
+pub fn build_buffer(
+    music: &MusicState,
+    target: i64,
+    visible_lines: usize,
+) -> Vec<Option<MusicCue>> {
     let n = visible_lines.max(1);
     let focus = focus_slot(n);
     let mut out = vec![None; n + 1];
@@ -72,7 +78,11 @@ pub fn build_buffer(music: &MusicState, target: i64, visible_lines: usize) -> Ve
     let pos = sorted
         .iter()
         .position(|cue| cue.index == target)
-        .or_else(|| sorted.iter().position(|cue| cue.index == music.current_index))
+        .or_else(|| {
+            sorted
+                .iter()
+                .position(|cue| cue.index == music.current_index)
+        })
         .unwrap_or(0);
     for back in 0..=focus.min(pos) {
         out[focus - back] = Some(sorted[pos - back].clone());
@@ -124,8 +134,12 @@ pub struct LyricFrame<'a> {
 
 impl LyricFrame<'_> {
     pub fn highlight_for(&self, slot: usize) -> Option<Highlight> {
-        self.highlight.filter(|h| self.slots.get(slot).and_then(Option::as_ref)
-            .is_some_and(|cue| cue.index == h.index))
+        self.highlight.filter(|h| {
+            self.slots
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|cue| cue.index == h.index)
+        })
     }
 }
 
@@ -137,7 +151,8 @@ impl Default for MusicController {
 
 impl MusicController {
     fn target(&self, music: &MusicState) -> i64 {
-        if self.estimate.is_some() && music.current_index < 0
+        if self.estimate.is_some()
+            && music.current_index < 0
             && let Some(last) = music.cues.last()
             && music.position_seconds >= last.end_seconds
         {
@@ -152,7 +167,9 @@ impl MusicController {
         {
             let seconds = cue.end_seconds - cue.start_seconds.max(music.position_seconds);
             if seconds.is_finite() && seconds > 0. {
-                return Duration::from_secs_f64((seconds * 0.6).clamp(0.12, SCROLL_DURATION.as_secs_f64()));
+                return Duration::from_secs_f64(
+                    (seconds * 0.6).clamp(0.12, SCROLL_DURATION.as_secs_f64()),
+                );
             }
         }
         SCROLL_DURATION
@@ -209,7 +226,10 @@ impl MusicController {
     /// Index of the highlighted entry; `None` only before any cue arrives or
     /// for a snapshot with no displayable cue.
     pub fn focus_index(&self) -> Option<i64> {
-        self.buffer.get(self.focus_slot()).and_then(|slot| slot.as_ref()).map(|cue| cue.index)
+        self.buffer
+            .get(self.focus_slot())
+            .and_then(|slot| slot.as_ref())
+            .map(|cue| cue.index)
     }
 
     /// Change the configured visible count. A resize/stylesheet-style change
@@ -266,8 +286,9 @@ impl MusicController {
             return false;
         };
         if let Some(est) = &mut self.estimate {
-            let same = self.active.as_ref().is_some_and(|prev| same_song(prev, &music)
-                && std::sync::Arc::ptr_eq(&prev.cues, &music.cues));
+            let same = self.active.as_ref().is_some_and(|prev| {
+                same_song(prev, &music) && std::sync::Arc::ptr_eq(&prev.cues, &music.cues)
+            });
             if !same {
                 *est = Default::default();
             }
@@ -380,9 +401,11 @@ impl MusicController {
             self.clear();
             return true;
         }
-        if self.roll.as_ref().is_some_and(|roll| {
-            now.saturating_duration_since(roll.started) >= roll.duration
-        }) {
+        if self
+            .roll
+            .as_ref()
+            .is_some_and(|roll| now.saturating_duration_since(roll.started) >= roll.duration)
+        {
             self.finish_roll(now);
         }
         false
@@ -442,10 +465,10 @@ impl MusicController {
                 // Late lookahead for the hidden +1 slot: fill it without
                 // touching any visible row or restarting an animation.
                 let ideal = build_buffer(&active, target, self.visible_lines);
-                if let Some(hidden) = ideal.last().cloned().flatten() {
-                    if let Some(last) = self.buffer.last_mut() {
-                        *last = Some(hidden);
-                    }
+                if let Some(hidden) = ideal.last().cloned().flatten()
+                    && let Some(last) = self.buffer.last_mut()
+                {
+                    *last = Some(hidden);
                 }
             }
         }
@@ -475,7 +498,12 @@ impl MusicController {
                 progress: self.roll_progress(now).unwrap_or(0.0).clamp(0.0, 1.0),
                 rolling: true,
             },
-            None => LyricFrame { slots: &self.buffer, progress: 0.0, rolling: false, highlight },
+            None => LyricFrame {
+                slots: &self.buffer,
+                progress: 0.0,
+                rolling: false,
+                highlight,
+            },
         }
     }
 
@@ -483,9 +511,9 @@ impl MusicController {
     /// region dirty while this is true.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_animating(&self, now: Instant) -> bool {
-        self.roll.as_ref().is_some_and(|roll| {
-            now.saturating_duration_since(roll.started) < roll.duration
-        })
+        self.roll
+            .as_ref()
+            .is_some_and(|roll| now.saturating_duration_since(roll.started) < roll.duration)
     }
 }
 
@@ -505,10 +533,17 @@ mod tests {
     }
 
     fn cues(range: std::ops::RangeInclusive<i64>) -> Vec<MusicCue> {
-        range.map(|i| cue(i, &format!("line {i}"), &format!("第{i}句"))).collect()
+        range
+            .map(|i| cue(i, &format!("line {i}"), &format!("第{i}句")))
+            .collect()
     }
 
-    fn snapshot(audio_id: &str, current_index: i64, cues: Vec<MusicCue>, valid_until_us: i64) -> MusicState {
+    fn snapshot(
+        audio_id: &str,
+        current_index: i64,
+        cues: Vec<MusicCue>,
+        valid_until_us: i64,
+    ) -> MusicState {
         MusicState {
             title: "Neon Rain".into(),
             artist: "Veyra FM".into(),
@@ -524,7 +559,11 @@ mod tests {
     }
 
     fn ids(music: &MusicController) -> Vec<Option<i64>> {
-        music.slots().iter().map(|slot| slot.as_ref().map(|c| c.index)).collect()
+        music
+            .slots()
+            .iter()
+            .map(|slot| slot.as_ref().map(|c| c.index))
+            .collect()
     }
 
     #[test]
@@ -571,7 +610,16 @@ mod tests {
         event.playout_us = 200_000;
         music.on_event(Some(event), 200_000, now, 0);
         music.update_highlight(200_000, now, &cfg);
-        assert_eq!(music.lyric_frame(now).highlight.unwrap().main.unwrap().fraction, 0.);
+        assert_eq!(
+            music
+                .lyric_frame(now)
+                .highlight
+                .unwrap()
+                .main
+                .unwrap()
+                .fraction,
+            0.
+        );
     }
 
     #[test]
@@ -661,7 +709,12 @@ mod tests {
     fn first_snapshot_and_intro_do_not_scroll() {
         let t0 = Instant::now();
         let mut music = MusicController::new();
-        let intro = snapshot("song", -1, vec![cue(5, "upcoming", "下一句"), cue(6, "later", "再下句")], 100_000);
+        let intro = snapshot(
+            "song",
+            -1,
+            vec![cue(5, "upcoming", "下一句"), cue(6, "later", "再下句")],
+            100_000,
+        );
         assert!(music.on_event(Some(intro), 1_000, t0, 0));
         assert!(music.is_active());
         assert_eq!(music.focus_index(), Some(5));
@@ -669,7 +722,16 @@ mod tests {
         assert!(!music.is_animating(t0));
 
         // Entering the first real lyric keeps the same target and queue.
-        let first = snapshot("song", 5, vec![cue(5, "first", "第一句"), cue(6, "next", "下一句"), cue(7, "later", "再下一句")], 100_000);
+        let first = snapshot(
+            "song",
+            5,
+            vec![
+                cue(5, "first", "第一句"),
+                cue(6, "next", "下一句"),
+                cue(7, "later", "再下一句"),
+            ],
+            100_000,
+        );
         assert!(music.on_event(Some(first), 1_100, t0 + Duration::from_millis(30), 0));
         assert_eq!(music.focus_index(), Some(5));
         assert_eq!(ids(&music), vec![None, Some(5), Some(6), Some(7)]);
@@ -693,7 +755,11 @@ mod tests {
         let mut gap = snapshot("song", -1, cues.clone(), 100_000);
         gap.position_seconds = 4.5;
         assert!(music.on_event(Some(gap), 1_000, t0, 0));
-        assert_eq!(music.focus_index(), Some(17), "the upcoming line must stay centred in a gap");
+        assert_eq!(
+            music.focus_index(),
+            Some(17),
+            "the upcoming line must stay centred in a gap"
+        );
         assert_eq!(ids(&music), vec![Some(16), Some(17), Some(18), Some(19)]);
         assert!(!music.is_animating(t0));
 
@@ -746,15 +812,28 @@ mod tests {
         // The queue must still be untouched during the roll.
         assert_eq!(ids(&music), vec![None, Some(0), Some(1), Some(2)]);
         // Smoothstart: the first 10 ms barely move the column.
-        let early = music.roll_progress(start + Duration::from_millis(10)).unwrap();
+        let early = music
+            .roll_progress(start + Duration::from_millis(10))
+            .unwrap();
         assert!(early < 0.01, "smoothstart too fast: {early}");
-        let quarter = music.roll_progress(start + Duration::from_millis(130)).unwrap();
+        let quarter = music
+            .roll_progress(start + Duration::from_millis(130))
+            .unwrap();
         let expected_quarter = 0.25f32 * 0.25 * (3.0 - 2.0 * 0.25);
-        assert!((quarter - expected_quarter).abs() < 1e-4, "smoothstep at quarter time: {quarter} vs {expected_quarter}");
-        let half = music.roll_progress(start + Duration::from_millis(260)).unwrap();
+        assert!(
+            (quarter - expected_quarter).abs() < 1e-4,
+            "smoothstep at quarter time: {quarter} vs {expected_quarter}"
+        );
+        let half = music
+            .roll_progress(start + Duration::from_millis(260))
+            .unwrap();
         assert!((half - 0.5).abs() < 1e-4, "smoothstep at half: {half}");
         // Right before the end nothing has been removed or appended yet.
-        assert!(!music.tick(SCROLL_DURATION.as_millis() as i64, start + Duration::from_millis(519), 0));
+        assert!(!music.tick(
+            SCROLL_DURATION.as_millis() as i64,
+            start + Duration::from_millis(519),
+            0
+        ));
         assert_eq!(ids(&music), vec![None, Some(0), Some(1), Some(2)]);
         // The completion tick deletes the top slot and appends the new bottom.
         assert!(!music.tick(1_000, start + SCROLL_DURATION, 0));
@@ -795,9 +874,15 @@ mod tests {
         assert!(music.set_visible_lines(5, t0));
         assert!(music.revision() > rev);
         assert_eq!(music.focus_slot(), 2);
-        assert_eq!(ids(&music), vec![Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]);
+        assert_eq!(
+            ids(&music),
+            vec![Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]
+        );
         assert!(!music.is_animating(t0));
-        assert!(!music.set_visible_lines(5, t0), "same capacity must be a no-op");
+        assert!(
+            !music.set_visible_lines(5, t0),
+            "same capacity must be a no-op"
+        );
         // Sanitised/out-of-range requests clamp to the supported 1..=7.
         assert!(music.set_visible_lines(99, t0));
         assert_eq!(music.visible_lines(), 7);
@@ -816,7 +901,10 @@ mod tests {
         assert!(music.on_event(Some(cur), 20, t, 0));
         let later = music.roll_progress(t + Duration::from_millis(100)).unwrap();
         // Without restart: t = 300/520 -> smoothstep ≈ 0.614; a restart would be ≈ 0.09.
-        assert!(later > 0.55, "re-sent current index must keep the animation running: {later}");
+        assert!(
+            later > 0.55,
+            "re-sent current index must keep the animation running: {later}"
+        );
         assert!(later >= before);
     }
 
@@ -830,11 +918,19 @@ mod tests {
         let t1 = t0 + Duration::from_millis(200);
         // Before the current roll ends upstream already moves to the next one.
         assert!(music.on_event(Some(snapshot("song", 2, cues(0..=7), 100_000)), 20, t1, 0));
-        assert_eq!(ids(&music), vec![None, Some(0), Some(1), Some(2)], "first roll source stays intact");
+        assert_eq!(
+            ids(&music),
+            vec![None, Some(0), Some(1), Some(2)],
+            "first roll source stays intact"
+        );
         assert!(!music.tick(30, t0 + SCROLL_DURATION, 0));
         // Commit 0->1, then immediately start the queued adjacent 1->2 roll.
         assert_eq!(ids(&music), vec![Some(0), Some(1), Some(2), Some(3)]);
-        assert_eq!(music.focus_index(), Some(1), "queued roll starts at the committed focus");
+        assert_eq!(
+            music.focus_index(),
+            Some(1),
+            "queued roll starts at the committed focus"
+        );
         assert!(music.is_animating(t0 + SCROLL_DURATION));
         assert!(!music.tick(40, t0 + SCROLL_DURATION * 2, 0));
         assert_eq!(ids(&music), vec![Some(1), Some(2), Some(3), Some(4)]);
@@ -847,7 +943,10 @@ mod tests {
         music.on_event(Some(snapshot("song", 3, cues(0..=7), 100_000)), 20, t1, 0);
         music.tick(30, t0 + SCROLL_DURATION, 0);
         assert_eq!(music.focus_index(), Some(3));
-        assert!(music.roll.is_none(), "skipped targets rebuild directly, no queued multi-roll");
+        assert!(
+            music.roll.is_none(),
+            "skipped targets rebuild directly, no queued multi-roll"
+        );
         assert_eq!(ids(&music), vec![Some(2), Some(3), Some(4), Some(5)]);
     }
 
@@ -889,7 +988,7 @@ mod tests {
         // the same invariant: focus row = current, slot 2 = next.
         let t1 = t0 + Duration::from_millis(700);
         music.on_event(Some(snapshot("song", 2, cues(1..=3), 100_000)), 30, t1, 0);
-        assert!(music.tick(40, t1 + SCROLL_DURATION, 0) == false);
+        assert!(!music.tick(40, t1 + SCROLL_DURATION, 0));
         assert_eq!(ids(&music), vec![Some(1), Some(2), Some(3), None]);
         assert_eq!(music.focus_index(), Some(2));
     }
@@ -903,7 +1002,12 @@ mod tests {
         music.on_event(Some(snapshot("song", 1, cues(0..=2), 100_000)), 10, t0, 0);
         // Upstream moves to 2 mid-roll; its window is cues 1..=3.
         let t_mid = t0 + Duration::from_millis(120);
-        music.on_event(Some(snapshot("song", 2, cues(1..=3), 100_000)), 20, t_mid, 0);
+        music.on_event(
+            Some(snapshot("song", 2, cues(1..=3), 100_000)),
+            20,
+            t_mid,
+            0,
+        );
         assert!(!music.tick(30, t0 + SCROLL_DURATION, 0));
         // Committing 0 -> 1 must preload cue2 into the visible next slot so
         // the queued 1 -> 2 roll can actually run from the committed queue.
@@ -920,7 +1024,12 @@ mod tests {
         let t0 = Instant::now();
         let mut music = MusicController::new();
         music.on_event(Some(snapshot("song-a", 3, cues(3..=5), 100_000)), 0, t0, 0);
-        assert!(music.on_event(Some(snapshot("song-b", 10, vec![cue(10, "b", "")], 100_000)), 10, t0, 0));
+        assert!(music.on_event(
+            Some(snapshot("song-b", 10, vec![cue(10, "b", "")], 100_000)),
+            10,
+            t0,
+            0
+        ));
         assert_eq!(music.focus_index(), Some(10));
         assert!(music.roll.is_none());
         assert!(!music.is_animating(t0));
@@ -928,7 +1037,12 @@ mod tests {
         assert!(music.clear());
         assert!(!music.is_active());
         assert!(ids(&music).iter().all(Option::is_none));
-        assert!(music.on_event(Some(snapshot("song-c", 7, vec![cue(7, "c", "")], 100_000)), 20, t0, 0));
+        assert!(music.on_event(
+            Some(snapshot("song-c", 7, vec![cue(7, "c", "")], 100_000)),
+            20,
+            t0,
+            0
+        ));
         assert_eq!(music.focus_index(), Some(7));
         assert!(!music.is_animating(t0));
     }
@@ -943,7 +1057,17 @@ mod tests {
         let mid = t0 + Duration::from_millis(100);
         // Even with the same numeric target, a different audio id is a new
         // song and must replace the queue immediately.
-        music.on_event(Some(snapshot("song-b", 11, vec![cue(10, "x", "x10"), cue(11, "y", "x11")], 100_000)), 20, mid, 0);
+        music.on_event(
+            Some(snapshot(
+                "song-b",
+                11,
+                vec![cue(10, "x", "x10"), cue(11, "y", "x11")],
+                100_000,
+            )),
+            20,
+            mid,
+            0,
+        );
         assert!(!music.is_animating(mid));
         assert_eq!(ids(&music), vec![Some(10), Some(11), None, None]);
         assert_eq!(music.focus_index(), Some(11));
@@ -964,14 +1088,22 @@ mod tests {
         assert!(!music.tick(valid_until, t0, 1_000));
         assert!(!music.tick(valid_until + 1, t0, 1_000));
         assert!(music.is_active(), "snapshot lingers after valid_until");
-        assert!(!music.tick(valid_until + 1_000_000, t0, 1_000), "deadline inclusive");
+        assert!(
+            !music.tick(valid_until + 1_000_000, t0, 1_000),
+            "deadline inclusive"
+        );
         assert!(music.is_active());
         assert!(music.tick(valid_until + 1_000_001, t0, 1_000));
         assert!(!music.is_active());
         assert!(!music.tick(valid_until + 1_000_002, t0, 1_000));
 
         let mut music = MusicController::new();
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000)), 1, t0, 0));
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000)),
+            1,
+            t0,
+            0
+        ));
         assert!(music.is_active());
         assert!(!music.tick(90_000, t0, 0));
         assert!(music.tick(90_001, t0, 0));
@@ -982,19 +1114,41 @@ mod tests {
     fn none_keeps_snapshot_for_linger_and_zero_linger_clears_immediately() {
         let t0 = Instant::now();
         let mut music = MusicController::new();
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000)), 1, t0, 1_000));
-        assert!(!music.on_event(None, 2, t0, 1_000), "None is not an accepted snapshot");
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000)),
+            1,
+            t0,
+            1_000
+        ));
+        assert!(
+            !music.on_event(None, 2, t0, 1_000),
+            "None is not an accepted snapshot"
+        );
         assert!(music.is_active(), "None keeps the snapshot during linger");
-        assert!(!music.tick(2 + 1_000_000, t0, 1_000), "clear time + linger deadline inclusive");
+        assert!(
+            !music.tick(2 + 1_000_000, t0, 1_000),
+            "clear time + linger deadline inclusive"
+        );
         assert!(music.is_active());
         assert!(music.tick(2 + 1_000_001, t0, 1_000));
         assert!(!music.is_active());
-        assert!(!music.on_event(None, 10, t0, 1_000), "None with nothing active is a no-op");
+        assert!(
+            !music.on_event(None, 10, t0, 1_000),
+            "None with nothing active is a no-op"
+        );
         assert!(!music.is_active());
 
         let mut music = MusicController::new();
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000)), 1, t0, 0));
-        assert!(!music.on_event(None, 2, t0, 0), "None is not an accepted snapshot");
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000)),
+            1,
+            t0,
+            0
+        ));
+        assert!(
+            !music.on_event(None, 2, t0, 0),
+            "None is not an accepted snapshot"
+        );
         assert!(!music.is_active());
     }
 
@@ -1002,7 +1156,12 @@ mod tests {
     fn new_snapshot_replaces_immediately_during_linger_and_expired_snapshot_lingers() {
         let t0 = Instant::now();
         let mut music = MusicController::new();
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 5_000)), 0, t0, 1_000));
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 5_000)),
+            0,
+            t0,
+            1_000
+        ));
         assert!(!music.tick(5_500, t0, 1_000));
         assert!(music.is_active());
         // A valid new snapshot replaces the lingering one right away.
@@ -1010,17 +1169,36 @@ mod tests {
         assert!(music.on_event(Some(newer), 6_000, t0, 1_000));
         assert_eq!(music.active().unwrap().audio_id, "song-2");
         assert_eq!(music.active().unwrap().valid_until_us, 100_000);
-        assert!(!music.tick(100_001, t0, 1_000), "old valid_until no longer applies");
+        assert!(
+            !music.tick(100_001, t0, 1_000),
+            "old valid_until no longer applies"
+        );
         assert!(music.is_active());
-        assert!(!music.tick(1_100_000, t0, 1_000), "new natural origin 100_000 + linger inclusive");
-        assert!(music.tick(1_100_001, t0, 1_000), "new natural origin 100_000 + linger");
+        assert!(
+            !music.tick(1_100_000, t0, 1_000),
+            "new natural origin 100_000 + linger inclusive"
+        );
+        assert!(
+            music.tick(1_100_001, t0, 1_000),
+            "new natural origin 100_000 + linger"
+        );
         assert!(!music.is_active());
 
         // An already-expired snapshot is treated like a clear: it starts the
         // linger window instead of dropping the currently visible snapshot.
         let mut music = MusicController::new();
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000_000)), 0, t0, 1_000));
-        assert!(!music.on_event(Some(snapshot("old", 1, vec![cue(1, "b", "")], 500)), 1_000, t0, 1_000));
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 90_000_000)),
+            0,
+            t0,
+            1_000
+        ));
+        assert!(!music.on_event(
+            Some(snapshot("old", 1, vec![cue(1, "b", "")], 500)),
+            1_000,
+            t0,
+            1_000
+        ));
         assert_eq!(music.active().unwrap().audio_id, "song");
         assert!(!music.tick(1_001_000, t0, 1_000));
         assert!(music.is_active());
@@ -1032,12 +1210,23 @@ mod tests {
     fn repeated_none_does_not_extend_linger() {
         let t0 = Instant::now();
         let mut music = MusicController::new();
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 100_000_000)), 0, t0, 1_000));
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 100_000_000)),
+            0,
+            t0,
+            1_000
+        ));
         assert!(!music.on_event(None, 5_000_000, t0, 1_000));
         assert!(!music.on_event(None, 5_500_000, t0, 1_000));
-        assert!(!music.tick(6_000_000, t0, 1_000), "first clear origin + linger is inclusive");
+        assert!(
+            !music.tick(6_000_000, t0, 1_000),
+            "first clear origin + linger is inclusive"
+        );
         assert!(music.is_active());
-        assert!(music.tick(6_000_001, t0, 1_000), "repeated None must not restart the window");
+        assert!(
+            music.tick(6_000_001, t0, 1_000),
+            "repeated None must not restart the window"
+        );
         assert!(!music.is_active());
     }
 
@@ -1046,13 +1235,37 @@ mod tests {
         let t0 = Instant::now();
         let mut music = MusicController::new();
         let before = music.revision();
-        assert!(!music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 100)), 101, t0, 0));
+        assert!(!music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 100)),
+            101,
+            t0,
+            0
+        ));
         assert!(!music.is_active());
-        assert_eq!(music.revision(), before, "an already-expired snapshot changes nothing");
-        assert!(music.on_event(Some(snapshot("song", 0, vec![cue(0, "a", "")], 100_000)), 100, t0, 0));
+        assert_eq!(
+            music.revision(),
+            before,
+            "an already-expired snapshot changes nothing"
+        );
+        assert!(music.on_event(
+            Some(snapshot("song", 0, vec![cue(0, "a", "")], 100_000)),
+            100,
+            t0,
+            0
+        ));
         assert_ne!(music.revision(), before);
         let rev = music.revision();
-        assert!(music.on_event(Some(snapshot("song", 1, vec![cue(0, "a", ""), cue(1, "b", "")], 100_000)), 110, t0, 0));
+        assert!(music.on_event(
+            Some(snapshot(
+                "song",
+                1,
+                vec![cue(0, "a", ""), cue(1, "b", "")],
+                100_000
+            )),
+            110,
+            t0,
+            0
+        ));
         assert_ne!(music.revision(), rev);
     }
 }

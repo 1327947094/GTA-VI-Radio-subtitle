@@ -24,10 +24,10 @@ use crate::error::Result;
 use crate::protocol::AudioFormat;
 use crate::{anyhow, bail};
 
-use core::ffi::{c_void, CStr};
+use core::ffi::{CStr, c_void};
 use core::ptr::{self, NonNull};
-use objc2::rc::Retained;
 use objc2::AnyThread;
+use objc2::rc::Retained;
 use objc2_core_audio::*;
 use objc2_core_audio_types::*;
 use objc2_core_foundation::{
@@ -104,7 +104,11 @@ fn host_ticks_to_us(ticks: u64) -> i64 {
     let (numer, denom) = mach_timebase();
     let nanos = u128::from(ticks) * u128::from(numer) / u128::from(denom);
     let us = nanos / 1_000;
-    if us > i64::MAX as u128 { i64::MAX } else { us as i64 }
+    if us > i64::MAX as u128 {
+        i64::MAX
+    } else {
+        us as i64
+    }
 }
 
 /// 单调时钟（微秒，系统启动以来的 CLOCK_MONOTONIC），与 worker 的
@@ -170,7 +174,10 @@ impl RawProp {
     }
 }
 
-fn get_raw(object: AudioObjectID, addr: AudioObjectPropertyAddress) -> std::result::Result<RawProp, i32> {
+fn get_raw(
+    object: AudioObjectID,
+    addr: AudioObjectPropertyAddress,
+) -> std::result::Result<RawProp, i32> {
     let mut size: u32 = 0;
     // SAFETY: 指针参数均指向本栈上有效的变量。
     let status = unsafe {
@@ -186,7 +193,10 @@ fn get_raw(object: AudioObjectID, addr: AudioObjectPropertyAddress) -> std::resu
         return Err(status);
     }
     if size == 0 {
-        return Ok(RawProp { words: Vec::new(), len: 0 });
+        return Ok(RawProp {
+            words: Vec::new(),
+            len: 0,
+        });
     }
     let mut prop = RawProp {
         words: vec![0u64; (size as usize).div_ceil(8)],
@@ -214,7 +224,10 @@ fn get_raw(object: AudioObjectID, addr: AudioObjectPropertyAddress) -> std::resu
     Ok(prop)
 }
 
-fn get_pod<T: Copy>(object: AudioObjectID, addr: AudioObjectPropertyAddress) -> std::result::Result<T, i32> {
+fn get_pod<T: Copy>(
+    object: AudioObjectID,
+    addr: AudioObjectPropertyAddress,
+) -> std::result::Result<T, i32> {
     let mut value = MaybeUninit::<T>::zeroed();
     let mut size = mem::size_of::<T>() as u32;
     let Some(out) = NonNull::new((&mut value as *mut MaybeUninit<T>).cast::<c_void>()) else {
@@ -242,7 +255,10 @@ fn get_pod<T: Copy>(object: AudioObjectID, addr: AudioObjectPropertyAddress) -> 
 }
 
 /// 读取 CFString 属性。Core Audio 的 Get 规则返回 +1 引用，交给 CFRetained 释放。
-fn get_cf_string(object: AudioObjectID, selector: u32) -> std::result::Result<CFRetained<CFString>, i32> {
+fn get_cf_string(
+    object: AudioObjectID,
+    selector: u32,
+) -> std::result::Result<CFRetained<CFString>, i32> {
     let addr = global_addr(selector);
     let mut raw: *const CFString = ptr::null();
     let mut size = mem::size_of::<*const CFString>() as u32;
@@ -275,15 +291,17 @@ fn get_cf_string(object: AudioObjectID, selector: u32) -> std::result::Result<CF
 fn all_device_ids() -> std::result::Result<Vec<AudioObjectID>, i32> {
     let raw = get_raw(SYSTEM_OBJECT, global_addr(kAudioHardwarePropertyDevices))?;
     let mut ids = Vec::with_capacity(raw.bytes().len() / 4);
-    for chunk in raw.bytes().chunks_exact(4) {
+    for chunk in raw.bytes().as_chunks::<4>().0 {
         ids.push(u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     Ok(ids)
 }
 
 fn default_output_device() -> std::result::Result<AudioObjectID, i32> {
-    let id: AudioObjectID =
-        get_pod(SYSTEM_OBJECT, global_addr(kAudioHardwarePropertyDefaultOutputDevice))?;
+    let id: AudioObjectID = get_pod(
+        SYSTEM_OBJECT,
+        global_addr(kAudioHardwarePropertyDefaultOutputDevice),
+    )?;
     if id == 0 { Err(-1) } else { Ok(id) }
 }
 
@@ -331,14 +349,20 @@ fn output_channel_count(device: AudioObjectID) -> std::result::Result<u32, i32> 
 fn default_output_uid() -> std::result::Result<String, String> {
     let id = default_output_device()
         .map_err(|st| format!("读取默认输出设备失败（OSStatus {}）", os_status_text(st)))?;
-    device_uid(id).map_err(|st| format!("读取默认输出设备 UID 失败（OSStatus {}）", os_status_text(st)))
+    device_uid(id).map_err(|st| {
+        format!(
+            "读取默认输出设备 UID 失败（OSStatus {}）",
+            os_status_text(st)
+        )
+    })
 }
 
 fn describe_device(device: AudioObjectID, default_id: AudioObjectID) -> Option<DeviceInfo> {
     if !device_is_alive(device) {
         return None;
     }
-    let transport = get_pod::<u32>(device, global_addr(kAudioDevicePropertyTransportType)).unwrap_or(0);
+    let transport =
+        get_pod::<u32>(device, global_addr(kAudioDevicePropertyTransportType)).unwrap_or(0);
     if transport == kAudioDeviceTransportTypeAggregate {
         return None;
     }
@@ -353,15 +377,23 @@ fn describe_device(device: AudioObjectID, default_id: AudioObjectID) -> Option<D
         .ok()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| format!("音频输出设备（{uid}）"));
-    Some(DeviceInfo { id: uid, name, is_default: device == default_id })
+    Some(DeviceInfo {
+        id: uid,
+        name,
+        is_default: device == default_id,
+    })
 }
 
 /// 列出可用的音频输出设备（跳过 aggregate 设备，排除没有输出通道的设备）。
 /// `id` 为设备 UID 字符串，供 [`spawn_capture`] 的 `device_id` 使用。
 pub fn list_devices() -> Result<Vec<DeviceInfo>> {
     let default_id = default_output_device().unwrap_or(0);
-    let ids = all_device_ids()
-        .map_err(|st| anyhow!("枚举 Core Audio 设备失败（OSStatus {}）", os_status_text(st)))?;
+    let ids = all_device_ids().map_err(|st| {
+        anyhow!(
+            "枚举 Core Audio 设备失败（OSStatus {}）",
+            os_status_text(st)
+        )
+    })?;
     let mut devices = Vec::new();
     for id in ids {
         if let Some(info) = describe_device(id, default_id) {
@@ -379,19 +411,23 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
 
 /// 按 UID 找到输出设备对象。找不到时返回带 UID 的可读错误。
 fn output_device_for_uid(uid: &str) -> Result<AudioObjectID> {
-    let ids = all_device_ids()
-        .map_err(|st| anyhow!("枚举 Core Audio 设备失败（OSStatus {}）", os_status_text(st)))?;
+    let ids = all_device_ids().map_err(|st| {
+        anyhow!(
+            "枚举 Core Audio 设备失败（OSStatus {}）",
+            os_status_text(st)
+        )
+    })?;
     for id in ids {
-        if let Ok(candidate) = device_uid(id) {
-            if candidate == uid {
-                if !device_is_alive(id) {
-                    bail!("音频输出设备（UID: {uid}）当前不可用。");
-                }
-                if output_channel_count(id).unwrap_or(0) == 0 {
-                    bail!("音频输出设备（UID: {uid}）没有可用的输出通道，无法作为采集目标。");
-                }
-                return Ok(id);
+        if let Ok(candidate) = device_uid(id)
+            && candidate == uid
+        {
+            if !device_is_alive(id) {
+                bail!("音频输出设备（UID: {uid}）当前不可用。");
             }
+            if output_channel_count(id).unwrap_or(0) == 0 {
+                bail!("音频输出设备（UID: {uid}）没有可用的输出通道，无法作为采集目标。");
+            }
+            return Ok(id);
         }
     }
     bail!("找不到音频输出设备（UID: {uid}）；它可能已被断开，请重新选择输出设备。")
@@ -443,7 +479,11 @@ fn parse_tap_format(asbd: &AudioStreamBasicDescription) -> Result<AudioFormat> {
         bail!("系统音频 Tap 输出采样率不受支持：{rate} Hz。");
     }
     let sample_rate = rate.round() as u32;
-    let format = AudioFormat { sample_rate, channels, channel_mask };
+    let format = AudioFormat {
+        sample_rate,
+        channels,
+        channel_mask,
+    };
     if let Err(err) = format.validate() {
         bail!(
             "系统音频 Tap 输出格式未通过协议校验（{} Hz / {} 声道 / mask 0x{:x}）：{err:#}",
@@ -466,7 +506,10 @@ fn cf_string_from_cstr(value: &'static CStr) -> CFRetained<CFString> {
 /// - 子设备列表 = [目标输出设备]；
 /// - tap 列表 = [该 tap：开启 drift compensation，质量取最大值]；
 /// - private / 非 stacked / tap 自动随设备启动。
-fn build_aggregate_description(output_uid: &str, tap_uuid: &str) -> CFRetained<CFDictionary<CFString, CFType>> {
+fn build_aggregate_description(
+    output_uid: &str,
+    tap_uuid: &str,
+) -> CFRetained<CFDictionary<CFString, CFType>> {
     // 子设备项 [{ uid: output_uid }]
     let k_sub_device_uid = cf_string_from_cstr(kAudioSubDeviceUIDKey);
     let output_uid_cf = CFString::from_str(output_uid);
@@ -598,7 +641,8 @@ impl CallbackCtx {
         }
         // SAFETY: Core Audio 提供的 inInputData 至少包含 mNumberBuffers 个 AudioBuffer；
         // nb_raw 已限制在合理范围内。
-        let buffers: &[AudioBuffer] = unsafe { slice::from_raw_parts(abl.mBuffers.as_ptr(), nb_raw) };
+        let buffers: &[AudioBuffer] =
+            unsafe { slice::from_raw_parts(abl.mBuffers.as_ptr(), nb_raw) };
 
         // 聚合设备把主输出设备的输入流排在前面，tap 的流排在最后（双工接口带麦克风时
         // 前面的缓冲区是硬件输入，不能当作系统音频），所以只取末尾属于 tap 的缓冲区。
@@ -677,7 +721,11 @@ impl CallbackCtx {
     fn emit(&self, host_time: u64, samples: &[f32], frames: usize, channels: usize, rate: i64) {
         let duration_us = (frames as i64).saturating_mul(1_000_000) / rate;
         let now_us = qpc_now_us();
-        let host_us = if host_time != 0 { Some(host_ticks_to_us(host_time)) } else { None };
+        let host_us = if host_time != 0 {
+            Some(host_ticks_to_us(host_time))
+        } else {
+            None
+        };
         let ts_valid = matches!(host_us, Some(v) if v > 0);
 
         let prev_end = self.last_end_us.load(Ordering::Relaxed);
@@ -687,7 +735,11 @@ impl CallbackCtx {
         let mut base_us = match host_us {
             Some(v) if v > 0 => v,
             _ => {
-                if prev_end > 0 { prev_end } else { now_us - duration_us }
+                if prev_end > 0 {
+                    prev_end
+                } else {
+                    now_us - duration_us
+                }
             }
         };
         if base_us <= 0 {
@@ -726,8 +778,10 @@ impl CallbackCtx {
             match self.audio_tx.try_send(packet) {
                 Ok(()) => {
                     self.dropped_frames.store(0, Ordering::Relaxed);
-                    self.last_end_us
-                        .store(chunk_base_us.saturating_add(chunk_dur_us), Ordering::Relaxed);
+                    self.last_end_us.store(
+                        chunk_base_us.saturating_add(chunk_dur_us),
+                        Ordering::Relaxed,
+                    );
                     if ts_valid {
                         // 记录本组（自上次成功投递或丢弃以来）首包的采集时刻，
                         // 下一次回调的宿主时间不应早于它。
@@ -736,9 +790,13 @@ impl CallbackCtx {
                 }
                 Err(TrySendError::Full(packet)) => {
                     self.dropped_frames.store(
-                        packet.dropped_frames.saturating_add(chunk_frames as u64), Ordering::Relaxed,
+                        packet.dropped_frames.saturating_add(chunk_frames as u64),
+                        Ordering::Relaxed,
                     );
-                    self.last_end_us.store(chunk_base_us.saturating_add(chunk_dur_us), Ordering::Relaxed);
+                    self.last_end_us.store(
+                        chunk_base_us.saturating_add(chunk_dur_us),
+                        Ordering::Relaxed,
+                    );
                     if ts_valid {
                         self.last_qpc_us.store(group_start_us, Ordering::Relaxed);
                     }
@@ -846,7 +904,10 @@ fn open_session(target_uid: &str, audio_tx: &SyncSender<AudioPacket>) -> Result<
     let excluded: Retained<NSArray<NSNumber>> = NSArray::from_slice(&[]);
     // SAFETY: CATapDescription 是有效的 Objective-C 类；空数组是合法的排除列表。
     let description: Retained<CATapDescription> = unsafe {
-        CATapDescription::initStereoGlobalTapButExcludeProcesses(CATapDescription::alloc(), &excluded)
+        CATapDescription::initStereoGlobalTapButExcludeProcesses(
+            CATapDescription::alloc(),
+            &excluded,
+        )
     };
     let uuid = NSUUID::UUID();
     // SAFETY: 以下 setter 均为 CATapDescription 的合法属性写入；只做私有 tap / 不静音，
@@ -877,7 +938,10 @@ fn open_session(target_uid: &str, audio_tx: &SyncSender<AudioPacket>) -> Result<
     let mut aggregate_id: AudioObjectID = 0;
     // SAFETY: 描述字典包含 Core Audio 规定的键值；输出槽位可写。
     let status = unsafe {
-        AudioHardwareCreateAggregateDevice(aggregate_description.as_opaque(), NonNull::from(&mut aggregate_id))
+        AudioHardwareCreateAggregateDevice(
+            aggregate_description.as_opaque(),
+            NonNull::from(&mut aggregate_id),
+        )
     };
     if status != 0 || aggregate_id == 0 {
         // SAFETY: tap 尚未被使用，直接销毁。
@@ -903,13 +967,23 @@ fn open_session(target_uid: &str, audio_tx: &SyncSender<AudioPacket>) -> Result<
         has_ioproc: false,
         started: false,
         ctx: ptr::null_mut(),
-        format: AudioFormat { sample_rate: 0, channels: 0, channel_mask: 0 },
+        format: AudioFormat {
+            sample_rate: 0,
+            channels: 0,
+            channel_mask: 0,
+        },
     };
 
     // 3) 读取 tap 输出格式（ASBD）。
-    let asbd: AudioStreamBasicDescription = match get_pod::<AudioStreamBasicDescription>(tap_id, global_addr(kAudioTapPropertyFormat)) {
+    let asbd: AudioStreamBasicDescription = match get_pod::<AudioStreamBasicDescription>(
+        tap_id,
+        global_addr(kAudioTapPropertyFormat),
+    ) {
         Ok(v) => v,
-        Err(st) => bail!("读取系统音频 Tap 的输出格式失败（OSStatus {}）。", os_status_text(st)),
+        Err(st) => bail!(
+            "读取系统音频 Tap 的输出格式失败（OSStatus {}）。",
+            os_status_text(st)
+        ),
     };
     let non_interleaved = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0;
     session.format = parse_tap_format(&asbd)?;
@@ -929,7 +1003,10 @@ fn open_session(target_uid: &str, audio_tx: &SyncSender<AudioPacket>) -> Result<
         )
     };
     if status != 0 {
-        bail!("在聚合音频设备上注册 IOProc 失败（OSStatus {}）。", os_status_text(status));
+        bail!(
+            "在聚合音频设备上注册 IOProc 失败（OSStatus {}）。",
+            os_status_text(status)
+        );
     }
     if io_proc_id.is_none() {
         bail!("在聚合音频设备上注册 IOProc 失败：Core Audio 返回了空回调。");
@@ -941,7 +1018,10 @@ fn open_session(target_uid: &str, audio_tx: &SyncSender<AudioPacket>) -> Result<
     // SAFETY: 设备与 IOProc 均有效且已注册。
     let status = unsafe { AudioDeviceStart(aggregate_id, io_proc_id) };
     if status != 0 {
-        bail!("启动聚合音频设备采集失败（OSStatus {}）。", os_status_text(status));
+        bail!(
+            "启动聚合音频设备采集失败（OSStatus {}）。",
+            os_status_text(status)
+        );
     }
     session.started = true;
     Ok(session)
@@ -971,7 +1051,11 @@ fn sleep_interruptible(stop: &AtomicBool, total: Duration) -> bool {
 }
 
 /// 监控已启动的采集会话，直到 stop、会话失效或需要重建（默认输出设备切换 / 设备断开）。
-fn monitor_session(session: &CaptureSession, stop: &AtomicBool, follow_default: bool) -> SessionEnd {
+fn monitor_session(
+    session: &CaptureSession,
+    stop: &AtomicBool,
+    follow_default: bool,
+) -> SessionEnd {
     let mut ticks_until_device_check = 0u32;
     loop {
         if stop.load(Ordering::Acquire) {
@@ -996,13 +1080,13 @@ fn monitor_session(session: &CaptureSession, stop: &AtomicBool, follow_default: 
             ticks_until_device_check = DEVICE_CHECK_TICKS;
             if follow_default {
                 // 跟随默认输出设备：默认设备 UID 变化时重建 tap/aggregate。
-                if let Ok(current_uid) = default_output_uid() {
-                    if current_uid != session.output_uid {
-                        return SessionEnd::Invalid(format!(
-                            "默认输出设备已切换（{} → {}），正在重建系统音频采集",
-                            session.output_uid, current_uid
-                        ));
-                    }
+                if let Ok(current_uid) = default_output_uid()
+                    && current_uid != session.output_uid
+                {
+                    return SessionEnd::Invalid(format!(
+                        "默认输出设备已切换（{} → {}），正在重建系统音频采集",
+                        session.output_uid, current_uid
+                    ));
                 }
             } else if !device_is_alive(session.source_device_id) {
                 return SessionEnd::Invalid(format!(
@@ -1135,11 +1219,22 @@ pub fn probe_default_device() -> Result<AudioFormat> {
     let id = default_output_device()
         .map_err(|st| anyhow!("读取默认输出设备失败（OSStatus {}）", os_status_text(st)))?;
     let rate: f64 = get_pod::<f64>(id, global_addr(kAudioDevicePropertyNominalSampleRate))
-        .map_err(|st| anyhow!("读取默认输出设备采样率失败（OSStatus {}）", os_status_text(st)))?;
+        .map_err(|st| {
+            anyhow!(
+                "读取默认输出设备采样率失败（OSStatus {}）",
+                os_status_text(st)
+            )
+        })?;
     if !rate.is_finite() || !(6000.0..=192_000.0).contains(&rate) {
         bail!("默认输出设备标称采样率不受支持：{rate} Hz。");
     }
-    let format = AudioFormat { sample_rate: rate.round() as u32, channels: 2, channel_mask: 0x3 };
-    format.validate().map_err(|e| anyhow!("默认输出格式无效：{e:#}"))?;
+    let format = AudioFormat {
+        sample_rate: rate.round() as u32,
+        channels: 2,
+        channel_mask: 0x3,
+    };
+    format
+        .validate()
+        .map_err(|e| anyhow!("默认输出格式无效：{e:#}"))?;
     Ok(format)
 }

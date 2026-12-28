@@ -770,8 +770,10 @@ fn linger_stepper_steps_100ms_rounds_and_clamps() {
     assert!(linger_disabled(60_000, 1) && !linger_disabled(60_000, -1));
     assert!(!linger_disabled(1000, -1) && !linger_disabled(1000, 1));
     // it is the per-region field, not the global appearance delay
-    let mut cfg = Config::default();
-    cfg.delay_ms = 250;
+    let cfg = Config {
+        delay_ms: 250,
+        ..Config::default()
+    };
     assert_eq!(cfg.regions.police.linger_ms, 1000);
     assert_eq!(cfg.delay_ms, 250);
 }
@@ -1064,8 +1066,10 @@ fn category_toggles_edit_enabled_kinds_canonically_and_keep_one_enabled() {
     assert!(!hit_by(&build_hits(&ed), "editor.category.police").disabled);
 
     // the pure helper mirrors the UI rule
-    let mut only_police = Config::default();
-    only_police.enabled_kinds = vec!["police".into()];
+    let only_police = Config {
+        enabled_kinds: vec!["police".into()],
+        ..Config::default()
+    };
     assert_eq!(toggled_kinds(&only_police, RegionKey::Police), None);
     assert_eq!(
         toggled_kinds(&only_police, RegionKey::Npc),

@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use super::Cli;
 use super::backend::{BackendConfig, BackendHandle};
 use super::main_window::{self, AppInit};
 use super::test_api::SharedGuiState;
-use super::Cli;
 use crate::config;
 use crate::resources;
 
@@ -41,8 +41,14 @@ pub fn resolve_paths(cli: &Cli) -> (PathBuf, PathBuf, PathBuf, Option<PathBuf>) 
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
     let app_dir = cli.app_dir.clone().unwrap_or_else(config::default_app_dir);
-    let config_path = cli.config.clone().unwrap_or_else(|| app_dir.join("config.json"));
-    let core_exe = cli.core.clone().unwrap_or_else(|| default_core_executable(&exe_dir));
+    let config_path = cli
+        .config
+        .clone()
+        .unwrap_or_else(|| app_dir.join("config.json"));
+    let core_exe = cli
+        .core
+        .clone()
+        .unwrap_or_else(|| default_core_executable(&exe_dir));
     (app_dir, config_path, core_exe, cli.manifest.clone())
 }
 
@@ -105,16 +111,20 @@ mod tests {
 
     #[test]
     fn default_core_executable_uses_sibling_or_bin_layout() {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!(
-            "veyrasub-app-core-{}-{nanos}",
-            std::process::id()
-        ));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base =
+            std::env::temp_dir().join(format!("veyrasub-app-core-{}-{nanos}", std::process::id()));
         let root = base.join("VeyraSub");
         fs::create_dir_all(root.join("bin")).unwrap();
 
         // Neither candidate exists: keep the historical sibling error path.
-        assert_eq!(default_core_executable(&root), root.join("veyrasub-core.exe"));
+        assert_eq!(
+            default_core_executable(&root),
+            root.join("veyrasub-core.exe")
+        );
 
         // Release layout: veyrasub.exe at the root, core under bin\.
         let bundled = root.join("bin").join("veyrasub-core.exe");

@@ -88,11 +88,21 @@ pub fn find_manifest(selection: &Path) -> Option<PathBuf> {
     [
         selection.join(".distribution").join(MANIFEST_NAME),
         selection.join(MANIFEST_NAME),
-        selection.join("data").join(".distribution").join(MANIFEST_NAME),
+        selection
+            .join("data")
+            .join(".distribution")
+            .join(MANIFEST_NAME),
         selection.join("data").join(MANIFEST_NAME),
-        selection.join("GameSub").join(".distribution").join(MANIFEST_NAME),
+        selection
+            .join("GameSub")
+            .join(".distribution")
+            .join(MANIFEST_NAME),
         selection.join("GameSub").join(MANIFEST_NAME),
-        selection.join("data").join("GameSub").join(".distribution").join(MANIFEST_NAME),
+        selection
+            .join("data")
+            .join("GameSub")
+            .join(".distribution")
+            .join(MANIFEST_NAME),
         selection.join("data").join("GameSub").join(MANIFEST_NAME),
     ]
     .into_iter()
@@ -126,7 +136,11 @@ pub fn inspect_dir(selection: &Path) -> Result<ResourceInfo, String> {
     let (filtered, _excluded, enabled) = manifest::filter_document(&document, &root)
         .map_err(|error| format!("识别资源清单无效：{}：{error:#}", manifest.display()))?;
     validate_enabled_files(&filtered, &manifest)?;
-    Ok(ResourceInfo { manifest, root, enabled })
+    Ok(ResourceInfo {
+        manifest,
+        root,
+        enabled,
+    })
 }
 
 /// Check every enabled resource row of the filtered document: `database`
@@ -157,7 +171,9 @@ fn validate_enabled_files(filtered: &Value, manifest: &Path) -> Result<(), Strin
             ));
         }
         for field in PATH_FIELDS {
-            let Some(value) = row.get(field) else { continue };
+            let Some(value) = row.get(field) else {
+                continue;
+            };
             if field == "config" && !value.is_string() {
                 // Inline engine configuration, not a path.
                 continue;
@@ -272,7 +288,10 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             static COUNTER: AtomicU32 = AtomicU32::new(0);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             let dir = std::env::temp_dir().join(format!(
                 "veyrasub-resources-{tag}-{}-{nanos}-{}",
                 std::process::id(),
@@ -336,7 +355,10 @@ mod tests {
 
     fn write_distribution_manifest(root: &Path, document: &Value) -> PathBuf {
         let manifest = root.join(".distribution").join("resources.json");
-        write(&manifest, serde_json::to_string_pretty(document).unwrap().as_bytes());
+        write(
+            &manifest,
+            serde_json::to_string_pretty(document).unwrap().as_bytes(),
+        );
         manifest
     }
 
@@ -373,7 +395,10 @@ mod tests {
         let flat_manifest = flat.join("resources.json");
         write(&flat_manifest, br#"{"version":1,"resources":[]}"#);
         assert_eq!(find_manifest(&flat), Some(absolute(&flat_manifest)));
-        assert_eq!(find_manifest(&flat_manifest), Some(absolute(&flat_manifest)));
+        assert_eq!(
+            find_manifest(&flat_manifest),
+            Some(absolute(&flat_manifest))
+        );
 
         // Non-manifest files and locations without a manifest yield None.
         let notes = app.join("notes.txt");
@@ -403,7 +428,10 @@ mod tests {
         let distributed = write_distribution_manifest(&game_sub, &radio_document());
         let distributed_abs = absolute(&distributed);
         assert_eq!(find_manifest(&game_sub), Some(distributed_abs.clone()));
-        assert_eq!(find_manifest(&app.join("data")), Some(distributed_abs.clone()));
+        assert_eq!(
+            find_manifest(&app.join("data")),
+            Some(distributed_abs.clone())
+        );
         assert_eq!(find_manifest(app), Some(distributed_abs));
     }
 
@@ -527,7 +555,10 @@ mod tests {
         assert!(error.contains(&empty.display().to_string()), "{error}");
 
         let invalid = temp.path().join("invalid");
-        write(&invalid.join(".distribution").join("resources.json"), b"{ not json");
+        write(
+            &invalid.join(".distribution").join("resources.json"),
+            b"{ not json",
+        );
         let error = inspect_dir(&invalid).unwrap_err();
         assert!(error.contains("JSON"), "{error}");
 
@@ -585,7 +616,9 @@ mod tests {
         write(&root.join("radio/subtitles.zh-Hans.sqlite"), b"payload");
         write(&root.join("radio/engine.json"), b"payload");
 
-        let database = absolute(&root.join("radio/tracks.sqlite")).to_string_lossy().into_owned();
+        let database = absolute(&root.join("radio/tracks.sqlite"))
+            .to_string_lossy()
+            .into_owned();
         let error = inspect_dir(root).unwrap_err();
         assert!(error.contains("radio"), "{error}");
         assert!(error.contains(&database), "{error}");
@@ -616,7 +649,9 @@ mod tests {
             write_distribution_manifest(&root, &json!({ "version": 1, "resources": [row] }));
 
             let error = inspect_dir(&root).unwrap_err();
-            let missing = absolute(&root.join(&relative)).to_string_lossy().into_owned();
+            let missing = absolute(&root.join(&relative))
+                .to_string_lossy()
+                .into_owned();
             assert!(error.contains("radio"), "field {field}: {error}");
             assert!(error.contains(*field), "field {field}: {error}");
             assert!(error.contains(&missing), "field {field}: {error}");
@@ -625,7 +660,10 @@ mod tests {
         // `subtitles` may be a single path string or an object of locale → path.
         for (tag, subtitles) in [
             ("string", json!("radio/missing-subtitles.sqlite")),
-            ("object", json!({ "zh-Hans": "radio/missing-subtitles.sqlite" })),
+            (
+                "object",
+                json!({ "zh-Hans": "radio/missing-subtitles.sqlite" }),
+            ),
         ] {
             let root = temp.path().join(format!("subtitles-{tag}"));
             write(&root.join("radio/tracks.sqlite"), b"db");
@@ -642,8 +680,9 @@ mod tests {
                 }),
             );
             let error = inspect_dir(&root).unwrap_err();
-            let missing =
-                absolute(&root.join("radio/missing-subtitles.sqlite")).to_string_lossy().into_owned();
+            let missing = absolute(&root.join("radio/missing-subtitles.sqlite"))
+                .to_string_lossy()
+                .into_owned();
             assert!(error.contains("radio"), "{tag}: {error}");
             assert!(error.contains("subtitles"), "{tag}: {error}");
             assert!(error.contains(&missing), "{tag}: {error}");
@@ -686,21 +725,39 @@ mod tests {
         // A flat legacy manifest in data/GameSub is compatible too.
         let flat_app = temp.path().join("flat-app");
         let flat_legacy = flat_app.join("data").join("GameSub");
-        write(&flat_legacy.join("resources.json"), &serde_json::to_vec(&radio_document()).unwrap());
+        write(
+            &flat_legacy.join("resources.json"),
+            &serde_json::to_vec(&radio_document()).unwrap(),
+        );
         write_radio_payload(&flat_legacy);
-        assert_eq!(resolve_resource_root(&flat_app, ""), Some(absolute(&flat_legacy)));
+        assert_eq!(
+            resolve_resource_root(&flat_app, ""),
+            Some(absolute(&flat_legacy))
+        );
 
         // Once data/ has its own new-layout manifest it beats data/GameSub.
         let new_manifest = radio_fixture(&app.join("data"));
-        assert_eq!(resolve_resource_root(&app, ""), Some(absolute(&app.join("data"))));
-        assert_eq!(resolve_resource_root(&app, "data"), Some(absolute(&app.join("data"))));
-        assert_eq!(find_manifest(&app.join("data")), Some(absolute(&new_manifest)));
+        assert_eq!(
+            resolve_resource_root(&app, ""),
+            Some(absolute(&app.join("data")))
+        );
+        assert_eq!(
+            resolve_resource_root(&app, "data"),
+            Some(absolute(&app.join("data")))
+        );
+        assert_eq!(
+            find_manifest(&app.join("data")),
+            Some(absolute(&new_manifest))
+        );
         assert_eq!(find_manifest(&app), Some(absolute(&new_manifest)));
 
         // Relative configuration resolves against app_dir, not the process cwd.
         let custom = app.join("custom");
         radio_fixture(&custom);
-        assert_eq!(resolve_resource_root(&app, "custom"), Some(absolute(&custom)));
+        assert_eq!(
+            resolve_resource_root(&app, "custom"),
+            Some(absolute(&custom))
+        );
         assert_eq!(
             resolve_resource_root(&app, &custom.to_string_lossy()),
             Some(absolute(&custom))
@@ -723,7 +780,10 @@ mod tests {
         let other = app.join("other");
         assert_eq!(config_value_for_root(&app, &other), other.to_string_lossy());
         let legacy = data_root.join("GameSub");
-        assert_eq!(config_value_for_root(&app, &legacy), legacy.to_string_lossy());
+        assert_eq!(
+            config_value_for_root(&app, &legacy),
+            legacy.to_string_lossy()
+        );
     }
 
     #[test]

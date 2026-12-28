@@ -5,30 +5,30 @@
 
 use crate::anyhow;
 use crate::config::{
-    CaptionMode, Config, RegionConfig, RegionKey, DEFAULT_BACKGROUND_COLOR, DEFAULT_BACKGROUND_OPACITY,
-    DEFAULT_SHADOW_BLUR, DEFAULT_SHADOW_COLOR, DEFAULT_SHADOW_OFFSET_X, DEFAULT_SHADOW_OFFSET_Y,
-    DEFAULT_SHADOW_OPACITY,
+    CaptionMode, Config, DEFAULT_BACKGROUND_COLOR, DEFAULT_BACKGROUND_OPACITY, DEFAULT_SHADOW_BLUR,
+    DEFAULT_SHADOW_COLOR, DEFAULT_SHADOW_OFFSET_X, DEFAULT_SHADOW_OFFSET_Y, DEFAULT_SHADOW_OPACITY,
+    RegionConfig, RegionKey,
 };
 use crate::error::{Context, Result};
 use crate::font::load_font_collection;
-use crate::music::{focus_slot, LyricFrame};
+use crate::music::{LyricFrame, focus_slot};
 use crate::protocol::{CaptionEvent, MusicCue, MusicState};
 mod surface;
-use surface::{Surface, SurfaceCache};
 use std::mem::size_of;
 use std::path::Path;
-use windows::core::{w, HSTRING, PCWSTR};
+use surface::{Surface, SurfaceCache};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -36,27 +36,25 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_LINE_SPACING_METHOD_UNIFORM,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection,
-    IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
+    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-    GetMonitorInfoW, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-    SelectObject,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW,
+    HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW, HTTRANSPARENT,
-    HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostQuitMessage, RegisterClassExW,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SW_HIDE, SetWindowPos,
-    ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE,
-    WM_NCHITTEST, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, HTTRANSPARENT, HWND_TOPMOST,
+    IDC_ARROW, LoadCursorW, MA_NOACTIVATE, PostQuitMessage, RegisterClassExW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WM_DESTROY, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+use windows::core::{HSTRING, PCWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 const CLASS_NAME: &str = "VeyraSubOverlayClass";
@@ -76,17 +74,33 @@ pub fn compose_caption(event: &CaptionEvent, mode: CaptionMode) -> Option<Captio
     match mode {
         CaptionMode::ZhOnly => {
             if translated {
-                Some(CaptionContent { label, main: event.translation.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.translation.clone(),
+                    secondary: None,
+                })
             } else {
                 None
             }
         }
-        CaptionMode::SourceOnly => Some(CaptionContent { label, main: event.source.clone(), secondary: None }),
+        CaptionMode::SourceOnly => Some(CaptionContent {
+            label,
+            main: event.source.clone(),
+            secondary: None,
+        }),
         CaptionMode::ZhPriority => {
             if translated {
-                Some(CaptionContent { label, main: event.translation.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.translation.clone(),
+                    secondary: None,
+                })
             } else {
-                Some(CaptionContent { label, main: event.source.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.source.clone(),
+                    secondary: None,
+                })
             }
         }
         CaptionMode::Bilingual => {
@@ -96,9 +110,17 @@ pub fn compose_caption(event: &CaptionEvent, mode: CaptionMode) -> Option<Captio
                 } else {
                     Some(event.source.clone())
                 };
-                Some(CaptionContent { label, main: event.translation.clone(), secondary })
+                Some(CaptionContent {
+                    label,
+                    main: event.translation.clone(),
+                    secondary,
+                })
             } else {
-                Some(CaptionContent { label, main: event.source.clone(), secondary: None })
+                Some(CaptionContent {
+                    label,
+                    main: event.source.clone(),
+                    secondary: None,
+                })
             }
         }
     }
@@ -152,7 +174,11 @@ pub fn compose_lyric(cue: &MusicCue, mode: CaptionMode) -> Option<LyricLines> {
 /// Placeholder shown by the music region when no lyric line survives the
 /// current display mode. `None` means at least one cue can be rendered.
 pub fn music_placeholder(music: &MusicState, mode: CaptionMode) -> Option<&'static str> {
-    if music.cues.iter().any(|cue| compose_lyric(cue, mode).is_some()) {
+    if music
+        .cues
+        .iter()
+        .any(|cue| compose_lyric(cue, mode).is_some())
+    {
         return None;
     }
     if music.instrumental || music.cues.is_empty() {
@@ -168,12 +194,21 @@ pub fn music_placeholder(music: &MusicState, mode: CaptionMode) -> Option<&'stat
 pub fn region_rect_px(region: &RegionConfig, work: &RECT, scale: f32) -> (i32, i32, i32, i32) {
     let work_w = (work.right - work.left).max(1) as f32;
     let work_h = (work.bottom - work.top).max(1) as f32;
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     let w = (region.width * scale).round().clamp(1.0, work_w);
     let h = (region.height * scale).round().clamp(1.0, work_h);
     let x = (region.x * scale).round().clamp(0.0, (work_w - w).max(0.0));
     let y = (region.y * scale).round().clamp(0.0, (work_h - h).max(0.0));
-    (work.left + x as i32, work.top + y as i32, w as i32, h as i32)
+    (
+        work.left + x as i32,
+        work.top + y as i32,
+        w as i32,
+        h as i32,
+    )
 }
 
 fn parse_hex_color(hex: &str) -> Option<(f32, f32, f32)> {
@@ -192,15 +227,28 @@ fn region_rgb(region: &RegionConfig) -> (f32, f32, f32) {
 }
 
 fn color(rgb: (f32, f32, f32), alpha: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { r: rgb.0, g: rgb.1, b: rgb.2, a: alpha.clamp(0.0, 1.0) }
+    D2D1_COLOR_F {
+        r: rgb.0,
+        g: rgb.1,
+        b: rgb.2,
+        a: alpha.clamp(0.0, 1.0),
+    }
 }
 
 fn clamp_unit(value: f32, default: f32) -> f32 {
-    if value.is_finite() { value.clamp(0.0, 1.0) } else { default }
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        default
+    }
 }
 
 fn clamp_range(value: f32, default: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() { value.clamp(min, max) } else { default }
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        default
+    }
 }
 
 /// Card fill derived from the region style: RGB from `background_color`
@@ -209,7 +257,10 @@ fn clamp_range(value: f32, default: f32, min: f32, max: f32) -> f32 {
 pub fn card_background_color(rc: &RegionConfig) -> D2D1_COLOR_F {
     let fallback = parse_hex_color(DEFAULT_BACKGROUND_COLOR).unwrap_or((0.0, 0.0, 0.0));
     let rgb = parse_hex_color(&rc.background_color).unwrap_or(fallback);
-    color(rgb, clamp_unit(rc.background_opacity, DEFAULT_BACKGROUND_OPACITY))
+    color(
+        rgb,
+        clamp_unit(rc.background_opacity, DEFAULT_BACKGROUND_OPACITY),
+    )
 }
 
 /// RGB of the text shadow: parsed from `shadow_color`, an invalid colour
@@ -269,7 +320,11 @@ pub fn shadow_samples(rc: &RegionConfig) -> Vec<ShadowSample> {
     let alpha_for = |weight: f32| 1.0 - (1.0 - opacity).powf(weight / total_weight);
 
     let mut samples = Vec::with_capacity(ring_count + 1);
-    samples.push(ShadowSample { dx: ox, dy: oy, alpha: alpha_for(CENTRE_WEIGHT) });
+    samples.push(ShadowSample {
+        dx: ox,
+        dy: oy,
+        alpha: alpha_for(CENTRE_WEIGHT),
+    });
     let step = std::f32::consts::TAU / ring_count as f32;
     for i in 0..ring_count {
         let angle = step * i as f32;
@@ -297,7 +352,12 @@ impl TextShadow {
         let rgb = shadow_rgb(rc);
         let samples = shadow_samples(rc);
         let brush = (!samples.is_empty()).then(|| rt.shadow.clone());
-        Self { rgb, samples, scale, brush }
+        Self {
+            rgb,
+            samples,
+            scale,
+            brush,
+        }
     }
 
     /// Draw the shadow samples first, then the text itself at `(x, y)`.
@@ -345,11 +405,15 @@ impl TextShadow {
                 }
             }
             if opacity > 0.001 {
-                rt.DrawTextLayout(Vector2::new(x, y), layout, text_brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                rt.DrawTextLayout(
+                    Vector2::new(x, y),
+                    layout,
+                    text_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
             }
         }
     }
-
 }
 
 struct RegionWindow {
@@ -412,7 +476,11 @@ pub fn lyric_emphasis(slot: usize, focus: usize, progress: f32, rolling: bool) -
     if !rolling {
         return current;
     }
-    let next = if slot > 0 && slot - 1 == focus { 1.0 } else { 0.0 };
+    let next = if slot > 0 && slot - 1 == focus {
+        1.0
+    } else {
+        0.0
+    };
     current + (next - current) * progress.clamp(0.0, 1.0)
 }
 
@@ -431,7 +499,10 @@ pub fn lyric_slot_layout(
 ) -> (Vec<Option<LyricBox>>, Option<LyricBox>) {
     let mut out = vec![None; heights.len()];
     let focus_h = heights.get(focus).copied().flatten().unwrap_or(0.0);
-    let focus_box = LyricBox { top: center_y - focus_h / 2.0, bottom: center_y + focus_h / 2.0 };
+    let focus_box = LyricBox {
+        top: center_y - focus_h / 2.0,
+        bottom: center_y + focus_h / 2.0,
+    };
     if heights.get(focus).copied().flatten().is_some() {
         out[focus] = Some(focus_box);
     }
@@ -453,16 +524,19 @@ pub fn lyric_slot_layout(
             cursor_bottom = bottom;
         }
     }
-    if let Some(Some(hidden)) = out.last_mut() {
-        if hidden.top < lyrics_bottom {
-            let h = hidden.height();
-            hidden.top = lyrics_bottom + 1.0;
-            hidden.bottom = hidden.top + h;
-        }
+    if let Some(Some(hidden)) = out.last_mut()
+        && hidden.top < lyrics_bottom
+    {
+        let h = hidden.height();
+        hidden.top = lyrics_bottom + 1.0;
+        hidden.bottom = hidden.top + h;
     }
     let extra = extra_above.map(|h| {
         let bottom = cursor_top - gap;
-        LyricBox { top: bottom - h, bottom }
+        LyricBox {
+            top: bottom - h,
+            bottom,
+        }
     });
     (out, extra)
 }
@@ -482,7 +556,10 @@ impl LyricBlock {
 
     fn focus_height(&self) -> f32 {
         self.main.height
-            + self.secondary.as_ref().map_or(0.0, |sec| self.gap + sec.height)
+            + self
+                .secondary
+                .as_ref()
+                .map_or(0.0, |sec| self.gap + sec.height)
     }
 }
 
@@ -571,17 +648,22 @@ pub fn lyric_adaptive_scale(
     let mut source = vec![None; visible];
     let mut dest = vec![None; visible];
     let focus_height = |has_secondary: bool| {
-        main_line_h + if has_secondary { pair_gap + sec_line_h } else { 0.0 }
+        main_line_h
+            + if has_secondary {
+                pair_gap + sec_line_h
+            } else {
+                0.0
+            }
     };
     let neighbor_height = main_line_h * NEIGHBOR_SCALE;
-    let mut has_secondary = |slot: usize| -> Option<bool> {
+    let has_secondary = |slot: usize| -> Option<bool> {
         let cue = slots.get(slot)?.as_ref()?;
         let lines = compose_lyric(cue, mode)?;
         Some(lines.secondary.is_some())
     };
-    for slot in 0..visible {
+    for (slot, dst) in source.iter_mut().enumerate().take(visible) {
         if let Some(secondary) = has_secondary(slot) {
-            source[slot] = Some(if slot == focus {
+            *dst = Some(if slot == focus {
                 focus_height(secondary)
             } else {
                 neighbor_height
@@ -641,13 +723,17 @@ impl Overlay {
             let atom = RegisterClassExW(&wc);
             if atom == 0 {
                 let err = windows::core::Error::from_thread();
-                if err.code() != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+                if err.code() != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.to_hresult()
+                {
                     return Err(anyhow!("RegisterClassExW: {err}"));
                 }
             }
 
-            let ex_style =
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            let ex_style = WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE;
             let mut windows = Vec::with_capacity(RegionKey::ALL.len());
             for key in RegionKey::ALL {
                 let title = HSTRING::from(key.window_title());
@@ -666,7 +752,12 @@ impl Overlay {
                     None,
                 )
                 .with_context(|| format!("CreateWindowExW 创建字幕窗口失败（{}）", key.key()))?;
-                windows.push(RegionWindow { surface: SurfaceCache::default(), hwnd, shown: false, last_rect: (0, 0, 0, 0) });
+                windows.push(RegionWindow {
+                    surface: SurfaceCache::default(),
+                    hwnd,
+                    shown: false,
+                    last_rect: (0, 0, 0, 0),
+                });
             }
 
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
@@ -678,12 +769,14 @@ impl Overlay {
             let mut font_family = "Microsoft YaHei UI".to_string();
             let mut font_is_bundled = false;
             if font_path.is_file() {
-                match load_font_collection(&dwrite, &font_path.to_path_buf()) {
+                match load_font_collection(&dwrite, font_path) {
                     Ok(collection) => {
                         let mut index = 0u32;
                         let mut exists = windows::core::BOOL(0);
                         let family_w = wide("Noto Sans SC");
-                        if collection.FindFamilyName(PCWSTR(family_w.as_ptr()), &mut index, &mut exists).is_ok()
+                        if collection
+                            .FindFamilyName(PCWSTR(family_w.as_ptr()), &mut index, &mut exists)
+                            .is_ok()
                             && exists.as_bool()
                         {
                             font_family = "Noto Sans SC".to_string();
@@ -692,7 +785,9 @@ impl Overlay {
                         }
                     }
                     Err(err) => {
-                        crate::log_line(&format!("bundled font collection failed, using system font: {err}"));
+                        crate::log_line(&format!(
+                            "bundled font collection failed, using system font: {err}"
+                        ));
                     }
                 }
             }
@@ -714,13 +809,25 @@ impl Overlay {
     }
 
     pub fn font_description(&self) -> String {
-        format!("{}（{}）", self.font_family, if self.font_is_bundled { "内置字体" } else { "系统回退" })
+        format!(
+            "{}（{}）",
+            self.font_family,
+            if self.font_is_bundled {
+                "内置字体"
+            } else {
+                "系统回退"
+            }
+        )
     }
 
     /// Logical (96-DPI) size of the primary monitor work area, exposed to the
     /// state API as `work_area`.
     pub fn work_area_logical(&self) -> (u32, u32) {
-        let scale = if self.dpi_scale > 0.0 { self.dpi_scale } else { 1.0 };
+        let scale = if self.dpi_scale > 0.0 {
+            self.dpi_scale
+        } else {
+            1.0
+        };
         let w = ((self.work_area.right - self.work_area.left) as f32 / scale).round();
         let h = ((self.work_area.bottom - self.work_area.top) as f32 / scale).round();
         (w.max(1.0) as u32, h.max(1.0) as u32)
@@ -763,7 +870,9 @@ impl Overlay {
             };
             match result {
                 Ok(()) => win.last_rect = rect,
-                Err(err) => crate::log_line(&format!("定位隐藏字幕窗口失败（{}）：{err}", key.key())),
+                Err(err) => {
+                    crate::log_line(&format!("定位隐藏字幕窗口失败（{}）：{err}", key.key()))
+                }
             }
         }
     }
@@ -780,7 +889,13 @@ impl Overlay {
     }
 
     /// Render a caption card (talk / npc / music-fallback) into one region.
-    pub fn render_caption(&mut self, region: RegionKey, content: &CaptionContent, cfg: &Config, alpha: f32) -> Result<()> {
+    pub fn render_caption(
+        &mut self,
+        region: RegionKey,
+        content: &CaptionContent,
+        cfg: &Config,
+        alpha: f32,
+    ) -> Result<()> {
         if alpha <= 0.0 {
             self.hide_region(region);
             return Ok(());
@@ -791,13 +906,21 @@ impl Overlay {
         self.prepare_window(index, rect)?;
         let win = &self.windows[index];
         let stacked = region == RegionKey::Police && content.main.contains('\n');
-        self.paint_surface(win, alpha, |rt, w, h| self.draw_caption(rt, w, h, content, &rc, stacked))
+        self.paint_surface(win, alpha, |rt, w, h| {
+            self.draw_caption(rt, w, h, content, &rc, stacked)
+        })
     }
 
     /// Render the rolling lyrics view into the music region. The queue and
     /// roll progress come from `MusicController::lyric_frame`; `cfg` supplies
     /// the visible line count (`regions.music.lyric_lines`).
-    pub fn render_music(&mut self, music: &MusicState, frame: &LyricFrame<'_>, cfg: &Config, alpha: f32) -> Result<()> {
+    pub fn render_music(
+        &mut self,
+        music: &MusicState,
+        frame: &LyricFrame<'_>,
+        cfg: &Config,
+        alpha: f32,
+    ) -> Result<()> {
         if alpha <= 0.0 {
             self.hide_region(RegionKey::Music);
             return Ok(());
@@ -807,7 +930,9 @@ impl Overlay {
         let index = RegionKey::Music.index();
         self.prepare_window(index, rect)?;
         let win = &self.windows[index];
-        self.paint_surface(win, alpha, |rt, w, h| self.draw_music(rt, w, h, music, frame, cfg.mode, &rc))
+        self.paint_surface(win, alpha, |rt, w, h| {
+            self.draw_music(rt, w, h, music, frame, cfg.mode, &rc)
+        })
     }
 
     fn prepare_window(&mut self, index: usize, rect: (i32, i32, i32, i32)) -> Result<()> {
@@ -873,12 +998,18 @@ impl Overlay {
             let fmt = self.make_format(
                 size,
                 weight,
-                if centered { DWRITE_TEXT_ALIGNMENT_CENTER } else { DWRITE_TEXT_ALIGNMENT_LEADING },
+                if centered {
+                    DWRITE_TEXT_ALIGNMENT_CENTER
+                } else {
+                    DWRITE_TEXT_ALIGNMENT_LEADING
+                },
             )?;
             let line_height = (size * 1.34).max(1.0);
             fmt.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line_height, size * 1.04)?;
             let units = wide(text);
-            let layout = self.dwrite.CreateTextLayout(&units, &fmt, max_width, max_height)?;
+            let layout = self
+                .dwrite
+                .CreateTextLayout(&units, &fmt, max_width, max_height)?;
             let ellipsis = self.dwrite.CreateEllipsisTrimmingSign(&fmt)?;
             let trimming = DWRITE_TRIMMING {
                 granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -888,7 +1019,11 @@ impl Overlay {
             layout.SetTrimming(&trimming, &ellipsis)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
-            let built = BuiltLayout { layout, width: metrics.width, height: metrics.height.min(max_height) };
+            let built = BuiltLayout {
+                layout,
+                width: metrics.width,
+                height: metrics.height.min(max_height),
+            };
             self.layouts.insert(text, style, built.clone());
             Ok(built)
         }
@@ -896,7 +1031,9 @@ impl Overlay {
 
     pub fn present_fade(&self, region: RegionKey, alpha: f32) -> Option<Result<()>> {
         let win = &self.windows[region.index()];
-        win.surface.fade((win.last_rect.2, win.last_rect.3), |s| s.present(win, alpha))
+        win.surface.fade((win.last_rect.2, win.last_rect.3), |s| {
+            s.present(win, alpha)
+        })
     }
 
     fn paint_surface<F>(&self, win: &RegionWindow, alpha: f32, draw: F) -> Result<()>
@@ -904,7 +1041,10 @@ impl Overlay {
         F: FnOnce(&Surface, f32, f32) -> Result<()>,
     {
         let (_, _, width, height) = win.last_rect;
-        win.surface.paint(&self.d2d, (width.max(1), height.max(1)), draw, |s| s.present(win, alpha))
+        win.surface
+            .paint(&self.d2d, (width.max(1), height.max(1)), draw, |s| {
+                s.present(win, alpha)
+            })
     }
 
     fn draw_card_background(
@@ -916,19 +1056,29 @@ impl Overlay {
         rc: &RegionConfig,
     ) -> Result<()> {
         unsafe {
-        let radius = (18.0 * scale).min(w / 2.0).min(h / 2.0);
-        let card = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        // Region style: background_color + background_opacity (was a fixed
-        // near-black 0.76 before 0.3.0). The faint white border is unchanged.
-        let bg = rt.ink(card_background_color(rc));
-        rt.FillRoundedRectangle(&card, bg);
-        let border = rt.ink(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 });
-        rt.DrawRoundedRectangle(&card, border, 1.0 * scale, None);
-        Ok(())
+            let radius = (18.0 * scale).min(w / 2.0).min(h / 2.0);
+            let card = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: w,
+                    bottom: h,
+                },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            // Region style: background_color + background_opacity (was a fixed
+            // near-black 0.76 before 0.3.0). The faint white border is unchanged.
+            let bg = rt.ink(card_background_color(rc));
+            rt.FillRoundedRectangle(&card, bg);
+            let border = rt.ink(D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.10,
+            });
+            rt.DrawRoundedRectangle(&card, border, 1.0 * scale, None);
+            Ok(())
         }
     }
 
@@ -942,124 +1092,145 @@ impl Overlay {
         stacked: bool,
     ) -> Result<()> {
         unsafe {
-        let scale = self.dpi_scale;
-        let rgb = region_rgb(rc);
-        self.draw_card_background(rt, w, h, scale, rc)?;
-        let shadow = TextShadow::for_region(rt, rc, scale);
+            let scale = self.dpi_scale;
+            let rgb = region_rgb(rc);
+            self.draw_card_background(rt, w, h, scale, rc)?;
+            let shadow = TextShadow::for_region(rt, rc, scale);
 
-        let pad_x = (30.0 * scale).min(w * 0.10).max(4.0);
-        let pad_y = (17.0 * scale).min(h * 0.09).max(3.0);
-        let text_w = (w - 2.0 * pad_x).max(40.0);
-        let label_size = (13.0 * scale).max(9.0);
-        let label_line = label_size * 1.45;
-        let gap_label = 7.0 * scale;
-        let gap_text = 9.0 * scale;
-        let pill_h = label_line + 2.0 * scale;
-        let pill_w = {
-            let label_layout = self.build_layout(content.label, label_size, DWRITE_FONT_WEIGHT_SEMI_BOLD, text_w, label_line + 2.0, false)?;
-            let width = label_layout.width + 18.0 * scale;
-            // Accent label pill, tinted with the region colour.
-            let pill = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: pad_x,
-                    top: pad_y,
-                    right: pad_x + width,
-                    bottom: pad_y + pill_h,
-                },
-                radiusX: pill_h / 2.0,
-                radiusY: pill_h / 2.0,
+            let pad_x = (30.0 * scale).min(w * 0.10).max(4.0);
+            let pad_y = (17.0 * scale).min(h * 0.09).max(3.0);
+            let text_w = (w - 2.0 * pad_x).max(40.0);
+            let label_size = (13.0 * scale).max(9.0);
+            let label_line = label_size * 1.45;
+            let gap_label = 7.0 * scale;
+            let gap_text = 9.0 * scale;
+            let pill_h = label_line + 2.0 * scale;
+            let pill_w = {
+                let label_layout = self.build_layout(
+                    content.label,
+                    label_size,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    text_w,
+                    label_line + 2.0,
+                    false,
+                )?;
+                let width = label_layout.width + 18.0 * scale;
+                // Accent label pill, tinted with the region colour.
+                let pill = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: pad_x,
+                        top: pad_y,
+                        right: pad_x + width,
+                        bottom: pad_y + pill_h,
+                    },
+                    radiusX: pill_h / 2.0,
+                    radiusY: pill_h / 2.0,
+                };
+                let pill_brush = rt.ink(color(rgb, 0.17));
+                rt.FillRoundedRectangle(&pill, pill_brush);
+                let accent_brush = rt.ink(color(rgb, 1.0));
+                shadow.draw(
+                    rt,
+                    &label_layout.layout,
+                    pad_x + 9.0 * scale,
+                    pad_y + 1.0 * scale,
+                    accent_brush,
+                );
+                width
             };
-            let pill_brush = rt.ink(color(rgb, 0.17));
-            rt.FillRoundedRectangle(&pill, pill_brush);
-            let accent_brush = rt.ink(color(rgb, 1.0));
-            shadow.draw(rt, &label_layout.layout, pad_x + 9.0 * scale, pad_y + 1.0 * scale, accent_brush);
-            width
-        };
-        let _ = pill_w;
+            let _ = pill_w;
 
-        // Build main/secondary layouts and shrink until they fit the region.
-        // Strategy mirrors the old single-window card: secondary lines 2 -> 1
-        // -> drop, main lines 3 -> 2 -> 1, then a bounded font shrink.
-        let mut main_lines = 3u32;
-        let mut sec_lines = 2u32;
-        let mut allow_sec = content.secondary.is_some();
-        let mut fit = 1.0f32;
-        let mut main_size;
-        let mut sec_size;
-        let mut main_layout;
-        let mut secondary_layout;
-        loop {
-            main_size = (rc.font_size * scale * fit).max(8.0);
-            sec_size = (main_size * 0.72).max(8.0 * scale);
-            let main_line_h = main_size * 1.34;
-            let sec_line_h = sec_size * 1.34;
-            main_layout = self.build_layout(
-                &content.main,
-                main_size,
-                DWRITE_FONT_WEIGHT_BOLD,
-                text_w,
-                if stacked { h + main_line_h } else { main_line_h * main_lines as f32 + 2.0 },
-                true,
-            )?;
-            secondary_layout = if allow_sec {
-                match &content.secondary {
-                    Some(text) => Some(self.build_layout(
-                        text,
-                        sec_size,
-                        DWRITE_FONT_WEIGHT_NORMAL,
-                        text_w,
-                        if stacked { h + sec_line_h } else { sec_line_h * sec_lines as f32 + 2.0 },
-                        true,
-                    )?),
-                    None => None,
+            // Build main/secondary layouts and shrink until they fit the region.
+            // Strategy mirrors the old single-window card: secondary lines 2 -> 1
+            // -> drop, main lines 3 -> 2 -> 1, then a bounded font shrink.
+            let mut main_lines = 3u32;
+            let mut sec_lines = 2u32;
+            let mut allow_sec = content.secondary.is_some();
+            let mut fit = 1.0f32;
+            let mut main_size;
+            let mut sec_size;
+            let mut main_layout;
+            let mut secondary_layout;
+            loop {
+                main_size = (rc.font_size * scale * fit).max(8.0);
+                sec_size = (main_size * 0.72).max(8.0 * scale);
+                let main_line_h = main_size * 1.34;
+                let sec_line_h = sec_size * 1.34;
+                main_layout = self.build_layout(
+                    &content.main,
+                    main_size,
+                    DWRITE_FONT_WEIGHT_BOLD,
+                    text_w,
+                    if stacked {
+                        h + main_line_h
+                    } else {
+                        main_line_h * main_lines as f32 + 2.0
+                    },
+                    true,
+                )?;
+                secondary_layout = if allow_sec {
+                    match &content.secondary {
+                        Some(text) => Some(self.build_layout(
+                            text,
+                            sec_size,
+                            DWRITE_FONT_WEIGHT_NORMAL,
+                            text_w,
+                            if stacked {
+                                h + sec_line_h
+                            } else {
+                                sec_line_h * sec_lines as f32 + 2.0
+                            },
+                            true,
+                        )?),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                let main_h = main_layout.height;
+                let sec_h = secondary_layout.as_ref().map(|s| s.height);
+                let needed = pad_y * 2.0
+                    + pill_h
+                    + gap_label
+                    + main_h
+                    + sec_h.map_or(0.0, |sh| gap_text + sh);
+                if stacked {
+                    if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
+                        break;
+                    }
+                    continue;
                 }
-            } else {
-                None
-            };
-            let main_h = main_layout.height;
-            let sec_h = secondary_layout.as_ref().map(|s| s.height);
-            let needed = pad_y * 2.0
-                + pill_h
-                + gap_label
-                + main_h
-                + sec_h.map_or(0.0, |sh| gap_text + sh);
-            if stacked {
-                if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
+                if needed <= h || fit <= 0.56 {
                     break;
                 }
-                continue;
+                if secondary_layout.is_some() && sec_lines > 1 {
+                    sec_lines -= 1;
+                    continue;
+                }
+                if secondary_layout.is_some() {
+                    allow_sec = false;
+                    continue;
+                }
+                if main_lines > 1 {
+                    main_lines -= 1;
+                    continue;
+                }
+                fit = (fit - 0.08).max(0.55);
+                main_lines = 1;
+                sec_lines = 1;
+                allow_sec = content.secondary.is_some();
             }
-            if needed <= h || fit <= 0.56 {
-                break;
-            }
-            if secondary_layout.is_some() && sec_lines > 1 {
-                sec_lines -= 1;
-                continue;
-            }
-            if secondary_layout.is_some() {
-                allow_sec = false;
-                continue;
-            }
-            if main_lines > 1 {
-                main_lines -= 1;
-                continue;
-            }
-            fit = (fit - 0.08).max(0.55);
-            main_lines = 1;
-            sec_lines = 1;
-            allow_sec = content.secondary.is_some();
-        }
 
-        let main_h = main_layout.height;
-        let main_brush = rt.ink(color(rgb, 0.98));
-        let text_y = pad_y + pill_h + gap_label;
-        shadow.draw(rt, &main_layout.layout, pad_x, text_y, main_brush);
-        if let Some(sec) = &secondary_layout {
-            let sec_y = text_y + main_h + gap_text;
-            let sec_brush = rt.ink(color(rgb, 0.80));
-            shadow.draw(rt, &sec.layout, pad_x, sec_y, sec_brush);
-        }
-        Ok(())
+            let main_h = main_layout.height;
+            let main_brush = rt.ink(color(rgb, 0.98));
+            let text_y = pad_y + pill_h + gap_label;
+            shadow.draw(rt, &main_layout.layout, pad_x, text_y, main_brush);
+            if let Some(sec) = &secondary_layout {
+                let sec_y = text_y + main_h + gap_text;
+                let sec_brush = rt.ink(color(rgb, 0.80));
+                shadow.draw(rt, &sec.layout, pad_x, sec_y, sec_brush);
+            }
+            Ok(())
         }
     }
 
@@ -1112,7 +1283,11 @@ impl Overlay {
                 )?),
                 None => None,
             };
-            blocks.push(Some(LyricBlock { main, secondary, gap }));
+            blocks.push(Some(LyricBlock {
+                main,
+                secondary,
+                gap,
+            }));
         }
         Ok(blocks)
     }
@@ -1138,15 +1313,14 @@ impl Overlay {
         }
         let s = lyric_role_scale(e);
         let main_h = block.main.height * s;
-        let sec_state = block
-            .secondary
-            .as_ref()
-            .filter(|_| e > 0.001)
-            .map(|sec| {
-                let sec_scale = s * e;
-                (sec, sec_scale, sec.height * sec_scale, block.gap * e)
-            });
-        let content_h = main_h + sec_state.as_ref().map_or(0.0, |(_, _, sec_h, gap)| sec_h + gap);
+        let sec_state = block.secondary.as_ref().filter(|_| e > 0.001).map(|sec| {
+            let sec_scale = s * e;
+            (sec, sec_scale, sec.height * sec_scale, block.gap * e)
+        });
+        let content_h = main_h
+            + sec_state
+                .as_ref()
+                .map_or(0.0, |(_, _, sec_h, gap)| sec_h + gap);
         let content_top = rect.center_y() - content_h / 2.0;
         let col_cx = pad_x + text_w / 2.0;
         unsafe {
@@ -1170,7 +1344,10 @@ impl Overlay {
                 let sec_alpha = FOCUS_SECONDARY_ALPHA * e * fade;
                 if sec_alpha > 0.001 {
                     let secondary = highlight.and_then(|h| h.secondary);
-                    let sec_brush = rt.ink(color(rgb, sec_alpha * if secondary.is_some() { 0.6 } else { 1. }));
+                    let sec_brush = rt.ink(color(
+                        rgb,
+                        sec_alpha * if secondary.is_some() { 0.6 } else { 1. },
+                    ));
                     let sec_tx = col_cx - sec_scale * col_cx;
                     rt.SetTransform(&Matrix3x2 {
                         M11: sec_scale,
@@ -1211,200 +1388,251 @@ impl Overlay {
         rc: &RegionConfig,
     ) -> Result<()> {
         unsafe {
-        let scale = self.dpi_scale;
-        let rgb = region_rgb(rc);
-        self.draw_card_background(rt, w, h, scale, rc)?;
-        let shadow = TextShadow::for_region(rt, rc, scale);
+            let scale = self.dpi_scale;
+            let rgb = region_rgb(rc);
+            self.draw_card_background(rt, w, h, scale, rc)?;
+            let shadow = TextShadow::for_region(rt, rc, scale);
 
-        let pad_x = (30.0 * scale).min(w * 0.08).max(6.0);
-        let pad_y = (17.0 * scale).min(h * 0.08).max(4.0);
-        let text_w = (w - 2.0 * pad_x).max(40.0);
-        let label_size = (13.0 * scale).max(9.0);
-        let label_line = label_size * 1.45;
-        let label_layout = self.build_layout("音乐", label_size, DWRITE_FONT_WEIGHT_SEMI_BOLD, text_w, label_line + 2.0, false)?;
-        let pill_h = label_line + 2.0 * scale;
-        let pill_w = label_layout.width + 18.0 * scale;
-        let pill = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: pad_x, top: pad_y, right: pad_x + pill_w, bottom: pad_y + pill_h },
-            radiusX: pill_h / 2.0,
-            radiusY: pill_h / 2.0,
-        };
-        let pill_brush = rt.ink(color(rgb, 0.17));
-        rt.FillRoundedRectangle(&pill, pill_brush);
-        let accent_brush = rt.ink(color(rgb, 1.0));
-        shadow.draw(rt, &label_layout.layout, pad_x + 9.0 * scale, pad_y + 1.0 * scale, accent_brush);
+            let pad_x = (30.0 * scale).min(w * 0.08).max(6.0);
+            let pad_y = (17.0 * scale).min(h * 0.08).max(4.0);
+            let text_w = (w - 2.0 * pad_x).max(40.0);
+            let label_size = (13.0 * scale).max(9.0);
+            let label_line = label_size * 1.45;
+            let label_layout = self.build_layout(
+                "音乐",
+                label_size,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                text_w,
+                label_line + 2.0,
+                false,
+            )?;
+            let pill_h = label_line + 2.0 * scale;
+            let pill_w = label_layout.width + 18.0 * scale;
+            let pill = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: pad_x,
+                    top: pad_y,
+                    right: pad_x + pill_w,
+                    bottom: pad_y + pill_h,
+                },
+                radiusX: pill_h / 2.0,
+                radiusY: pill_h / 2.0,
+            };
+            let pill_brush = rt.ink(color(rgb, 0.17));
+            rt.FillRoundedRectangle(&pill, pill_brush);
+            let accent_brush = rt.ink(color(rgb, 1.0));
+            shadow.draw(
+                rt,
+                &label_layout.layout,
+                pad_x + 9.0 * scale,
+                pad_y + 1.0 * scale,
+                accent_brush,
+            );
 
-        // Minor title · artist line beside the pill.
-        let title = match (music.title.trim(), music.artist.trim()) {
-            ("", "") => String::new(),
-            (title, "") => title.to_string(),
-            ("", artist) => artist.to_string(),
-            (title, artist) => format!("{title} · {artist}"),
-        };
-        if !title.is_empty() {
-            let title_x = pad_x + pill_w + 10.0 * scale;
-            let title_w = (w - pad_x - title_x).max(10.0);
-            let title_layout = self.build_layout(&title, label_size, DWRITE_FONT_WEIGHT_NORMAL, title_w, label_line + 2.0, false)?;
-            let title_brush = rt.ink(color(rgb, 0.62));
-            shadow.draw(rt, &title_layout.layout, title_x, pad_y + 1.0 * scale, title_brush);
-        }
-
-        let main_fs = rc.font_size * scale;
-        let sec_fs = main_fs * 0.66;
-        let main_line_h = main_fs * 1.34;
-        let sec_line_h = sec_fs * 1.34;
-        let lyrics_top = pad_y + pill_h + 8.0 * scale;
-        let lyrics_bottom = h - pad_y;
-        let lyrics_center = (lyrics_top + lyrics_bottom) / 2.0;
-        let lyric_h = (lyrics_bottom - lyrics_top).max(1.0);
-
-        if let Some(message) = music_placeholder(music, mode) {
-            let size = (main_fs * 0.82).max(12.0);
-            let layout = self.build_layout(message, size, DWRITE_FONT_WEIGHT_NORMAL, text_w, size * 1.34 * 1.3, true)?;
-            let brush = rt.ink(color(rgb, 0.52));
-            let y = lyrics_center - layout.height / 2.0;
-            shadow.draw(rt, &layout.layout, pad_x, y, brush);
-            return Ok(());
-        }
-
-        // Visible entries = configured N; controller buffer includes one extra
-        // hidden slot, so total slots are N + 1.
-        let visible_lines = frame.slots.len().saturating_sub(1).max(1);
-        let focus = focus_slot(visible_lines);
-        let base_pair_gap = 4.0 * scale;
-        let any_secondary = frame.slots.iter().flatten().any(|cue| {
-            compose_lyric(cue, mode).is_some_and(|lines| lines.secondary.is_some())
-        });
-        let (main_max, sec_max) = if any_secondary {
-            (
-                (lyric_h * 0.68).max(main_line_h),
-                (lyric_h * 0.32 - base_pair_gap).max(sec_line_h),
-            )
-        } else {
-            (lyric_h.max(main_line_h), sec_line_h)
-        };
-        // A column that cannot fit N visible entries in the lyrics viewport
-        // shrinks its typography uniformly (down to the preview's 34% floor)
-        // instead of clipping the outer neighbours. The factor is computed
-        // from nominal role line heights (focused main + its translation when
-        // present, one line per neighbour), never from wrapped layout
-        // heights, so long lines that wrap keep the same font size. Both the
-        // resting source layout and the post-roll destination use this same
-        // factor, so starting/ending a scroll never changes font size.
-        let typography_scale = lyric_adaptive_scale(
-            frame.slots,
-            mode,
-            focus,
-            main_line_h,
-            sec_line_h,
-            base_pair_gap,
-            8.0 * scale,
-            lyrics_top,
-            lyrics_center,
-            lyrics_bottom,
-        );
-        let blocks = self.build_lyric_blocks(
-            frame.slots,
-            mode,
-            main_fs * typography_scale,
-            sec_fs * typography_scale,
-            text_w,
-            main_max,
-            sec_max,
-            base_pair_gap * typography_scale,
-        )?;
-
-        // Resting layout: all source slots. The hidden last slot is pushed
-        // below the viewport by `lyric_slot_layout`.
-        let role_gap = 8.0 * scale * typography_scale;
-        let mut source_heights = vec![None; blocks.len()];
-        for (slot, block) in blocks.iter().enumerate() {
-            if let Some(block) = block {
-                source_heights[slot] = Some(if slot == focus {
-                    block.focus_height()
-                } else {
-                    block.neighbor_height()
-                });
+            // Minor title · artist line beside the pill.
+            let title = match (music.title.trim(), music.artist.trim()) {
+                ("", "") => String::new(),
+                (title, "") => title.to_string(),
+                ("", artist) => artist.to_string(),
+                (title, artist) => format!("{title} · {artist}"),
+            };
+            if !title.is_empty() {
+                let title_x = pad_x + pill_w + 10.0 * scale;
+                let title_w = (w - pad_x - title_x).max(10.0);
+                let title_layout = self.build_layout(
+                    &title,
+                    label_size,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    title_w,
+                    label_line + 2.0,
+                    false,
+                )?;
+                let title_brush = rt.ink(color(rgb, 0.62));
+                shadow.draw(
+                    rt,
+                    &title_layout.layout,
+                    title_x,
+                    pad_y + 1.0 * scale,
+                    title_brush,
+                );
             }
-        }
-        let (source_boxes, _) = lyric_slot_layout(
-            &source_heights,
-            focus,
-            lyrics_center,
-            role_gap,
-            lyrics_bottom,
-            None,
-        );
 
-        // During a roll, source row s moves to destination slot s-1. The old
-        // top row exits one extra slot above. The appended bottom cue is only
-        // installed by the controller after the animation completes.
-        let (dest_boxes, exit_box) = if frame.rolling {
-            let mut dest_heights = vec![None; blocks.len()];
-            for s in 1..blocks.len() {
-                if let Some(block) = blocks[s].as_ref() {
-                    let dest_slot = s - 1;
-                    dest_heights[dest_slot] = Some(if dest_slot == focus {
+            let main_fs = rc.font_size * scale;
+            let sec_fs = main_fs * 0.66;
+            let main_line_h = main_fs * 1.34;
+            let sec_line_h = sec_fs * 1.34;
+            let lyrics_top = pad_y + pill_h + 8.0 * scale;
+            let lyrics_bottom = h - pad_y;
+            let lyrics_center = (lyrics_top + lyrics_bottom) / 2.0;
+            let lyric_h = (lyrics_bottom - lyrics_top).max(1.0);
+
+            if let Some(message) = music_placeholder(music, mode) {
+                let size = (main_fs * 0.82).max(12.0);
+                let layout = self.build_layout(
+                    message,
+                    size,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    text_w,
+                    size * 1.34 * 1.3,
+                    true,
+                )?;
+                let brush = rt.ink(color(rgb, 0.52));
+                let y = lyrics_center - layout.height / 2.0;
+                shadow.draw(rt, &layout.layout, pad_x, y, brush);
+                return Ok(());
+            }
+
+            // Visible entries = configured N; controller buffer includes one extra
+            // hidden slot, so total slots are N + 1.
+            let visible_lines = frame.slots.len().saturating_sub(1).max(1);
+            let focus = focus_slot(visible_lines);
+            let base_pair_gap = 4.0 * scale;
+            let any_secondary =
+                frame.slots.iter().flatten().any(|cue| {
+                    compose_lyric(cue, mode).is_some_and(|lines| lines.secondary.is_some())
+                });
+            let (main_max, sec_max) = if any_secondary {
+                (
+                    (lyric_h * 0.68).max(main_line_h),
+                    (lyric_h * 0.32 - base_pair_gap).max(sec_line_h),
+                )
+            } else {
+                (lyric_h.max(main_line_h), sec_line_h)
+            };
+            // A column that cannot fit N visible entries in the lyrics viewport
+            // shrinks its typography uniformly (down to the preview's 34% floor)
+            // instead of clipping the outer neighbours. The factor is computed
+            // from nominal role line heights (focused main + its translation when
+            // present, one line per neighbour), never from wrapped layout
+            // heights, so long lines that wrap keep the same font size. Both the
+            // resting source layout and the post-roll destination use this same
+            // factor, so starting/ending a scroll never changes font size.
+            let typography_scale = lyric_adaptive_scale(
+                frame.slots,
+                mode,
+                focus,
+                main_line_h,
+                sec_line_h,
+                base_pair_gap,
+                8.0 * scale,
+                lyrics_top,
+                lyrics_center,
+                lyrics_bottom,
+            );
+            let blocks = self.build_lyric_blocks(
+                frame.slots,
+                mode,
+                main_fs * typography_scale,
+                sec_fs * typography_scale,
+                text_w,
+                main_max,
+                sec_max,
+                base_pair_gap * typography_scale,
+            )?;
+
+            // Resting layout: all source slots. The hidden last slot is pushed
+            // below the viewport by `lyric_slot_layout`.
+            let role_gap = 8.0 * scale * typography_scale;
+            let mut source_heights = vec![None; blocks.len()];
+            for (slot, block) in blocks.iter().enumerate() {
+                if let Some(block) = block {
+                    source_heights[slot] = Some(if slot == focus {
                         block.focus_height()
                     } else {
                         block.neighbor_height()
                     });
                 }
             }
-            let exit_h = blocks.get(0).and_then(|b| b.as_ref()).map(LyricBlock::neighbor_height);
-            let (boxes, extra) = lyric_slot_layout(
-                &dest_heights,
+            let (source_boxes, _) = lyric_slot_layout(
+                &source_heights,
                 focus,
                 lyrics_center,
                 role_gap,
                 lyrics_bottom,
-                exit_h,
+                None,
             );
-            (boxes, extra)
-        } else {
-            (Vec::new(), None)
-        };
 
-        let progress = frame.progress.clamp(0.0, 1.0);
-        let viewport = D2D_RECT_F { left: 0.0, top: lyrics_top, right: w, bottom: lyrics_bottom };
-        rt.PushAxisAlignedClip(&viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        for (slot, block) in blocks.iter().enumerate() {
-            let Some(block) = block else { continue };
-            let (rect, emphasis, exit_fade) = if frame.rolling {
-                let Some(src) = source_boxes.get(slot).copied().flatten() else { continue };
-                let dst = if slot == 0 {
-                    exit_box
-                } else {
-                    dest_boxes.get(slot - 1).copied().flatten()
-                };
-                let Some(dst) = dst else { continue };
-                (
-                    src.lerp(dst, progress),
-                    lyric_emphasis(slot, focus, progress, true),
-                    if slot == 0 { 1.0 - progress } else { 1.0 },
-                )
+            // During a roll, source row s moves to destination slot s-1. The old
+            // top row exits one extra slot above. The appended bottom cue is only
+            // installed by the controller after the animation completes.
+            let (dest_boxes, exit_box) = if frame.rolling {
+                let mut dest_heights = vec![None; blocks.len()];
+                for (s, block) in blocks.iter().enumerate().skip(1) {
+                    if let Some(block) = block.as_ref() {
+                        let dest_slot = s - 1;
+                        dest_heights[dest_slot] = Some(if dest_slot == focus {
+                            block.focus_height()
+                        } else {
+                            block.neighbor_height()
+                        });
+                    }
+                }
+                let exit_h = blocks
+                    .first()
+                    .and_then(|b| b.as_ref())
+                    .map(LyricBlock::neighbor_height);
+                let (boxes, extra) = lyric_slot_layout(
+                    &dest_heights,
+                    focus,
+                    lyrics_center,
+                    role_gap,
+                    lyrics_bottom,
+                    exit_h,
+                );
+                (boxes, extra)
             } else {
-                let Some(rect) = source_boxes.get(slot).copied().flatten() else { continue };
-                (rect, lyric_emphasis(slot, focus, 0.0, false), 1.0)
+                (Vec::new(), None)
             };
-            if rect.top >= lyrics_bottom || rect.bottom <= lyrics_top {
-                continue;
+
+            let progress = frame.progress.clamp(0.0, 1.0);
+            let viewport = D2D_RECT_F {
+                left: 0.0,
+                top: lyrics_top,
+                right: w,
+                bottom: lyrics_bottom,
+            };
+            rt.PushAxisAlignedClip(&viewport, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            for (slot, block) in blocks.iter().enumerate() {
+                let Some(block) = block else { continue };
+                let (rect, emphasis, exit_fade) = if frame.rolling {
+                    let Some(src) = source_boxes.get(slot).copied().flatten() else {
+                        continue;
+                    };
+                    let dst = if slot == 0 {
+                        exit_box
+                    } else {
+                        dest_boxes.get(slot - 1).copied().flatten()
+                    };
+                    let Some(dst) = dst else { continue };
+                    (
+                        src.lerp(dst, progress),
+                        lyric_emphasis(slot, focus, progress, true),
+                        if slot == 0 { 1.0 - progress } else { 1.0 },
+                    )
+                } else {
+                    let Some(rect) = source_boxes.get(slot).copied().flatten() else {
+                        continue;
+                    };
+                    (rect, lyric_emphasis(slot, focus, 0.0, false), 1.0)
+                };
+                if rect.top >= lyrics_bottom || rect.bottom <= lyrics_top {
+                    continue;
+                }
+                self.draw_lyric_block(
+                    rt,
+                    &shadow,
+                    rgb,
+                    pad_x,
+                    text_w,
+                    block,
+                    frame.highlight_for(slot),
+                    rect,
+                    emphasis,
+                    exit_fade,
+                )?;
             }
-            self.draw_lyric_block(
-                rt,
-                &shadow,
-                rgb,
-                pad_x,
-                text_w,
-                block,
-                frame.highlight_for(slot),
-                rect,
-                emphasis,
-                exit_fade,
-            )?;
-        }
-        rt.PopAxisAlignedClip();
-        Ok(())
+            rt.PopAxisAlignedClip();
+            Ok(())
         }
     }
 }
@@ -1412,11 +1640,19 @@ impl Overlay {
 fn primary_work_area() -> RECT {
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
         if GetMonitorInfoW(monitor, &mut info).as_bool() {
             info.rcWork
         } else {
-            RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            }
         }
     }
 }
@@ -1478,25 +1714,41 @@ mod tests {
         let mut overlay = Overlay::create(&font)?;
         let mut cfg = Config::default();
         let content = CaptionContent {
-            label: "警察", main: "第一句\n第二句".into(), secondary: Some("Dispatch".into()),
+            label: "警察",
+            main: "第一句\n第二句".into(),
+            secondary: Some("Dispatch".into()),
         };
-        let slots = (0..4).map(|i| Some(cue(i, "Original", "滚动歌词"))).collect::<Vec<_>>();
+        let slots = (0..4)
+            .map(|i| Some(cue(i, "Original", "滚动歌词")))
+            .collect::<Vec<_>>();
         let music = snapshot(false, slots.iter().flatten().cloned().collect());
         for scale in [1., 1.5] {
             overlay.dpi_scale = scale;
             for key in [RegionKey::Police, RegionKey::Music] {
                 let idx = key.index();
-                overlay.windows[idx].last_rect = (0, 0, (640. * scale) as i32, (220. * scale) as i32);
+                overlay.windows[idx].last_rect =
+                    (0, 0, (640. * scale) as i32, (220. * scale) as i32);
                 for progress in [0., 0.5, 1.] {
                     let win = &overlay.windows[idx];
                     let rc = cfg.region(key);
                     overlay.paint_surface(win, 1., |s, w, h| {
                         if key == RegionKey::Music {
-                            let cursor = crate::music::Cursor { start: 2, end: 3, fraction: progress };
+                            let cursor = crate::music::Cursor {
+                                start: 2,
+                                end: 3,
+                                fraction: progress,
+                            };
                             let highlight = (progress > 0.).then_some(crate::music::Highlight {
-                                index: 2, main: Some(cursor), secondary: Some(cursor),
+                                index: 2,
+                                main: Some(cursor),
+                                secondary: Some(cursor),
                             });
-                            let frame = LyricFrame { slots: &slots, progress, rolling: true, highlight };
+                            let frame = LyricFrame {
+                                slots: &slots,
+                                progress,
+                                rolling: true,
+                                highlight,
+                            };
                             overlay.draw_music(s, w, h, &music, &frame, cfg.mode, rc)
                         } else {
                             overlay.draw_caption(s, w, h, &content, rc, true)
@@ -1510,7 +1762,9 @@ mod tests {
             }
         }
         for win in &overlay.windows {
-            unsafe { DestroyWindow(win.hwnd)?; }
+            unsafe {
+                DestroyWindow(win.hwnd)?;
+            }
         }
         Ok(())
     }
@@ -1521,34 +1775,55 @@ mod tests {
         let plain = cue(1, "no translation", "");
         assert_eq!(
             compose_lyric(&translated, CaptionMode::Bilingual),
-            Some(LyricLines { main: "中文歌词".into(), secondary: Some("original line".into()) })
+            Some(LyricLines {
+                main: "中文歌词".into(),
+                secondary: Some("original line".into())
+            })
         );
         assert_eq!(
             compose_lyric(&plain, CaptionMode::Bilingual),
-            Some(LyricLines { main: "no translation".into(), secondary: None })
+            Some(LyricLines {
+                main: "no translation".into(),
+                secondary: None
+            })
         );
         assert_eq!(
             compose_lyric(&translated, CaptionMode::SourceOnly),
-            Some(LyricLines { main: "original line".into(), secondary: None })
+            Some(LyricLines {
+                main: "original line".into(),
+                secondary: None
+            })
         );
         assert_eq!(
             compose_lyric(&translated, CaptionMode::ZhPriority),
-            Some(LyricLines { main: "中文歌词".into(), secondary: None })
+            Some(LyricLines {
+                main: "中文歌词".into(),
+                secondary: None
+            })
         );
         assert_eq!(
             compose_lyric(&plain, CaptionMode::ZhPriority),
-            Some(LyricLines { main: "no translation".into(), secondary: None })
+            Some(LyricLines {
+                main: "no translation".into(),
+                secondary: None
+            })
         );
         assert_eq!(compose_lyric(&plain, CaptionMode::ZhOnly), None);
         assert_eq!(
             compose_lyric(&translated, CaptionMode::ZhOnly),
-            Some(LyricLines { main: "中文歌词".into(), secondary: None })
+            Some(LyricLines {
+                main: "中文歌词".into(),
+                secondary: None
+            })
         );
         // Same text in both languages: no duplicate secondary line.
         let same = cue(2, "same", "same");
         assert_eq!(
             compose_lyric(&same, CaptionMode::Bilingual),
-            Some(LyricLines { main: "same".into(), secondary: None })
+            Some(LyricLines {
+                main: "same".into(),
+                secondary: None
+            })
         );
     }
 
@@ -1557,42 +1832,95 @@ mod tests {
         let mode = CaptionMode::ZhOnly;
         let untranslated = snapshot(false, vec![cue(0, "hello", "")]);
         assert_eq!(music_placeholder(&untranslated, mode), Some("暂无歌词"));
-        assert_eq!(music_placeholder(&untranslated, CaptionMode::Bilingual), None);
+        assert_eq!(
+            music_placeholder(&untranslated, CaptionMode::Bilingual),
+            None
+        );
         let instrumental = snapshot(true, vec![]);
         assert_eq!(music_placeholder(&instrumental, mode), Some("纯音乐"));
         let empty = snapshot(false, vec![]);
-        assert_eq!(music_placeholder(&empty, CaptionMode::SourceOnly), Some("纯音乐"));
+        assert_eq!(
+            music_placeholder(&empty, CaptionMode::SourceOnly),
+            Some("纯音乐")
+        );
         let translated = snapshot(false, vec![cue(0, "hello", "你好")]);
         assert_eq!(music_placeholder(&translated, mode), None);
     }
 
     #[test]
     fn region_rect_matches_logical_layout_at_100_percent_dpi() {
-        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
-        let rc = RegionConfig { x: 48.0, y: 500.0, width: 1270.0, height: 200.0, font_size: 32.0, color: "#FFFFFF".into(), ..RegionConfig::talk_default() };
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        let rc = RegionConfig {
+            x: 48.0,
+            y: 500.0,
+            width: 1270.0,
+            height: 200.0,
+            font_size: 32.0,
+            color: "#FFFFFF".into(),
+            ..RegionConfig::talk_default()
+        };
         assert_eq!(region_rect_px(&rc, &work, 1.0), (48, 500, 1270, 200));
         // 1270 * 1.5 = 1905 is wider than the 1920 work area once x is scaled
         // to 72, so the rect slides left to 15; 750 + 300 exceeds the 1040
         // bottom edge, so it slides up to 740. The size itself is untouched.
         assert_eq!(region_rect_px(&rc, &work, 1.5), (15, 740, 1905, 300));
         // A different work-area origin is respected.
-        let shifted = RECT { left: 100, top: 40, right: 2020, bottom: 1080 };
+        let shifted = RECT {
+            left: 100,
+            top: 40,
+            right: 2020,
+            bottom: 1080,
+        };
         assert_eq!(region_rect_px(&rc, &shifted, 1.0), (148, 540, 1270, 200));
     }
 
     #[test]
     fn region_rect_clamps_to_work_area_and_keeps_visible() {
-        let work = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let work = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
         // x/y beyond the work area collapse to the right/bottom edge.
-        let far = RegionConfig { x: 7000.0, y: 4000.0, width: 1270.0, height: 300.0, font_size: 32.0, color: "#FFFFFF".into(), ..RegionConfig::talk_default() };
+        let far = RegionConfig {
+            x: 7000.0,
+            y: 4000.0,
+            width: 1270.0,
+            height: 300.0,
+            font_size: 32.0,
+            color: "#FFFFFF".into(),
+            ..RegionConfig::talk_default()
+        };
         let (x, y, w, h) = region_rect_px(&far, &work, 1.0);
         assert_eq!((x, y, w, h), (1920 - 1270, 1040 - 300, 1270, 300));
         assert!(x + w <= 1920 && y + h <= 1040);
         // An oversized region is clamped to the work area (no overflow).
-        let huge = RegionConfig { x: 100.0, y: 100.0, width: 3840.0, height: 2160.0, font_size: 32.0, color: "#FFFFFF".into(), ..RegionConfig::talk_default() };
+        let huge = RegionConfig {
+            x: 100.0,
+            y: 100.0,
+            width: 3840.0,
+            height: 2160.0,
+            font_size: 32.0,
+            color: "#FFFFFF".into(),
+            ..RegionConfig::talk_default()
+        };
         assert_eq!(region_rect_px(&huge, &work, 1.0), (0, 0, 1920, 1040));
         // Negative coordinates (unsanitised input) also collapse to 0.
-        let negative = RegionConfig { x: -50.0, y: -10.0, width: 400.0, height: 150.0, font_size: 32.0, color: "#FFFFFF".into(), ..RegionConfig::talk_default() };
+        let negative = RegionConfig {
+            x: -50.0,
+            y: -10.0,
+            width: 400.0,
+            height: 150.0,
+            font_size: 32.0,
+            color: "#FFFFFF".into(),
+            ..RegionConfig::talk_default()
+        };
         assert_eq!(region_rect_px(&negative, &work, 1.0), (0, 0, 400, 150));
         // A tiny/odd DPI scale never panics or produces zero-sized windows.
         let r = region_rect_px(&negative, &work, 0.0);
@@ -1603,7 +1931,10 @@ mod tests {
 
     #[test]
     fn hex_colors_are_parsed_with_fallback() {
-        assert_eq!(parse_hex_color("#FFE4A3"), Some((1.0, 228.0 / 255.0, 163.0 / 255.0)));
+        assert_eq!(
+            parse_hex_color("#FFE4A3"),
+            Some((1.0, 228.0 / 255.0, 163.0 / 255.0))
+        );
         assert_eq!(parse_hex_color("ff0000"), None);
         assert_eq!(parse_hex_color("#12345"), None);
         assert_eq!(parse_hex_color("#GGGGGG"), None);
@@ -1626,10 +1957,18 @@ mod tests {
     fn default_region_shadow_has_centre_plus_surrounding_samples() {
         let rc = RegionConfig::talk_default();
         let samples = shadow_samples(&rc);
-        assert!(samples.len() >= 5, "at least 5 shadow samples, got {}", samples.len());
+        assert!(
+            samples.len() >= 5,
+            "at least 5 shadow samples, got {}",
+            samples.len()
+        );
         // The first sample is the centre at the configured offset.
         assert!(approx(samples[0].dx, 1.5) && approx(samples[0].dy, 2.0));
-        assert!(samples.iter().all(|s| s.alpha.is_finite() && s.alpha > 0.0 && s.alpha <= 1.0));
+        assert!(
+            samples
+                .iter()
+                .all(|s| s.alpha.is_finite() && s.alpha > 0.0 && s.alpha <= 1.0)
+        );
         // Ring samples surround the offset: they reach left/right/up/down.
         assert!(samples[1..].iter().any(|s| s.dx < samples[0].dx - 0.5));
         assert!(samples[1..].iter().any(|s| s.dx > samples[0].dx + 0.5));
@@ -1638,7 +1977,11 @@ mod tests {
         // ... and stay inside the blur radius around the offset.
         for s in &samples {
             let d = dist_from_offset(s, &rc);
-            assert!(d <= rc.shadow_blur + 1e-3, "sample {s:?} is outside the {}px blur radius", rc.shadow_blur);
+            assert!(
+                d <= rc.shadow_blur + 1e-3,
+                "sample {s:?} is outside the {}px blur radius",
+                rc.shadow_blur
+            );
         }
         assert!(samples[1..].iter().all(|s| dist_from_offset(s, &rc) > 0.5));
     }
@@ -1664,10 +2007,23 @@ mod tests {
         let a = shadow_samples(&narrow);
         let b = shadow_samples(&wide);
         assert!(a.len() >= 5 && b.len() >= 5);
-        let max_radius = |s: &[ShadowSample]| s.iter().map(|x| dist_from_offset(x, &narrow)).fold(0.0f32, f32::max);
-        assert!(max_radius(&b) > max_radius(&a) * 4.0, "blur 16 should spread much wider than blur 1");
-        assert!(b[0].alpha < a[0].alpha, "larger blur must soften the centre sample");
-        assert!(b[1..].iter().all(|s| s.alpha < a[1].alpha), "ring samples must get softer with blur");
+        let max_radius = |s: &[ShadowSample]| {
+            s.iter()
+                .map(|x| dist_from_offset(x, &narrow))
+                .fold(0.0f32, f32::max)
+        };
+        assert!(
+            max_radius(&b) > max_radius(&a) * 4.0,
+            "blur 16 should spread much wider than blur 1"
+        );
+        assert!(
+            b[0].alpha < a[0].alpha,
+            "larger blur must soften the centre sample"
+        );
+        assert!(
+            b[1..].iter().all(|s| s.alpha < a[1].alpha),
+            "ring samples must get softer with blur"
+        );
         // More blur also adds ring samples so the wider halo stays smooth.
         assert!(b.len() > a.len());
     }
@@ -1680,10 +2036,17 @@ mod tests {
         let samples = shadow_samples(&rc);
         assert_eq!(samples.len(), 5);
         // All five coincide at the configured offset for a crisp shadow.
-        assert!(samples.iter().all(|s| approx(s.dx, 1.5) && approx(s.dy, 2.0)));
+        assert!(
+            samples
+                .iter()
+                .all(|s| approx(s.dx, 1.5) && approx(s.dy, 2.0))
+        );
         // Combined coverage of coincident samples equals the configured opacity.
         let covered = 1.0 - samples.iter().map(|s| 1.0 - s.alpha).product::<f32>();
-        assert!((covered - 0.86).abs() < 1e-4, "combined alpha {covered} != 0.86");
+        assert!(
+            (covered - 0.86).abs() < 1e-4,
+            "combined alpha {covered} != 0.86"
+        );
     }
 
     #[test]
@@ -1696,15 +2059,29 @@ mod tests {
                 let samples = shadow_samples(&rc);
                 assert!(samples.len() >= 5);
                 let combined = 1.0 - samples.iter().map(|s| 1.0 - s.alpha).product::<f32>();
-                assert!(combined <= opacity + 1e-4, "blur {blur} opacity {opacity}: combined {combined}");
-                assert!((combined - opacity).abs() < 1e-3, "blur {blur} opacity {opacity}: combined {combined}");
-                assert!(samples.iter().all(|s| s.alpha.is_finite() && s.alpha > 0.0 && s.alpha <= 1.0));
+                assert!(
+                    combined <= opacity + 1e-4,
+                    "blur {blur} opacity {opacity}: combined {combined}"
+                );
+                assert!(
+                    (combined - opacity).abs() < 1e-3,
+                    "blur {blur} opacity {opacity}: combined {combined}"
+                );
+                assert!(
+                    samples
+                        .iter()
+                        .all(|s| s.alpha.is_finite() && s.alpha > 0.0 && s.alpha <= 1.0)
+                );
             }
         }
         // opacity 1.0 is fully opaque.
         let mut solid = RegionConfig::talk_default();
         solid.shadow_opacity = 1.0;
-        assert!(shadow_samples(&solid).iter().all(|s| (s.alpha - 1.0).abs() < 1e-6));
+        assert!(
+            shadow_samples(&solid)
+                .iter()
+                .all(|s| (s.alpha - 1.0).abs() < 1e-6)
+        );
     }
 
     #[test]
@@ -1716,10 +2093,18 @@ mod tests {
         rc.shadow_offset_y = f32::NEG_INFINITY;
         let samples = shadow_samples(&rc);
         assert!(samples.len() >= 5);
-        assert!(samples.iter().all(|s| s.dx.is_finite() && s.dy.is_finite() && s.alpha.is_finite()));
+        assert!(
+            samples
+                .iter()
+                .all(|s| s.dx.is_finite() && s.dy.is_finite() && s.alpha.is_finite())
+        );
         // Non-finite values fall back to the defaults: offset 1.5 / 2.0 and blur 2.0.
         assert!(approx(samples[0].dx, 1.5) && approx(samples[0].dy, 2.0));
-        assert!(samples.iter().all(|s| (s.dx - 1.5).hypot(s.dy - 2.0) <= 2.0 + 1e-3));
+        assert!(
+            samples
+                .iter()
+                .all(|s| (s.dx - 1.5).hypot(s.dy - 2.0) <= 2.0 + 1e-3)
+        );
 
         rc.shadow_opacity = 7.0;
         rc.shadow_blur = 99.0;
@@ -1727,11 +2112,29 @@ mod tests {
         rc.shadow_offset_y = 99.0;
         let clamped = shadow_samples(&rc);
         // blur clamps to 16, offsets to -8..8 → the halo stays within [-24, 24].
-        assert!(clamped.iter().all(|s| s.dx >= -24.0 - 1e-3 && s.dx <= 24.0 + 1e-3));
-        assert!(clamped.iter().all(|s| s.dy >= -24.0 - 1e-3 && s.dy <= 24.0 + 1e-3));
-        assert!(clamped.iter().any(|s| s.dx < -20.0), "offset -8 + blur 16 should reach far left");
-        assert!(clamped.iter().any(|s| s.dy > 20.0), "offset 8 + blur 16 should reach far down");
-        assert!(clamped.iter().all(|s| s.alpha.is_finite() && s.alpha > 0.0 && s.alpha <= 1.0));
+        assert!(
+            clamped
+                .iter()
+                .all(|s| s.dx >= -24.0 - 1e-3 && s.dx <= 24.0 + 1e-3)
+        );
+        assert!(
+            clamped
+                .iter()
+                .all(|s| s.dy >= -24.0 - 1e-3 && s.dy <= 24.0 + 1e-3)
+        );
+        assert!(
+            clamped.iter().any(|s| s.dx < -20.0),
+            "offset -8 + blur 16 should reach far left"
+        );
+        assert!(
+            clamped.iter().any(|s| s.dy > 20.0),
+            "offset 8 + blur 16 should reach far down"
+        );
+        assert!(
+            clamped
+                .iter()
+                .all(|s| s.alpha.is_finite() && s.alpha > 0.0 && s.alpha <= 1.0)
+        );
     }
 
     #[test]
@@ -1748,7 +2151,12 @@ mod tests {
         custom.background_opacity = 0.25;
         assert_eq!(
             card_background_color(&custom),
-            D2D1_COLOR_F { r: 1.0, g: 128.0 / 255.0, b: 0.0, a: 0.25 }
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 128.0 / 255.0,
+                b: 0.0,
+                a: 0.25
+            }
         );
 
         custom.background_color = "not-a-colour".into();
@@ -1797,7 +2205,10 @@ mod tests {
         assert!(((focus.top) - (boxes[0].unwrap().bottom + gap)).abs() < 1e-3);
         assert!(((boxes[2].unwrap().top) - (focus.bottom + gap)).abs() < 1e-3);
         let hidden = boxes[3].unwrap();
-        assert!(hidden.top > bottom, "hidden +1 must be entirely below the lyrics viewport: {hidden:?}");
+        assert!(
+            hidden.top > bottom,
+            "hidden +1 must be entirely below the lyrics viewport: {hidden:?}"
+        );
         assert!(hidden.bottom > bottom);
         assert!(hidden.height() > 0.0);
 
@@ -1822,7 +2233,10 @@ mod tests {
         assert!((focus.center_y() - center).abs() < 1e-3);
         let next = boxes[2].expect("visible neighbour below the focus");
         assert!((next.top - (focus.bottom + gap)).abs() < 1e-3);
-        assert!(next.top < bottom, "next row must stay inside the lyrics viewport: {next:?}");
+        assert!(
+            next.top < bottom,
+            "next row must stay inside the lyrics viewport: {next:?}"
+        );
         assert!(boxes[0].is_none() && boxes[3].is_none());
     }
 
@@ -1861,7 +2275,8 @@ mod tests {
         let dest_heights = vec![Some(34.74), Some(84.08), Some(34.74), None];
         let (dest, _) = lyric_slot_layout(&dest_heights, focus, center, gap, bottom, None);
         let exit = {
-            let (_, extra) = lyric_slot_layout(&dest_heights, focus, center, gap, bottom, Some(34.74));
+            let (_, extra) =
+                lyric_slot_layout(&dest_heights, focus, center, gap, bottom, Some(34.74));
             extra.expect("exiting top slot must have a destination above the column")
         };
 
@@ -1869,13 +2284,23 @@ mod tests {
         // focus; X starts fully below the viewport and enters the bottom slot.
         for slot in 0..=3usize {
             let src = source[slot].unwrap();
-            let dst = if slot == 0 { exit } else { dest[slot - 1].unwrap() };
-            assert!(dst.center_y() < src.center_y(), "slot {slot} must move upward: {src:?} -> {dst:?}");
+            let dst = if slot == 0 {
+                exit
+            } else {
+                dest[slot - 1].unwrap()
+            };
+            assert!(
+                dst.center_y() < src.center_y(),
+                "slot {slot} must move upward: {src:?} -> {dst:?}"
+            );
             let mid = src.lerp(dst, 0.5);
             assert!(mid.center_y() < src.center_y() && mid.center_y() > dst.center_y());
         }
         let incoming = source[3].unwrap();
-        assert!(incoming.top > bottom, "incoming row starts outside the region");
+        assert!(
+            incoming.top > bottom,
+            "incoming row starts outside the region"
+        );
         let incoming_dest = dest[2].unwrap();
         assert!(incoming_dest.top < bottom && incoming_dest.bottom <= bottom + 1.0);
         assert!((dest[1].unwrap().center_y() - center).abs() < 1e-3);
@@ -1887,10 +2312,17 @@ mod tests {
             let mut previous_bottom = f32::NEG_INFINITY;
             for slot in 0..=3usize {
                 let src = source[slot].unwrap();
-                let dst = if slot == 0 { exit } else { dest[slot - 1].unwrap() };
+                let dst = if slot == 0 {
+                    exit
+                } else {
+                    dest[slot - 1].unwrap()
+                };
                 let rect = src.lerp(dst, p);
                 assert!(rect.height() > 0.0);
-                assert!(rect.top > previous_bottom, "rows overlap at p={p}, slot={slot}");
+                assert!(
+                    rect.top > previous_bottom,
+                    "rows overlap at p={p}, slot={slot}"
+                );
                 previous_bottom = rect.bottom;
             }
         }
@@ -1919,12 +2351,20 @@ mod tests {
         ];
         let dest = source.clone();
         let ratio = lyric_fit_ratio(&source, &dest, focus, gap, top, center, bottom);
-        assert!(ratio < 1.0, "N=7 cannot keep 1.0 typography in 300px: {ratio}");
+        assert!(
+            ratio < 1.0,
+            "N=7 cannot keep 1.0 typography in 300px: {ratio}"
+        );
         let scale = lyric_next_fit_scale(1.0, ratio);
-        assert!(scale >= MIN_LYRIC_FIT_SCALE && scale < 1.0, "adaptive scale {scale}");
+        assert!(
+            (MIN_LYRIC_FIT_SCALE..1.0).contains(&scale),
+            "adaptive scale {scale}"
+        );
 
-        let scaled: Vec<Option<f32>> =
-            source.iter().map(|height| height.map(|h| h * scale)).collect();
+        let scaled: Vec<Option<f32>> = source
+            .iter()
+            .map(|height| height.map(|h| h * scale))
+            .collect();
         let scaled_gap = gap * scale;
         // Full N+1 buffer: the last slot is the hidden lookahead.
         let mut full = scaled.clone();
@@ -1933,7 +2373,8 @@ mod tests {
         let focus_box = boxes[focus].expect("focus entry");
         assert!((focus_box.center_y() - center).abs() < 1e-2);
         for (slot, entry) in boxes.iter().take(7).enumerate() {
-            let entry = entry.unwrap_or_else(|| panic!("visible N=7 slot {slot} must stay present"));
+            let entry =
+                entry.unwrap_or_else(|| panic!("visible N=7 slot {slot} must stay present"));
             assert!(
                 entry.top >= top - 1e-2,
                 "slot {slot} clipped above viewport: {entry:?}"
@@ -1944,13 +2385,19 @@ mod tests {
             );
             if slot > 0 {
                 let previous = boxes[slot - 1].unwrap();
-                assert!(entry.top > previous.bottom, "slot {slot} overlaps the entry above");
+                assert!(
+                    entry.top > previous.bottom,
+                    "slot {slot} overlaps the entry above"
+                );
             }
         }
 
         // The N+1-th buffer slot stays the hidden lookahead below the viewport.
         let hidden = boxes[7].expect("hidden lookahead box");
-        assert!(hidden.top > bottom, "hidden lookahead leaked into viewport: {hidden:?}");
+        assert!(
+            hidden.top > bottom,
+            "hidden lookahead leaked into viewport: {hidden:?}"
+        );
     }
 
     #[test]
@@ -2004,7 +2451,10 @@ mod tests {
             Some(neighbor),
         ];
         let ratio5 = lyric_fit_ratio(&n5, &n5, focus, gap, top, center, bottom);
-        assert!(ratio5 > 0.90 && ratio5 < 0.96, "N=5 expected a small shrink, got {ratio5}");
+        assert!(
+            ratio5 > 0.90 && ratio5 < 0.96,
+            "N=5 expected a small shrink, got {ratio5}"
+        );
         let scale5 = lyric_next_fit_scale(1.0, ratio5);
         let scaled5: Vec<Option<f32>> =
             n5.iter().map(|height| height.map(|h| h * scale5)).collect();
@@ -2029,7 +2479,18 @@ mod tests {
             Some(neighbor),
             Some(neighbor),
         ];
-        assert_eq!(lyric_fit_ratio(&short_source, &short_source, focus, gap, top, center, bottom), 1.0);
+        assert_eq!(
+            lyric_fit_ratio(
+                &short_source,
+                &short_source,
+                focus,
+                gap,
+                top,
+                center,
+                bottom
+            ),
+            1.0
+        );
         let combined = lyric_fit_ratio(&short_source, &dest, focus, gap, top, center, bottom);
         assert!(
             (combined - ratio5).abs() < 1e-4,
@@ -2037,7 +2498,15 @@ mod tests {
         );
 
         // Very short cards stop shrinking at the 34% floor.
-        let tiny = lyric_fit_ratio(&[Some(focus_h)], &[Some(focus_h)], 0, gap, 150.0, 155.0, 160.0);
+        let tiny = lyric_fit_ratio(
+            &[Some(focus_h)],
+            &[Some(focus_h)],
+            0,
+            gap,
+            150.0,
+            155.0,
+            160.0,
+        );
         assert!(tiny < MIN_LYRIC_FIT_SCALE);
         assert_eq!(lyric_next_fit_scale(1.0, tiny), MIN_LYRIC_FIT_SCALE);
     }
@@ -2055,7 +2524,13 @@ mod tests {
         let focus = 3usize;
         // N=7 buffer with one hidden lookahead voice: 8 slots.
         let slots: Vec<Option<MusicCue>> = (0..8)
-            .map(|i| Some(cue(i, &format!("Original line {i}"), &format!("译文第 {i} 行"))))
+            .map(|i| {
+                Some(cue(
+                    i,
+                    &format!("Original line {i}"),
+                    &format!("译文第 {i} 行"),
+                ))
+            })
             .collect();
         let scale = lyric_adaptive_scale(
             &slots,
@@ -2069,7 +2544,10 @@ mod tests {
             center,
             bottom,
         );
-        assert!(scale >= MIN_LYRIC_FIT_SCALE, "N=7 scale below floor: {scale}");
+        assert!(
+            scale >= MIN_LYRIC_FIT_SCALE,
+            "N=7 scale below floor: {scale}"
+        );
         assert!(
             scale > 0.65 && scale < 0.72,
             "N=7 default should shrink only moderately, got {scale}"
@@ -2086,14 +2564,26 @@ mod tests {
         assert!((boxes[focus].unwrap().center_y() - center).abs() < 1e-2);
         for (slot, entry) in boxes.iter().take(7).enumerate() {
             let entry = entry.unwrap_or_else(|| panic!("visible slot {slot} missing"));
-            assert!(entry.top >= top - 1e-2, "slot {slot} clipped above: {entry:?}");
-            assert!(entry.bottom <= bottom + 1e-2, "slot {slot} clipped below: {entry:?}");
+            assert!(
+                entry.top >= top - 1e-2,
+                "slot {slot} clipped above: {entry:?}"
+            );
+            assert!(
+                entry.bottom <= bottom + 1e-2,
+                "slot {slot} clipped below: {entry:?}"
+            );
             if slot > 0 {
-                assert!(entry.top > boxes[slot - 1].unwrap().bottom, "slot {slot} overlaps");
+                assert!(
+                    entry.top > boxes[slot - 1].unwrap().bottom,
+                    "slot {slot} overlaps"
+                );
             }
         }
         let hidden = boxes[7].expect("hidden lookahead box");
-        assert!(hidden.top > bottom, "lookahead leaked into viewport: {hidden:?}");
+        assert!(
+            hidden.top > bottom,
+            "lookahead leaked into viewport: {hidden:?}"
+        );
     }
 
     #[test]
@@ -2119,7 +2609,10 @@ mod tests {
             center,
             bottom,
         );
-        assert!(scale5 >= MIN_LYRIC_FIT_SCALE, "N=5 scale below floor: {scale5}");
+        assert!(
+            scale5 >= MIN_LYRIC_FIT_SCALE,
+            "N=5 scale below floor: {scale5}"
+        );
         assert!(scale5 > 0.90 && scale5 < 0.96, "N=5 scale {scale5}");
         let neighbor = main_line_h * NEIGHBOR_SCALE * scale5;
         let focus_h = (main_line_h + pair_gap + sec_line_h) * scale5;
@@ -2129,7 +2622,10 @@ mod tests {
         let (boxes5, _) = lyric_slot_layout(&heights5, 2, center, gap * scale5, bottom, None);
         for (slot, entry) in boxes5.iter().take(5).enumerate() {
             let entry = entry.unwrap();
-            assert!(entry.top >= top - 1e-2 && entry.bottom <= bottom + 1e-2, "slot {slot}: {entry:?}");
+            assert!(
+                entry.top >= top - 1e-2 && entry.bottom <= bottom + 1e-2,
+                "slot {slot}: {entry:?}"
+            );
         }
 
         // N=3: visible slots 0..=2 plus hidden lookahead.
@@ -2151,8 +2647,7 @@ mod tests {
         assert_eq!(scale3, 1.0, "N=3 default has room for full typography");
 
         // N=1: target 0, source slots [focus, hidden lookahead].
-        let n1: Vec<Option<MusicCue>> =
-            (0..2).map(|i| Some(cue(i, "Line", "译文一行"))).collect();
+        let n1: Vec<Option<MusicCue>> = (0..2).map(|i| Some(cue(i, "Line", "译文一行"))).collect();
         let scale1 = lyric_adaptive_scale(
             &n1,
             CaptionMode::Bilingual,
@@ -2177,9 +2672,7 @@ mod tests {
 
         // Same role pattern, very different string lengths: wrapping must not
         // influence the scale (it is derived from nominal role line heights).
-        let short: Vec<Option<MusicCue>> = (0..4)
-            .map(|i| Some(cue(i, "短", "短译")))
-            .collect();
+        let short: Vec<Option<MusicCue>> = (0..4).map(|i| Some(cue(i, "短", "短译"))).collect();
         let long: Vec<Option<MusicCue>> = (0..4)
             .map(|i| {
                 Some(cue(
@@ -2214,13 +2707,14 @@ mod tests {
             bottom,
         );
         assert_eq!(scale_short, 1.0);
-        assert_eq!(scale_short, scale_long, "wrapped text must not change font size");
+        assert_eq!(
+            scale_short, scale_long,
+            "wrapped text must not change font size"
+        );
 
         // SourceOnly never yields a secondary line, so the focused row is
         // shorter and N=7 fits better than with Bilingual's translation row.
-        let n7: Vec<Option<MusicCue>> = (0..8)
-            .map(|i| Some(cue(i, "Line", "译文一行")))
-            .collect();
+        let n7: Vec<Option<MusicCue>> = (0..8).map(|i| Some(cue(i, "Line", "译文一行"))).collect();
         let bilingual = lyric_adaptive_scale(
             &n7,
             CaptionMode::Bilingual,
@@ -2245,7 +2739,10 @@ mod tests {
             center,
             bottom,
         );
-        assert!(bilingual < source_only && source_only < 1.0, "{bilingual} vs {source_only}");
+        assert!(
+            bilingual < source_only && source_only < 1.0,
+            "{bilingual} vs {source_only}"
+        );
 
         // Untranslated rows under ZhOnly compose to None: they occupy no
         // height at all, so the remaining focus keeps full typography.
@@ -2299,7 +2796,10 @@ mod tests {
             center,
             bottom,
         );
-        assert!(scale < 1.0, "destination fit must shrink the shared factor: {scale}");
+        assert!(
+            scale < 1.0,
+            "destination fit must shrink the shared factor: {scale}"
+        );
         let neighbor = main_line_h * NEIGHBOR_SCALE * scale;
         let focus_h = (main_line_h + pair_gap + sec_line_h) * scale;
         // Source visible heights (slot index -> height).
@@ -2307,7 +2807,13 @@ mod tests {
         // Destination after roll: old slot 1 -> 0, 2 -> 1, 3 -> 2 (focus),
         // 4 -> 3, 5 -> 4. Old 2 is now the neighbour in slot 1, old 3 is the
         // focused row, old 5 is the bottom neighbour.
-        let dest = [Some(neighbor), Some(neighbor), Some(focus_h), None, Some(neighbor)];
+        let dest = [
+            Some(neighbor),
+            Some(neighbor),
+            Some(focus_h),
+            None,
+            Some(neighbor),
+        ];
         let mut source_fit: Vec<Option<f32>> = source.to_vec();
         source_fit.push(None);
         let (source_boxes, _) = lyric_slot_layout(&source_fit, 2, center, gap, bottom, None);
@@ -2324,14 +2830,19 @@ mod tests {
             None,
         ];
         let (full_boxes, _) = lyric_slot_layout(&source_full, 2, center, gap, bottom, None);
-        assert!(full_boxes
-            .iter()
-            .flatten()
-            .all(|box_| box_.top >= top && box_.bottom <= bottom + 1e-2));
+        assert!(
+            full_boxes
+                .iter()
+                .flatten()
+                .all(|box_| box_.top >= top && box_.bottom <= bottom + 1e-2)
+        );
         for slot in 0..5usize {
             match dest_boxes[slot] {
                 Some(entry) => {
-                    assert!(entry.top >= top - 1e-2 && entry.bottom <= bottom + 1e-2, "dest slot {slot}: {entry:?}");
+                    assert!(
+                        entry.top >= top - 1e-2 && entry.bottom <= bottom + 1e-2,
+                        "dest slot {slot}: {entry:?}"
+                    );
                 }
                 None => assert!(dest[slot].is_none(), "dest slot {slot} should be present"),
             }

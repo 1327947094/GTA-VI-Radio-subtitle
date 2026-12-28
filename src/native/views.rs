@@ -20,7 +20,14 @@ impl<'a> Cache<'a> {
         scratch: &'a mut Scratch,
         spectra: &'a mut Spectra,
     ) -> Self {
-        Self { lag_us, stats, scratch, marks: HashMap::new(), spectra, active: None }
+        Self {
+            lag_us,
+            stats,
+            scratch,
+            marks: HashMap::new(),
+            spectra,
+            active: None,
+        }
     }
 
     // Density retries and enhanced passes run consecutively for one view.
@@ -45,7 +52,7 @@ fn budget_side(profile: Profile, lag_us: u64, tick: u64) -> Option<&'static str>
         (_, 100_000..250_000) => 3,
         _ => 4,
     };
-    if tick % period == 0 {
+    if tick.is_multiple_of(period) {
         return None;
     }
     let turn = tick - tick / period;
@@ -84,7 +91,11 @@ fn stereo_guard_protects_shared_or_one_sided_audio() {
 }
 
 fn has_lead(e: &Evidence) -> bool {
-    e.weak_lead || e.ambiguous || e.raw.is_some() || e.discovery.is_some() || e.continuation.is_some()
+    e.weak_lead
+        || e.ambiguous
+        || e.raw.is_some()
+        || e.discovery.is_some()
+        || e.continuation.is_some()
 }
 
 #[test]
@@ -95,7 +106,12 @@ fn profile_budgets_keep_periodic_sweeps_and_backlog_protection() {
         (Profile::Eco, 0, 9),
         (Profile::Accurate, 100_000, 8),
     ] {
-        assert_eq!((0..12).filter(|&tick| budget_side(profile, lag, tick).is_some()).count(), skips);
+        assert_eq!(
+            (0..12)
+                .filter(|&tick| budget_side(profile, lag, tick).is_some())
+                .count(),
+            skips
+        );
     }
 }
 
@@ -112,8 +128,14 @@ fn rescue_budget_protects_leads_and_periodic_sweeps() {
         }
         assert_eq!(skipped, expected);
     }
-    assert!(has_lead(&Evidence { weak_lead: true, ..Default::default() }));
-    assert!(has_lead(&Evidence { ambiguous: true, ..Default::default() }));
+    assert!(has_lead(&Evidence {
+        weak_lead: true,
+        ..Default::default()
+    }));
+    assert!(has_lead(&Evidence {
+        ambiguous: true,
+        ..Default::default()
+    }));
     assert!(!has_lead(&Evidence::default()));
 }
 pub(super) struct Outcome {
@@ -129,11 +151,7 @@ fn recent<'a>(pcm: &'a [f32], c: &Config) -> &'a [f32] {
 }
 fn quiet(pcm: &[f32], c: &Config) -> bool {
     let tail = recent(pcm, c);
-    let power = tail
-        .iter()
-        .map(|&x| f64::from(x).powi(2))
-        .sum::<f64>()
-        / tail.len() as f64;
+    let power = tail.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>() / tail.len() as f64;
     10. * power.log10() < c.silence_db
 }
 
@@ -147,7 +165,8 @@ fn same_reply(near: Option<(i64, f64)>, dense: &tracker::Match, c: &Config) -> b
         && dense.candidate.votes >= c.min_votes
         && dense.evidence_age <= c.interval
         && near.is_some_and(|(track, pos)| {
-            track == dense.candidate.track && (pos - dense.candidate.position).abs() <= c.track_error
+            track == dense.candidate.track
+                && (pos - dense.candidate.position).abs() <= c.track_error
         })
 }
 
@@ -182,7 +201,9 @@ impl Channel {
         cache: &mut Cache,
     ) -> Result<Outcome> {
         let police = self.id == "police_unified";
-        if self.id == "music" && let Some([left, right]) = sides {
+        if self.id == "music"
+            && let Some([left, right]) = sides
+        {
             let c = &self.cfg;
             let cancelled = quiet(mid, c) && !quiet(left, c) && !quiet(right, c);
             // Feed the playback clock once, even when the channels cancel.
@@ -209,7 +230,8 @@ impl Channel {
                 }
                 let side = self.search_view(view, pcm, now, hint, cache, false)?;
                 let evidence = &side.evidence;
-                if evidence.discovery.is_some() || evidence.continuation.is_some()
+                if evidence.discovery.is_some()
+                    || evidence.continuation.is_some()
                     || evidence.reanchor.is_some()
                 {
                     results.push(side);
@@ -228,7 +250,8 @@ impl Channel {
                 }
             }
         }
-        let budget = if police && inputs.len() == 3
+        let budget = if police
+            && inputs.len() == 3
             && self.tracker.pending(now).is_none()
             && self.tracker.expected(now, &self.cfg).is_none()
         {
@@ -244,10 +267,14 @@ impl Channel {
         let mut results = Vec::with_capacity(inputs.len());
         for &(name, pcm) in &inputs {
             let may_skip = budget == Some(name)
-                && results.iter().all(|r: &Outcome| !r.silent && !has_lead(&r.evidence));
+                && results
+                    .iter()
+                    .all(|r: &Outcome| !r.silent && !has_lead(&r.evidence));
             let result = self.search_view(name, pcm, now, hint, cache, may_skip)?;
             // Single-window confirmation still needs a side-view conflict check.
-            let done = police && name == "mid" && !result.evidence.split
+            let done = police
+                && name == "mid"
+                && !result.evidence.split
                 && result.evidence.discovery.is_some();
             results.push(result);
             if done {
@@ -322,7 +349,14 @@ impl Channel {
                 let raw_lead = has_lead(&out.evidence);
                 let mut merged = rows.to_vec();
                 cache.stats.rescues += 1;
-                merged.extend(extract_cached(pcm, c.density, [64, 192], false, None, cache.scratch)?);
+                merged.extend(extract_cached(
+                    pcm,
+                    c.density,
+                    [64, 192],
+                    false,
+                    None,
+                    cache.scratch,
+                )?);
                 merged.extend(extract_cached(
                     pcm,
                     c.density,
@@ -359,11 +393,11 @@ impl Channel {
                 let retry = self.index.probe(dense, c, dur, expected, elapsed, None)?;
                 if let Some(m) = &retry.discovery
                     && 2 * m.candidate.votes >= 5 * m.runner_up
-                        && (m.candidate.votes >= c.min_votes + 3
-                            || (self.id == "npc"
-                                && !retry.ambiguous
-                                && same_reply(e.near_hit, m, c)
-                                && self.captions.supports_reply(&m.candidate.audio_id, now)))
+                    && (m.candidate.votes >= c.min_votes + 3
+                        || (self.id == "npc"
+                            && !retry.ambiguous
+                            && same_reply(e.near_hit, m, c)
+                            && self.captions.supports_reply(&m.candidate.audio_id, now)))
                 {
                     out.stage = if m.candidate.votes < c.min_votes + 3 {
                         "npc_reply"
@@ -390,18 +424,36 @@ fn spectra_are_isolated_across_views_lengths_and_ticks() {
     let mut spectra = Spectra::default();
     {
         let mut cache = Cache::new(0, &mut stats, &mut scratch, &mut spectra);
-        assert!(!fingerprints(&mut cache, "left", &audio, 70.).unwrap().is_empty());
-        assert!(fingerprints(&mut cache, "right", &silence, 70.).unwrap().is_empty());
+        assert!(
+            !fingerprints(&mut cache, "left", &audio, 70.)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            fingerprints(&mut cache, "right", &silence, 70.)
+                .unwrap()
+                .is_empty()
+        );
         let short = &audio[2048..];
-        assert_eq!(fingerprints(&mut cache, "left", short, 70.).unwrap(), marks(short, 70.).unwrap());
+        assert_eq!(
+            fingerprints(&mut cache, "left", short, 70.).unwrap(),
+            marks(short, 70.).unwrap()
+        );
         // Revisit the original window via a marks hit before a dense pass.
         fingerprints(&mut cache, "left", &audio, 70.).unwrap();
-        assert_eq!(fingerprints(&mut cache, "left", &audio, 140.).unwrap(), marks(&audio, 140.).unwrap());
+        assert_eq!(
+            fingerprints(&mut cache, "left", &audio, 140.).unwrap(),
+            marks(&audio, 140.).unwrap()
+        );
     }
     let capacity = spectra[0].capacity();
     assert!(capacity > 0);
     let mut cache = Cache::new(0, &mut stats, &mut scratch, &mut spectra);
-    assert!(fingerprints(&mut cache, "left", &silence, 140.).unwrap().is_empty());
+    assert!(
+        fingerprints(&mut cache, "left", &silence, 140.)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(spectra[0].capacity(), capacity);
 }
 

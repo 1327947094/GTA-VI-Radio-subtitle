@@ -14,7 +14,9 @@ impl<T> Default for LayoutCache<T> {
 impl<T: Clone> LayoutCache<T> {
     pub fn get(&self, text: &str, style: Style) -> Option<T> {
         let mut entries = self.0.borrow_mut();
-        let index = entries.iter().position(|(s, key, _)| *key == style && s == text)?;
+        let index = entries
+            .iter()
+            .position(|(s, key, _)| *key == style && s == text)?;
         let entry = entries.remove(index)?;
         let layout = entry.2.clone();
         entries.push_front(entry);
