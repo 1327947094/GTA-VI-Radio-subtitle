@@ -652,12 +652,16 @@ mod tests {
 
     #[test]
     fn default_resource_root_is_the_app_data_folder() {
-        let app = Path::new(r"C:\VeyraSub");
-        assert_eq!(default_resource_root(app), app.join("data"));
-        assert_eq!(configured_selection(app, ""), app.join("data"));
-        assert_eq!(configured_selection(app, "  "), app.join("data"));
-        assert_eq!(configured_selection(app, "custom"), app.join("custom"));
-        assert_eq!(configured_selection(app, r"D:\Other"), PathBuf::from(r"D:\Other"));
+        // Platform-absolute paths: `D:\...er` is relative on macOS.
+        #[cfg(windows)]
+        let (app, other) = (PathBuf::from(r"C:\VeyraSub"), r"D:\Other");
+        #[cfg(not(windows))]
+        let (app, other) = (PathBuf::from("/VeyraSub"), "/Other");
+        assert_eq!(default_resource_root(&app), app.join("data"));
+        assert_eq!(configured_selection(&app, ""), app.join("data"));
+        assert_eq!(configured_selection(&app, "  "), app.join("data"));
+        assert_eq!(configured_selection(&app, "custom"), app.join("custom"));
+        assert_eq!(configured_selection(&app, other), PathBuf::from(other));
     }
 
     #[test]

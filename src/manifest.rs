@@ -323,6 +323,28 @@ mod tests {
         }
     }
 
+    /// Platform-absolute test base (Windows drive path vs POSIX root), so
+    /// these tests also pass on macOS where `D:\...` is a relative path.
+    fn test_base(parts: &[&str]) -> PathBuf {
+        #[cfg(windows)]
+        let mut path = PathBuf::from(r"D:\data\GameSub");
+        #[cfg(not(windows))]
+        let mut path = PathBuf::from("/data/GameSub");
+        for part in parts {
+            path.push(part);
+        }
+        path
+    }
+
+    /// `base` joined with a `/`-separated relative path, rendered the way
+    /// `filter_document` renders absolutized paths on this platform.
+    fn joined(base: &Path, rel: &str) -> String {
+        rel.split('/')
+            .fold(base.to_path_buf(), |path, part| path.join(part))
+            .to_string_lossy()
+            .into_owned()
+    }
+
     /// The police row as shipped by the prepared GameSub data. All paths are
     /// relative to the directory holding the raw manifest.
     fn sample_police_row() -> Value {
@@ -374,8 +396,8 @@ mod tests {
 
     #[test]
     fn keeps_all_four_allowed_resources_and_absolute_paths() {
-        let base = Path::new(r"D:\data\GameSub\.distribution");
-        let (filtered, excluded, enabled) = filter_document(&sample_document(), base).unwrap();
+        let base = test_base(&[".distribution"]);
+        let (filtered, excluded, enabled) = filter_document(&sample_document(), &base).unwrap();
         assert_eq!(filtered["version"], 1);
         assert_eq!(filtered["generator"], "test");
         assert!(excluded.is_empty(), "no known resource id may be dropped: {excluded:?}");
@@ -383,10 +405,10 @@ mod tests {
         let rows = filtered["resources"].as_array().unwrap();
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0]["id"], "radio");
-        assert_eq!(rows[0]["database"], r"D:\data\GameSub\.distribution\radio\tracks.sqlite");
-        assert_eq!(rows[0]["index"], r"D:\data\GameSub\.distribution\radio\postings.index.json");
-        assert_eq!(rows[0]["config"], r"D:\data\GameSub\.distribution\radio\engine.json");
-        assert_eq!(rows[0]["subtitles"]["zh-Hans"], r"D:\data\GameSub\.distribution\radio\subtitles.zh-Hans.sqlite");
+        assert_eq!(rows[0]["database"], joined(&base, "radio/tracks.sqlite"));
+        assert_eq!(rows[0]["index"], joined(&base, "radio/postings.index.json"));
+        assert_eq!(rows[0]["config"], joined(&base, "radio/engine.json"));
+        assert_eq!(rows[0]["subtitles"]["zh-Hans"], joined(&base, "radio/subtitles.zh-Hans.sqlite"));
         // Untouched fields survive.
         assert_eq!(rows[0]["enabled"], true);
         assert_eq!(rows[0]["priority"], 30);
@@ -394,25 +416,25 @@ mod tests {
         assert_eq!(rows[0]["backend"], "compact");
         // Inline config object must not be path-rewritten.
         assert_eq!(rows[1]["config"], json!({"window": 2.5, "label": "npc"}));
-        assert_eq!(rows[1]["conversations"], r"D:\data\GameSub\.distribution\npc\conversations.json");
+        assert_eq!(rows[1]["conversations"], joined(&base, "npc/conversations.json"));
         // A plain string subtitles field is rewritten as well.
-        assert_eq!(rows[2]["subtitles"], r"D:\data\GameSub\.distribution\music\subtitles.zh-Hans.sqlite");
+        assert_eq!(rows[2]["subtitles"], joined(&base, "music/subtitles.zh-Hans.sqlite"));
 
         // The unified police row survives together with all of its path fields.
         let police = &rows[3];
         assert_eq!(police["id"], "police_unified");
         assert_eq!(police["enabled"], true);
         assert_eq!(police["backend"], "police_unified");
-        let prefix = r"D:\data\GameSub\.distribution\police";
-        assert_eq!(police["database"], format!(r"{prefix}\unified.sqlite"));
-        assert_eq!(police["index"], format!(r"{prefix}\track.index.json"));
-        assert_eq!(police["track_index"], format!(r"{prefix}\track-postings.index.json"));
-        assert_eq!(police["templates"], format!(r"{prefix}\dct.templates.json"));
-        assert_eq!(police["spectral_templates"], format!(r"{prefix}\spectral.templates.json"));
-        assert_eq!(police["config"], format!(r"{prefix}\engine.json"));
-        assert_eq!(police["police_metadata"], format!(r"{prefix}\metadata.sqlite"));
-        assert_eq!(police["subtitles"]["zh-Hans"], format!(r"{prefix}\unified.subtitles.zh-Hans.sqlite"));
-        assert_eq!(police["subtitles"]["default"], format!(r"{prefix}\unified.subtitles.zh-Hans.sqlite"));
+        let prefix = base.join("police");
+        assert_eq!(police["database"], joined(&prefix, "unified.sqlite"));
+        assert_eq!(police["index"], joined(&prefix, "track.index.json"));
+        assert_eq!(police["track_index"], joined(&prefix, "track-postings.index.json"));
+        assert_eq!(police["templates"], joined(&prefix, "dct.templates.json"));
+        assert_eq!(police["spectral_templates"], joined(&prefix, "spectral.templates.json"));
+        assert_eq!(police["config"], joined(&prefix, "engine.json"));
+        assert_eq!(police["police_metadata"], joined(&prefix, "metadata.sqlite"));
+        assert_eq!(police["subtitles"]["zh-Hans"], joined(&prefix, "unified.subtitles.zh-Hans.sqlite"));
+        assert_eq!(police["subtitles"]["default"], joined(&prefix, "unified.subtitles.zh-Hans.sqlite"));
         for field in [
             "database",
             "index",
@@ -439,18 +461,21 @@ mod tests {
 
     #[test]
     fn already_filtered_manifest_is_accepted() {
+        let already = test_base(&["already"]);
+        let already_db = joined(&already, "radio/tracks.sqlite");
+        let already_index = joined(&already, "radio/postings.index.json");
         let doc = json!({"version": 1, "resources": [
             {"id": "music", "enabled": true, "database": "music/tracks.sqlite", "subtitles": {"default": "m.sqlite"}, "index": "music/postings.index.json"},
-            {"id": "radio", "enabled": true, "database": r"C:\already\radio\tracks.sqlite", "subtitles": {}, "index": r"C:\already\radio\postings.index.json"}
+            {"id": "radio", "enabled": true, "database": already_db, "subtitles": {}, "index": already_index}
         ]});
-        let base = Path::new(r"D:\data\GameSub\.distribution");
-        let (filtered, excluded, enabled) = filter_document(&doc, base).unwrap();
+        let base = test_base(&[".distribution"]);
+        let (filtered, excluded, enabled) = filter_document(&doc, &base).unwrap();
         assert!(excluded.is_empty());
         assert_eq!(enabled, vec!["music", "radio"]);
         assert_eq!(filtered["resources"].as_array().unwrap().len(), 2);
-        assert_eq!(filtered["resources"][0]["database"], r"D:\data\GameSub\.distribution\music\tracks.sqlite");
+        assert_eq!(filtered["resources"][0]["database"], joined(&base, "music/tracks.sqlite"));
         // Already absolute paths stay unchanged.
-        assert_eq!(filtered["resources"][1]["database"], r"C:\already\radio\tracks.sqlite");
+        assert_eq!(filtered["resources"][1]["database"], already_db);
     }
 
     #[test]
@@ -476,37 +501,34 @@ mod tests {
             {"id": "radio", "enabled": true, "database": "radio/tracks.sqlite"},
             {"id": "police_unified", "enabled": false, "database": "police/unified.sqlite"}
         ]});
-        let (filtered, excluded, enabled) = filter_document(&doc, Path::new(r"D:\data\GameSub")).unwrap();
+        let (filtered, excluded, enabled) = filter_document(&doc, &test_base(&[])).unwrap();
         assert!(excluded.is_empty());
         assert_eq!(enabled, vec!["radio"]);
         let rows = filtered["resources"].as_array().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1]["id"], "police_unified");
         assert_eq!(rows[1]["enabled"], false);
-        assert_eq!(rows[1]["database"], r"D:\data\GameSub\police\unified.sqlite");
+        assert_eq!(rows[1]["database"], joined(&test_base(&[]), "police/unified.sqlite"));
     }
 
     #[test]
     fn police_unified_only_manifest_is_accepted_and_absolutized() {
         let document = json!({"version": 1, "resources": [sample_police_row()]});
         let (filtered, excluded, enabled) =
-            filter_document(&document, Path::new(r"D:\data\GameSub")).unwrap();
+            filter_document(&document, &test_base(&[])).unwrap();
         assert!(excluded.is_empty());
         assert_eq!(enabled, vec!["police_unified"]);
         let rows = filtered["resources"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         let police = &rows[0];
-        assert_eq!(police["database"], r"D:\data\GameSub\police\unified.sqlite");
-        assert_eq!(police["index"], r"D:\data\GameSub\police\track.index.json");
-        assert_eq!(police["track_index"], r"D:\data\GameSub\police\track-postings.index.json");
-        assert_eq!(police["templates"], r"D:\data\GameSub\police\dct.templates.json");
-        assert_eq!(police["spectral_templates"], r"D:\data\GameSub\police\spectral.templates.json");
-        assert_eq!(police["config"], r"D:\data\GameSub\police\engine.json");
-        assert_eq!(police["police_metadata"], r"D:\data\GameSub\police\metadata.sqlite");
-        assert_eq!(
-            police["subtitles"]["zh-Hans"],
-            r"D:\data\GameSub\police\unified.subtitles.zh-Hans.sqlite"
-        );
+        assert_eq!(police["database"], joined(&test_base(&[]), "police/unified.sqlite"));
+        assert_eq!(police["index"], joined(&test_base(&[]), "police/track.index.json"));
+        assert_eq!(police["track_index"], joined(&test_base(&[]), "police/track-postings.index.json"));
+        assert_eq!(police["templates"], joined(&test_base(&[]), "police/dct.templates.json"));
+        assert_eq!(police["spectral_templates"], joined(&test_base(&[]), "police/spectral.templates.json"));
+        assert_eq!(police["config"], joined(&test_base(&[]), "police/engine.json"));
+        assert_eq!(police["police_metadata"], joined(&test_base(&[]), "police/metadata.sqlite"));
+        assert_eq!(police["subtitles"]["zh-Hans"], joined(&test_base(&[]), "police/unified.subtitles.zh-Hans.sqlite"));
     }
 
     #[test]
@@ -516,7 +538,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "experimental_pack", "enabled": true, "database": "x.sqlite"}));
-        let (filtered, excluded, enabled) = filter_document(&document, Path::new(r"D:\data\GameSub")).unwrap();
+        let (filtered, excluded, enabled) = filter_document(&document, &test_base(&[])).unwrap();
         assert_eq!(excluded, vec!["experimental_pack"]);
         assert_eq!(enabled, vec!["radio", "npc", "music", "police_unified"]);
         assert_eq!(filtered["resources"].as_array().unwrap().len(), 4);
