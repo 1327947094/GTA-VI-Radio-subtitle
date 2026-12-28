@@ -1509,9 +1509,12 @@ mod tests {
         assert_eq!(cfg.regions.music.highlight_color, DEFAULT_HIGHLIGHT_COLOR);
         let old: Config = serde_json::from_value(json!({"regions": {"music": {"x": 10}}})).unwrap();
         assert_eq!(old.regions.music.highlight_color, DEFAULT_HIGHLIGHT_COLOR);
-        let partial: Config =
+        let mut partial: Config =
             serde_json::from_value(json!({"regions": {"music": {"highlight_color": "#7bddf2"}}}))
                 .unwrap();
+        // Deserialization keeps the raw value; sanitize (run on load/save)
+        // normalises it to uppercase like the other colour fields.
+        partial.sanitize();
         assert_eq!(partial.regions.music.highlight_color, "#7BDDF2");
         assert!(validate_wire(&json!({"regions": {"music": {"highlight_color": 7}}})).is_err());
         let mut bad = Config::default();
