@@ -1,14 +1,14 @@
 //! macOS 版桌面 GUI（AppKit 原生 + CoreGraphics/CoreText 自绘）。
 //!
 //! 挂载方式：`src/bin/veyrasub.rs` 在 macOS 下 `#[path = "../mac/gui/mod.rs"] mod gui;`，
-//! 模块名仍为 `gui`，内部一律 `crate::gui::...`。Windows 版 `src/gui/` 只作移植参考。
+//! 模块名仍为 `gui`，内部一律 `crate::gui::...`。后端与 Windows 共用。
 //!
 //! 模块地图：
 //!   theme         颜色类型 `Color`（取代 `D2D1_COLOR_F`）与全部配色/布局常量
 //!   draw          `Target`（CGBitmapContext RGBA8 预乘）+ 立即模式绘制函数 + CoreText 文本
 //!   mac_window    AppKit 窗口/事件/定时器/菜单/应用生命周期（`MacWindow`, `UiEvent`）
 //!   app           启动流程：解析路径、加载配置、启动后端、进入主窗口
-//!   backend       与 core 的 HTTP 状态/子进程管理（`src/gui/backend.rs` 的 macOS 移植）
+//!   backend       与 core 的 HTTP 状态/子进程管理（`src/gui/backend.rs`）
 //!   main_window   主窗口（+ `main_window/draw_ui.rs` 绘制；`src/gui/main_window.rs` 的 macOS 移植）
 //!   editor        设置编辑器（+ `editor/gfx.rs` 绘制；`src/gui/editor.rs` 的 macOS 移植）
 //!   test_api      GUI 自动化测试接口（`VEYRASUB_GUI_TEST=1`）
@@ -23,6 +23,7 @@
 #![allow(dead_code)]
 
 pub mod app;
+#[path = "../../gui/backend.rs"]
 pub mod backend;
 pub mod draw;
 pub mod editor;

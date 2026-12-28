@@ -228,6 +228,8 @@ fn preset_from_hit(id: &str) -> Option<config::RecognitionPreset> {
     }
 }
 
+include!("../../performance_controls.rs");
+
 fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
     match preset {
         config::RecognitionPreset::Music => theme::BTN_PRESET_MUSIC,
@@ -878,6 +880,9 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     // 识别模式预设：与下方类别芯片同一套可编辑门控（仅静止时），始终显示，
     // 不可用时置灰；点击后直接改写 enabled_kinds 并保存，与编辑器里选预设等价。
     let active_preset = ctx.config.recognition_preset();
+    for (id, rect, label) in performance_buttons(ctx.config.performance) {
+        hits.push(scaled_hit(id, rect, s, label, "button", None, None, !resources_editable(ctx)));
+    }
     for preset in [config::RecognitionPreset::Music, config::RecognitionPreset::Game] {
         hits.push(scaled_hit(
             preset_hit_id(preset),
@@ -989,7 +994,9 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     ctx.config.resource_dir.hash(&mut h);
     ctx.config.enabled_kinds.hash(&mut h);
     ctx.resource_import.is_some().hash(&mut h);
-    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap().hash(&mut h); }
+    ctx.config.performance.hash(&mut h);
+    snap.performance.hash(&mut h);
+    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).hash(&mut h); }
     ctx.drop_open.hash(&mut h);
     ctx.drop_scroll.hash(&mut h);
     ctx.hover.hash(&mut h);
@@ -1245,6 +1252,7 @@ fn on_lbutton_down(win: &MacWindow, x: f32, y: f32) {
                     "main.settings" => open_settings(win),
                     "main.device" => toggle_dropdown(win),
                     "main.resources.choose" => choose_resource_dir(win),
+                    "main.profile" | "main.monitor" => change_performance(win, id == "main.monitor"),
                     "main.resources.import" => import_resource_zip(win),
                     "main.device.refresh" => {
                         let b = with_ctx(|ctx| ctx.backend.clone());
@@ -1421,6 +1429,32 @@ fn set_preset(win: &MacWindow, preset: config::RecognitionPreset) {
     redraw(win);
 }
 
+fn change_performance(win: &MacWindow, monitor: bool) {
+    if !with_ctx(|ctx| resources_editable(ctx)) {
+        return;
+    }
+    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    toggle_performance(&mut cfg, monitor);
+    save_recognition_settings(win, path, cfg);
+}
+
+fn save_recognition_settings(win: &MacWindow, path: PathBuf, cfg: config::Config) {
+    if let Err(err) = config::save(&path, &cfg) {
+        with_ctx(|ctx| {
+            ctx.local_error = Some(format!("保存识别设置失败：{err}"));
+        });
+    } else {
+        let stamp = file_stamp(&path);
+        with_ctx(|ctx| {
+            ctx.config = cfg;
+            ctx.local_error = None;
+            ctx.config_stamp = stamp;
+        });
+    }
+    let _ = sync_ui(win);
+    redraw(win);
+}
+
 fn choose_resource_dir(win: &MacWindow) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
@@ -1458,6 +1492,8 @@ fn confirm_import_overwrite(dest: &Path) -> bool {
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
+include!("../../resource_import.rs");
+
 fn import_resource_zip(win: &MacWindow) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
@@ -1468,49 +1504,12 @@ fn import_resource_zip(win: &MacWindow) {
     if dest.exists() && !confirm_import_overwrite(&dest) {
         return;
     }
-    let (tx, rx) = mpsc::channel();
-    let progress = with_ctx(|ctx| ctx.import_progress.clone());
-    *progress.lock().unwrap() = "正在检查 ZIP…".into();
-    let spawned = std::thread::Builder::new()
-        .name("resource-import".into())
-        .spawn(move || {
-            let result = resources::archive::import(&paths, &dest, |msg| {
-                *progress.lock().unwrap() = msg.to_owned();
-            });
-            let _ = tx.send(result);
-        });
-    match spawned {
-        Ok(_) => {
-            with_ctx(|ctx| {
-                ctx.resource_import = Some(rx);
-                ctx.local_error = None;
-                ctx.drop_open = false;
-            });
-        }
-        Err(err) => {
-            with_ctx(|ctx| {
-                ctx.local_error = Some(format!("无法启动资源导入：{err}"));
-            });
-        }
-    }
+    start_import(paths, dest);
     redraw(win);
 }
 
 fn poll_resource_import(win: &MacWindow) {
-    let outcome = with_ctx(|ctx| {
-        let received = ctx.resource_import.as_ref().map(|rx| rx.try_recv());
-        match received {
-            Some(Ok(result)) => {
-                ctx.resource_import = None;
-                Some(result)
-            }
-            Some(Err(TryRecvError::Disconnected)) => {
-                ctx.resource_import = None;
-                Some(Err("资源导入线程意外结束".to_string()))
-            }
-            Some(Err(TryRecvError::Empty)) | None => None,
-        }
-    });
+    let outcome = import_result();
     if let Some(result) = outcome {
         match result {
             Ok(info) => apply_resource_dir(win, info.root),

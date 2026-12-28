@@ -507,7 +507,7 @@ pub(super) fn draw_frame(
             }
         };
         let df = draw::reg(9.5 * s);
-        let dir_line = if importing { ctx.import_progress.lock().unwrap().clone() } else { dir_line };
+        let dir_line = if importing { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { dir_line };
         let dir_shown = draw::truncate(&dir_line, df, 282.0 * s);
         draw::draw_text(rt, &dir_shown, 58.0 * s, 499.0 * s, 286.0 * s, 17.0 * s, df, theme::TEXT3, draw::ALIGN_LEFT, true);
 
@@ -639,7 +639,28 @@ pub(super) fn draw_frame(
     draw::fill_rect(rt, 36.0 * s, 628.0 * s, 968.0 * s, 1.0 * s, theme::white(0.065));
     icon_shield(rt, 44.0 * s, 649.5 * s, 16.0 * s, theme::FOOTER, 1.4 * s);
     draw::draw_text(rt, "本地处理 · 不上传音频", 58.0 * s, 639.0 * s, 300.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_LEFT, true);
-    draw::draw_text(rt, &format!("版本 {}", theme::VERSION), 804.0 * s, 639.0 * s, 200.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_RIGHT, true);
+    for (id, rect, label) in super::performance_buttons(ctx.config.performance) {
+        let (x, y, bw, bh) = phys(rect, s);
+        let enabled = super::resources_editable(ctx);
+        let on = id == "main.monitor" && ctx.config.performance.monitor;
+        let color = if on { theme::AMBER_TEXT } else { theme::TEXT1 };
+        let alpha = if enabled && hover(id) { 0.18 } else { 0.08 };
+        draw::fill_rr(rt, x, y, bw, bh, 9. * s, theme::with_a(color, alpha));
+        draw::draw_text(rt, label, x, y, bw, bh, draw::reg(12. * s),
+            theme::with_a(color, if enabled { 1. } else { 0.6 }), draw::ALIGN_CENTER, true);
+    }
+    if ctx.config.performance.monitor {
+        let summary = if running {
+            snap.performance.as_deref().unwrap_or("等待音频查询…")
+        } else {
+            "开始识别后显示性能数据"
+        };
+        for (i, line) in summary.lines().take(2).enumerate() {
+            draw::draw_text(rt, line, 452. * s, (632. + i as f32 * 17.) * s,
+                460. * s, 17. * s, draw::reg(11.5 * s), theme::TEXT1, draw::ALIGN_LEFT, true);
+        }
+    }
+    draw::draw_text(rt, &format!("版本 {}", theme::VERSION), 916.0 * s, 639.0 * s, 88.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_RIGHT, true);
 
     // ---- device dropdown overlay ------------------------------------------
     if ctx.drop_open && device_enabled {

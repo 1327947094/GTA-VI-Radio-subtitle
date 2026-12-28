@@ -77,9 +77,9 @@ impl Bank {
         let mut entries = Vec::with_capacity(meta.tracks);
         let (mut prev, mut end) = (0, 0u64);
         for row in data.chunks_exact(12) {
-            let [id, offset, len] = std::array::from_fn(|i| {
-                u32::from_le_bytes(row[4 * i..4 * i + 4].try_into().unwrap())
-            });
+            let id = u32::from_le_bytes(row[..4].try_into()?);
+            let offset = u32::from_le_bytes(row[4..8].try_into()?);
+            let len = u32::from_le_bytes(row[8..].try_into()?);
             if id <= prev || offset as u64 != end || !(9..=4096).contains(&len) {
                 return Err("invalid spectral entry".into());
             }
@@ -437,7 +437,7 @@ fn verify(
     if tail(0).unwrap_or(0.) - 0.70 * wrong < 0.225 {
         return Ok(None);
     }
-    let end = idx(shift, *fresh.last().unwrap()) * GRID + WIDTH;
+    let end = idx(shift, *fresh.last().ok_or("missing spectral tail")?) * GRID + WIDTH;
     Ok(Some((aligned, best, (pcm.len() - end) as f64 / SR)))
 }
 

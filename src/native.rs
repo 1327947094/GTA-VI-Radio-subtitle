@@ -5,7 +5,7 @@ mod bands;
 mod tracker;
 mod views;
 mod parallel;
-use parallel::PoliceWorker;
+use parallel::ChannelWorker;
 use tracker::{Evidence, Tracker};
 pub use tracker::{State, Timeline};
 mod catalog;
@@ -83,9 +83,18 @@ mod tests {
         };
         engine.parallel = None;
         let reference = run(&mut engine);
-        engine.parallel = Some(PoliceWorker::start().unwrap());
+        engine.parallel = Some(ChannelWorker::start().unwrap());
         assert_eq!(reference, run(&mut engine));
         assert_eq!(reference, run(&mut engine));
+        // Exercise the other worker path with radio and NPC due together.
+        engine.channels.retain(|c| c.id != "police_unified");
+        engine.set_profile(Profile::Accurate);
+        engine.parallel = None;
+        engine.reset();
+        let serial = serde_json::to_string(&engine.push_stereo(&pcm).unwrap()).unwrap();
+        engine.parallel = Some(ChannelWorker::start().unwrap());
+        engine.reset();
+        assert_eq!(serial, serde_json::to_string(&engine.push_stereo(&pcm).unwrap()).unwrap());
         let music = Engine::open(Path::new(&manifest), true).unwrap();
         assert!(music.parallel.is_none());
     }
@@ -489,16 +498,46 @@ struct Window<'a> {
     end: u64,
 }
 
+// Reuse one worker. The default music clock is offset from police queries,
+// so an extra permanent worker would not shorten the critical path.
+fn parallel_slot<'a>(due: impl Iterator<Item = (usize, &'a str, Profile)>) -> Option<usize> {
+    let mut count = 0;
+    let mut best = None;
+    for (index, id, profile) in due {
+        count += 1;
+        let priority = match (id, profile) {
+            ("police_unified", _) => 3,
+            ("music", Profile::Accurate) => 2,
+            ("npc", Profile::Accurate) => 1,
+            _ => continue,
+        };
+        best = best.max(Some((priority, index)));
+    }
+    best.filter(|_| count > 1).map(|(_, index)| index)
+}
+
+#[test]
+fn dispatch_only_simultaneous_channels_by_profile() {
+    use Profile::*;
+    let choose = |ids: &[&str], profile| parallel_slot(ids.iter().enumerate().map(|(i, id)| (i, *id, profile)));
+    assert_eq!(choose(&["music"], Accurate), None);
+    assert_eq!(choose(&["radio", "npc"], Balanced), None);
+    assert_eq!(choose(&["radio", "npc"], Accurate), Some(1));
+    assert_eq!(choose(&["npc", "music"], Accurate), Some(1));
+    assert_eq!(choose(&["radio", "police_unified", "npc"], Accurate), Some(1));
+}
+
 fn search_due(
     channels: &mut Vec<Box<Channel>>,
     window: Window<'_>,
     cache: &mut views::Cache,
-    parallel: Option<&mut PoliceWorker>,
+    parallel: Option<&mut ChannelWorker>,
     lag_us: u64,
 ) -> Result<Vec<views::Outcome>> {
     if let Some(worker) = parallel
-        && let Some(i) = channels.iter().position(|c| c.next == window.end && c.id == "police_unified")
-        && channels.iter().any(|c| c.next == window.end && c.id != "police_unified")
+        && let Some(i) = parallel_slot(channels.iter().enumerate()
+            .filter(|(_, c)| c.next == window.end)
+            .map(|(i, c)| (i, c.id.as_str(), c.profile)))
     {
         return worker.search(channels, i, window, cache, lag_us);
     }
@@ -539,7 +578,7 @@ pub struct QueryStats {
 }
 
 pub struct Engine {
-    parallel: Option<PoliceWorker>,
+    parallel: Option<ChannelWorker>,
     stereo: Option<[AudioWindow; 2]>,
     // Transfer ownership of a single channel without moving its index and tracker buffers.
     channels: Vec<Box<Channel>>,
@@ -550,6 +589,12 @@ pub struct Engine {
 }
 impl Engine {
     pub fn set_profile(&mut self, profile: Profile) {
+        // Leave CPU headroom for the game on smaller systems.
+        if profile == Profile::Accurate && self.parallel.is_none() && self.channels.len() > 1
+            && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        {
+            self.parallel = ChannelWorker::start().ok();
+        }
         for channel in &mut self.channels {
             channel.profile = profile;
         }
@@ -615,7 +660,7 @@ impl Engine {
                 && channels.iter().any(|c| c.id == "police_unified")
                 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
             {
-                PoliceWorker::start().ok()
+                ChannelWorker::start().ok()
             } else {
                 None
             },

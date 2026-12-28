@@ -144,6 +144,11 @@ unsafe fn parse_mix_format(ptr: *const WAVEFORMATEX) -> Result<MixFormat> {
 fn convert_packet(data: &[u8], frames: u32, fmt: &MixFormat) -> Result<Vec<f32>> {
     let channels = usize::from(fmt.format.channels);
     let bytes_per_sample = usize::from(fmt.bits / 8);
+    if fmt.block_align < channels * bytes_per_sample
+        || (frames as usize).checked_mul(fmt.block_align).is_none_or(|n| n > data.len())
+    {
+        bail!("音频包长度或帧对齐无效");
+    }
     let mut out = Vec::with_capacity(frames as usize * channels);
     for frame in 0..frames as usize {
         let base = frame * fmt.block_align;
@@ -151,11 +156,11 @@ fn convert_packet(data: &[u8], frames: u32, fmt: &MixFormat) -> Result<Vec<f32>>
             let off = base + ch * bytes_per_sample;
             let sample = match fmt.kind {
                 SampleKind::Float32 => {
-                    let v = f32::from_le_bytes(data[off..off + 4].try_into().unwrap());
+                    let v = f32::from_le_bytes(data[off..off + 4].try_into()?);
                     if v.is_finite() { v } else { 0.0 }
                 }
                 SampleKind::Float64 => {
-                    let v = f64::from_le_bytes(data[off..off + 8].try_into().unwrap()) as f32;
+                    let v = f64::from_le_bytes(data[off..off + 8].try_into()?) as f32;
                     if v.is_finite() { v } else { 0.0 }
                 }
                 SampleKind::Pcm16 => f32::from(i16::from_le_bytes([data[off], data[off + 1]])) / 32768.0,
@@ -166,7 +171,7 @@ fn convert_packet(data: &[u8], frames: u32, fmt: &MixFormat) -> Result<Vec<f32>>
                     raw as f32 / 8_388_608.0
                 }
                 SampleKind::Pcm32 => {
-                    i32::from_le_bytes(data[off..off + 4].try_into().unwrap()) as f32 / 2_147_483_648.0
+                    i32::from_le_bytes(data[off..off + 4].try_into()?) as f32 / 2_147_483_648.0
                 }
             };
             out.push(sample);
@@ -268,7 +273,7 @@ pub fn spawn_capture(
     stop: Arc<AtomicBool>,
     audio_tx: SyncSender<AudioPacket>,
     events: std::sync::mpsc::Sender<crate::AppEvent>,
-) -> JoinHandle<()> {
+) -> std::io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("wasapi-loopback".into())
         .spawn(move || {
@@ -413,7 +418,6 @@ pub fn spawn_capture(
                 }
             }
         })
-        .expect("spawn WASAPI capture thread")
 }
 
 fn sleep_interruptible(stop: &AtomicBool, duration: Duration) {
@@ -443,4 +447,14 @@ pub fn probe_default_device() -> Result<AudioFormat> {
         CoUninitialize();
         result
     }
+}
+
+#[test]
+fn truncated_capture_packet_returns_error() {
+    let fmt = MixFormat {
+        format: AudioFormat { sample_rate: 48000, channels: 2, channel_mask: 3 },
+        kind: SampleKind::Float32, block_align: 8, bits: 32,
+    };
+    assert!(convert_packet(&[0; 7], 1, &fmt).is_err());
+    assert_eq!(convert_packet(&[0; 8], 1, &fmt).unwrap(), vec![0., 0.]);
 }

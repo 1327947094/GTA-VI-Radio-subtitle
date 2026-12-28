@@ -1108,7 +1108,7 @@ pub fn spawn_capture(
     stop: Arc<AtomicBool>,
     audio_tx: SyncSender<AudioPacket>,
     events: Sender<crate::AppEvent>,
-) -> JoinHandle<()> {
+) -> std::io::Result<JoinHandle<()>> {
     let panic_events = events.clone();
     thread::Builder::new()
         .name("coreaudio-tap".into())
@@ -1123,7 +1123,6 @@ pub fn spawn_capture(
                 ));
             }
         })
-        .expect("spawn coreaudio-tap thread")
 }
 
 /// 兼容占位：探测默认输出设备是否可用并给出近似“混音格式”。

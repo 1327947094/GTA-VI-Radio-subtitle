@@ -4,7 +4,12 @@
 
 桌面应用启动一个核心进程并通过本地设置服务读取状态。核心在进程内运行采集线程和识别线程。音频包进入容量为 64 的有界队列。识别线程将输入转换为 11025 Hz 双声道，按采样时钟调度启用的通道，再通过 AppEvent 发送字幕和音乐快照。切换设备时清空旧时间轴。
 
+调度器最多使用一个额外的搜索线程。两个或更多通道同时到期时优先分派警频。高精准档也可分派音乐或 NPC。未启用警频时，至少有四个可用逻辑处理器才为高精准档创建工作线程。若线程创建失败，回退到本地串行查询。结果按清单顺序送入跟踪器。
+
 ## 2. 进程与文件布局
+
+Windows 和 macOS 共用 `src/gui/backend.rs` 的状态机与 HTTP 客户端。两端原生窗口引入 `src/editor_model.rs` 处理布局、命中测试和输入动作，使用 `src/resource_import.rs` 管理 ZIP 导入，再由 `src/performance_controls.rs` 定义性能按钮和档位切换。
+
 
 - src/bin/veyrasub.rs 分派桌面和核心参数。Windows 从 bin 目录寻找核心，macOS 的两个文件都在 Contents/MacOS。
 - src/main.rs 读取配置，调用 src/manifest.rs 过滤外部资源清单，再由 src/native_worker.rs 启动识别。
@@ -59,12 +64,16 @@ veyrasub-core.exe --app-dir <app_dir> --config <config_path>
 
 进入 `Running` 后，独立的 `gui-state-watch` 线程长轮询 `GET /api/state?since=<rev>&wait_ms=25000`：核心状态修订号变化时立即返回，25 s 无变化返回心跳。响应只含 GUI 消费的状态字段（`worker`、`device`、`capture`、`packets_sent`、资源计数/问题等）与 `rev`。结果经 `Cmd::CoreState`（带 session 代次，旧会话事件丢弃）回管理线程写入快照；管理线程在 `Running`/`Idle` 时阻塞等待命令，不再定时唤醒，`Stop`/`ToggleVisible`/`ApplyConfig` 不会被状态请求堵住。`packets_sent` 不单独触发推送，随约 1 Hz 的性能摘要或下一次状态变化带回。接管没有长轮询的旧核心（响应无 `rev`）时，watch 线程退回 500 ms 间隔轮询。
 
+控制服务仅供原生客户端使用。带有 `Origin` 的请求会被拒绝。请求读取限时 3 秒，同时处理的连接最多 16 个。实例描述文件通过同目录临时文件替换发布，macOS 权限为 0600。请将程序和运行目录放在当前用户的私有可写目录，能读取该文件的进程也能取得令牌。
+
 所有 `/api/*` 请求必须带 `X-Veyra-Token` 头：核心启动时生成随机 token 写入 `runtime/instance.json`，GUI 从描述文件读取；同时校验 `Host` 必须是 `127.0.0.1:<实际端口>`，防 DNS rebinding。鉴权失败（401/403）直接进入 `Error`，不重试。其他连续失败时：
 
 - `FAIL_SOFT = 6`：累计到 6 次先核对子进程/实例文件；
 - `FAIL_HARD = 12`：再失败则判定核心已死，进入 `Error` 并写 `last_error`（watch 线程按 100 ms→2 s 退避重连）。
 
 `ToggleVisible` 只是向核心 `POST /api/action {"action":"toggle_visible"}`（连接 250 ms/读 600 ms），由核心切换四块字幕的显示；核心不在 `Running` 时不会发。
+
+配置保存后，服务线程通过条件变量等待主循环确认对应的配置版本，最多等待 250 ms。响应中的 `applied` 指示此次等待是否收到确认。超时后配置仍保留，主循环继续应用。
 
 `ApplyConfig` 仅在 `Running` 时 POST 同一路径的 `/api/config`（连接 400 ms/读 1500 ms，超时比普通 action 长）。HTTP 2xx 视为成功，并只清除以“应用配置失败”开头的旧错误；非 2xx 或网络错误把 `last_error` 设为“应用配置失败：…”。**它是异步命令**：调用方（主窗保存处理）不等它的结果；成败都通过后续快照的 `last_error` 体现。见 §6.5。
 

@@ -114,7 +114,7 @@ impl Templates {
                 decode(&packet, (duration * RATE as f64).ceil() as usize)?,
             ));
         }
-        Ok(&self.cached.as_ref().unwrap().1)
+        self.cached.as_ref().map(|(_, pcm)| pcm.as_slice()).ok_or_else(|| "missing police template".into())
     }
 }
 

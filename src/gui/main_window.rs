@@ -324,22 +324,7 @@ fn preset_from_hit(id: &str) -> Option<config::RecognitionPreset> {
     }
 }
 
-const PROFILE_RECT: (f32, f32, f32, f32) = (210., 635., 114., 30.);
-const MONITOR_RECT: (f32, f32, f32, f32) = (332., 635., 106., 30.);
-
-fn performance_buttons(settings: config::PerformanceSettings) -> [(&'static str, (f32, f32, f32, f32), &'static str); 2] {
-    use veyra_dsp::native::Profile;
-    let profile = match settings.profile {
-        Profile::Eco => "性能 · 节能  ↻",
-        Profile::Balanced => "性能 · 均衡  ↻",
-        Profile::Accurate => "性能 · 高精准  ↻",
-        Profile::Adaptive => "性能 · 自适应  ↻",
-    };
-    [
-        ("main.profile", PROFILE_RECT, profile),
-        ("main.monitor", MONITOR_RECT, if settings.monitor { "性能监控 · 开" } else { "性能监控 · 关" }),
-    ]
-}
+include!("../performance_controls.rs");
 
 fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
     match preset {
@@ -1249,7 +1234,7 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     ctx.config.performance.hash(&mut h);
     snap.performance.hash(&mut h);
     ctx.resource_import.is_some().hash(&mut h);
-    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap().hash(&mut h); }
+    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).hash(&mut h); }
     ctx.drop_open.hash(&mut h);
     ctx.drop_scroll.hash(&mut h);
     ctx.hover.hash(&mut h);
@@ -1952,7 +1937,7 @@ fn draw_frame(
             }
         };
         let df = draw::reg(9.5 * s);
-        let dir_line = if importing { ctx.import_progress.lock().unwrap().clone() } else { dir_line };
+        let dir_line = if importing { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { dir_line };
         let dir_shown = draw::truncate(dwrite, &dir_line, df, 282.0 * s);
         draw::draw_text(rt, dwrite, &dir_shown, 58.0 * s, 499.0 * s, 286.0 * s, 17.0 * s, df, theme::TEXT3, draw::ALIGN_LEFT, true);
 
@@ -2423,21 +2408,11 @@ fn set_preset(hwnd: HWND, preset: config::RecognitionPreset) {
 }
 
 fn change_performance(hwnd: HWND, monitor: bool) {
-    use veyra_dsp::native::Profile;
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
     let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
-    if monitor {
-        cfg.performance.monitor = !cfg.performance.monitor;
-    } else {
-        cfg.performance.profile = match cfg.performance.profile {
-            Profile::Balanced => Profile::Accurate,
-            Profile::Accurate => Profile::Adaptive,
-            Profile::Adaptive => Profile::Eco,
-            Profile::Eco => Profile::Balanced,
-        };
-    }
+    toggle_performance(&mut cfg, monitor);
     save_recognition_settings(hwnd, path, cfg);
 }
 
@@ -2493,6 +2468,8 @@ fn confirm_import_overwrite(hwnd: HWND, dest: &Path) -> bool {
     }
 }
 
+include!("../resource_import.rs");
+
 fn import_resource_zip(hwnd: HWND) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
@@ -2503,50 +2480,13 @@ fn import_resource_zip(hwnd: HWND) {
     if dest.exists() && !confirm_import_overwrite(hwnd, &dest) {
         return;
     }
-    let (tx, rx) = mpsc::channel();
-    let progress = with_ctx(|ctx| ctx.import_progress.clone());
-    *progress.lock().unwrap() = "正在检查 ZIP…".into();
-    let spawned = std::thread::Builder::new()
-        .name("resource-import".into())
-        .spawn(move || {
-            let result = resources::archive::import(&paths, &dest, |msg| {
-                *progress.lock().unwrap() = msg.to_owned();
-            });
-            let _ = tx.send(result);
-        });
-    match spawned {
-        Ok(_) => {
-            with_ctx(|ctx| {
-                ctx.resource_import = Some(rx);
-                ctx.local_error = None;
-                ctx.drop_open = false;
-            });
-        }
-        Err(err) => {
-            with_ctx(|ctx| {
-                ctx.local_error = Some(format!("无法启动资源导入：{err}"));
-            });
-        }
-    }
+    start_import(paths, dest);
     let _ = with_ctx(sync_ui);
     invalidate(hwnd);
 }
 
 fn poll_resource_import(hwnd: HWND) {
-    let outcome = with_ctx(|ctx| {
-        let received = ctx.resource_import.as_ref().map(|rx| rx.try_recv());
-        match received {
-            Some(Ok(result)) => {
-                ctx.resource_import = None;
-                Some(result)
-            }
-            Some(Err(TryRecvError::Disconnected)) => {
-                ctx.resource_import = None;
-                Some(Err("资源导入线程意外结束".to_string()))
-            }
-            Some(Err(TryRecvError::Empty)) | None => None,
-        }
-    });
+    let outcome = import_result();
     if let Some(result) = outcome {
         match result {
             Ok(info) => apply_resource_dir(hwnd, info.root),

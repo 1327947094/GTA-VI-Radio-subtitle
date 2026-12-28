@@ -78,26 +78,47 @@ pub(super) fn prepare(stage: &Path, status: &impl Fn(&str)) -> Result<()> {
     Ok(())
 }
 
+fn parse_offsets(bytes: &[u8]) -> Result<Vec<usize>> {
+    let data = bytes
+        .get(128..)
+        .ok_or("警频索引缺少表头")?;
+    let (words, tail) = data.as_chunks::<4>();
+    if !tail.is_empty() {
+        return Err("警频轨道偏移表被截断".into());
+    }
+    let offsets: Vec<_> = words.iter()
+        .map(|b| u32::from_le_bytes(*b) as usize)
+        .collect();
+    if offsets.first() != Some(&0)
+        || !offsets.is_sorted()
+        || offsets.len() < 2
+        || offsets.len() > (1 << 22)
+        || offsets.last().is_none_or(|&n| n > 400_000_000)
+    {
+        return Err("警频轨道偏移无效".into());
+    }
+    Ok(offsets)
+}
+
+#[test]
+fn police_offsets_reject_partial_and_descending_words() {
+    let mut data = vec![0; 132];
+    data.extend_from_slice(&2u32.to_le_bytes());
+    assert_eq!(parse_offsets(&data).unwrap(), [0, 2]);
+    data.push(0);
+    assert!(parse_offsets(&data).is_err());
+    data.extend_from_slice(&[0; 3]);
+    assert!(parse_offsets(&data).is_err());
+    assert!(parse_offsets(&[]).is_err());
+}
+
 fn rebuild(delta: &Path, root: &Path, specs: &Value, status: &impl Fn(&str)) -> Result<()> {
     let table = root.join("unified.track-postings.offsets.npy");
     if table.metadata()?.len() > 16 << 20 {
         return Err("警频轨道数超限".into());
     }
     let bytes = fs::read(table)?;
-    let offsets: Vec<_> = bytes
-        .get(128..)
-        .ok_or("警频索引缺少表头")?
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
-        .collect();
-    if offsets.first() != Some(&0)
-        || !offsets.is_sorted()
-        || offsets.len() < 2
-        || offsets.len() > (1 << 22)
-        || *offsets.last().unwrap() > 400_000_000
-    {
-        return Err("警频轨道偏移无效".into());
-    }
+    let offsets = parse_offsets(&bytes)?;
     let tracks = offsets.len() - 1;
     let mut input = BufReader::new(File::open(delta)?);
     let path = root.join("unified.track-postings.packed.npy");

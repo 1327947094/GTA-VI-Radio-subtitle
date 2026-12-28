@@ -1,4 +1,4 @@
-//! One bounded request/response exchange per simultaneous police search.
+//! One bounded request/response exchange per simultaneous channel search.
 use super::{Channel, QueryStats, RATE, Result, Scratch, Spectra, Window, search_local, views};
 use std::{
     sync::mpsc::{Receiver, SyncSender, sync_channel},
@@ -28,18 +28,18 @@ struct Reply {
     outcome: std::result::Result<views::Outcome, String>,
 }
 
-pub(super) struct PoliceWorker {
+pub(super) struct ChannelWorker {
     requests: Option<SyncSender<Job>>,
     replies: Receiver<Reply>,
     thread: Option<JoinHandle<()>>,
     samples: Vec<f32>,
 }
 
-impl PoliceWorker {
+impl ChannelWorker {
     pub(super) fn start() -> std::io::Result<Self> {
         let (requests, input) = sync_channel::<Job>(1);
         let (output, replies) = sync_channel(1);
-        let thread = Builder::new().name("police-search".into()).spawn(move || {
+        let thread = Builder::new().name("channel-search".into()).spawn(move || {
             let mut scratch = Scratch::default();
             let mut spectra = Spectra::default();
             while let Ok(mut job) = input.recv() {
@@ -62,6 +62,7 @@ impl PoliceWorker {
         cache: &mut views::Cache,
         lag_us: u64,
     ) -> Result<Vec<views::Outcome>> {
+        let Some(requests) = &self.requests else { return search_local(channels, window, cache) };
         let slot = channels[..index].iter().filter(|c| c.next == window.end).count();
         let count = (channels[index].cfg.window * RATE as f64).round_ties_even() as usize;
         let len = count.min(window.samples.len());
@@ -81,7 +82,7 @@ impl PoliceWorker {
             end: window.end,
             lag_us,
         };
-        if let Err(e) = self.requests.as_ref().unwrap().send(job) {
+        if let Err(e) = requests.send(job) {
             channels.insert(index, e.0.channel);
             self.samples = e.0.samples;
             return search_local(channels, window, cache);
@@ -89,7 +90,7 @@ impl PoliceWorker {
         let local = search_local(channels, window, cache);
         // Drain even on local errors. Reset and tracker updates must see all
         // channels in manifest order, with no work pending from an earlier tick.
-        let reply = self.replies.recv().map_err(|_| "police search worker stopped")?;
+        let reply = self.replies.recv().map_err(|_| "channel search worker stopped")?;
         channels.insert(index, reply.job.channel);
         self.samples = reply.job.samples;
         cache.add_stats(reply.stats);
@@ -99,7 +100,7 @@ impl PoliceWorker {
     }
 }
 
-impl Drop for PoliceWorker {
+impl Drop for ChannelWorker {
     fn drop(&mut self) {
         drop(self.requests.take());
         if let Some(thread) = self.thread.take() {

@@ -134,7 +134,31 @@ fn memory() -> String {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn memory() -> String {
+    let mut info = std::mem::MaybeUninit::<libc::mach_task_basic_info>::uninit();
+    let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
+    // SAFETY: the buffer and word count match MACH_TASK_BASIC_INFO. Only
+    // read the resident size after the kernel reports a complete result.
+    unsafe {
+        // libc deprecates its Mach bindings in favor of a separate crate.
+        #[allow(deprecated)]
+        let task = libc::mach_task_self();
+        let result = libc::task_info(
+            task,
+            libc::MACH_TASK_BASIC_INFO,
+            info.as_mut_ptr().cast(),
+            &mut count,
+        );
+        if result == libc::KERN_SUCCESS && count == libc::MACH_TASK_BASIC_INFO_COUNT {
+            let bytes = info.assume_init().resident_size;
+            return format!("内存 {:.1} MiB", bytes as f64 / 1048576.);
+        }
+    }
+    "内存 —".into()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn memory() -> String {
     String::new()
 }

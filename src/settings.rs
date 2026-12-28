@@ -32,8 +32,9 @@ pub struct Shared {
     /// Highest `config_rev` the main loop has already applied to the caption
     /// state machine and mirrored into `status`. A config POST waits for this
     /// (bounded) before answering so a following `/api/state` never pairs a
-    /// new `mode` with the previous caption's `caption_active`/`translation_available`.
-    pub config_applied_rev: AtomicU64,
+    /// saved config with a stale caption state.
+    applied: Mutex<u64>,
+    applied_changed: Condvar,
     pub action: AtomicU32,
     /// Per-instance API token; only the desktop app (which reads
     /// `instance.json`) is expected to know it.
@@ -45,30 +46,41 @@ pub struct Shared {
     state_changed: Condvar,
     active_conns: AtomicUsize,
     pub settings_url: Mutex<String>,
-    pub font: Mutex<String>,
-    /// Logical (96-DPI) primary work-area size, published in the state API
-    /// so its region preview can scale logical coordinates correctly.
-    pub work_area: Mutex<(u32, u32)>,
 }
 
 impl Shared {
-    pub fn new(config_path: PathBuf, config: Config) -> Arc<Self> {
-        Arc::new(Self {
+    pub fn new(config_path: PathBuf, config: Config) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
             config: Mutex::new(config),
             status: Mutex::new(RuntimeStatus::default()),
             config_path,
             config_rev: AtomicU64::new(1),
-            config_applied_rev: AtomicU64::new(0),
+            applied: Mutex::new(0),
+            applied_changed: Condvar::new(),
             action: AtomicU32::new(0),
-            token: generate_token(),
+            token: generate_token()?,
             port: AtomicU16::new(0),
             state_rev: Mutex::new(0),
             state_changed: Condvar::new(),
             active_conns: AtomicUsize::new(0),
             settings_url: Mutex::new(String::new()),
-            font: Mutex::new(String::new()),
-            work_area: Mutex::new((1920, 1080)),
-        })
+        }))
+    }
+
+    pub fn mark_applied(&self, rev: u64) {
+        let mut applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        if rev > *applied {
+            *applied = rev;
+            self.applied_changed.notify_all();
+        }
+    }
+
+    fn wait_applied(&self, rev: u64, timeout: Duration) -> bool {
+        let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+        let (applied, _) = self.applied_changed
+            .wait_timeout_while(applied, timeout, |current| *current < rev)
+            .unwrap_or_else(|e| e.into_inner());
+        *applied >= rev
     }
 }
 
@@ -109,26 +121,13 @@ impl Shared {
     }
 }
 
-/// 128-bit random token as hex, from the OS RNG where available.
-fn generate_token() -> String {
+/// 128-bit random token as hex, from the OS RNG.
+fn generate_token() -> Result<String> {
     let mut bytes = [0u8; 16];
     if !fill_random(&mut bytes) {
-        // Fallback entropy: time, pid and a stack address, hashed by a
-        // simple xorshift expansion. Only reached if the OS RNG is broken;
-        // the token still beats a guessable port scan.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        let mut state = nanos ^ (std::process::id() as u64) << 32 ^ (&bytes as *const _ as u64);
-        for b in &mut bytes {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            *b = state as u8;
-        }
+        bail!("系统随机数生成失败，无法创建本地控制令牌");
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(windows)]
@@ -172,12 +171,33 @@ fn token_matches(expected: &str, given: Option<&str>) -> bool {
         == 0
 }
 
+const MAX_CONNECTIONS: usize = 16;
+
+// A failed spawn drops the closure too, returning its slot automatically.
+struct ConnectionSlot(Arc<Shared>);
+
+impl ConnectionSlot {
+    fn acquire(shared: &Arc<Shared>) -> Option<Self> {
+        if shared.active_conns.fetch_add(1, Ordering::Relaxed) >= MAX_CONNECTIONS {
+            shared.active_conns.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Self(shared.clone()))
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.active_conns.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub fn start_server(shared: Arc<Shared>) -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").context("无法绑定本地设置服务端口")?;
     let port = listener.local_addr()?.port();
     shared.port.store(port, Ordering::SeqCst);
     let url = format!("http://127.0.0.1:{port}/");
-    *shared.settings_url.lock().unwrap() = url;
+    *shared.settings_url.lock().unwrap_or_else(|e| e.into_inner()) = url;
     thread::Builder::new()
         .name("settings-http".into())
         .spawn(move || {
@@ -185,21 +205,13 @@ pub fn start_server(shared: Arc<Shared>) -> Result<u16> {
                 let Ok(stream) = incoming else { continue };
                 // Long polls hold a thread while waiting; cap concurrency so
                 // a port scanner cannot exhaust threads.
-                if shared.active_conns.fetch_add(1, Ordering::SeqCst) >= 16 {
-                    shared.active_conns.fetch_sub(1, Ordering::SeqCst);
-                    continue;
-                }
-                let shared = Arc::clone(&shared);
-                let counter = Arc::clone(&shared);
-                let spawned = thread::Builder::new()
+                let Some(slot) = ConnectionSlot::acquire(&shared) else { continue };
+                let _ = thread::Builder::new()
                     .name("settings-request".into())
                     .spawn(move || {
-                        let _ = handle_connection(stream, Arc::clone(&shared));
-                        shared.active_conns.fetch_sub(1, Ordering::SeqCst);
+                        let _ = handle_connection(stream, slot.0.clone());
+                        drop(slot);
                     });
-                if spawned.is_err() {
-                    counter.active_conns.fetch_sub(1, Ordering::SeqCst);
-                }
             }
         })
         .context("启动设置服务线程失败")?;
@@ -212,10 +224,17 @@ struct Request {
     body: Vec<u8>,
     host: Option<String>,
     token: Option<String>,
+    has_origin: bool,
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Request> {
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let read = |stream: &mut TcpStream, buf: &mut [u8]| -> Result<usize> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { bail!("请求超时"); }
+        stream.set_read_timeout(Some(remaining))?;
+        Ok(stream.read(buf)?)
+    };
     stream.set_write_timeout(Some(Duration::from_secs(3)))?;
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
@@ -226,7 +245,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
         if buf.len() > 64 * 1024 {
             bail!("请求头过大");
         }
-        let n = stream.read(&mut tmp)?;
+        let n = read(stream, &mut tmp)?;
         if n == 0 {
             bail!("请求不完整");
         }
@@ -238,34 +257,41 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let target = parts.next().unwrap_or_default().to_string();
-    let mut content_length = 0usize;
+    let mut length = None;
     let mut host = None;
     let mut token = None;
+    let mut has_origin = false;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim();
             if name.trim().eq_ignore_ascii_case("content-length") {
-                content_length = value.parse().unwrap_or(0);
+                if length.replace(value.parse::<usize>()?).is_some() { bail!("重复请求长度"); }
+            } else if name.trim().eq_ignore_ascii_case("transfer-encoding") {
+                bail!("不支持的传输编码");
             } else if name.trim().eq_ignore_ascii_case("host") {
-                host = Some(value.to_string());
+                if host.replace(value.to_string()).is_some() { bail!("重复 Host"); }
+            } else if name.trim().eq_ignore_ascii_case("origin") {
+                // Only native clients are supported, including on loopback.
+                has_origin = true;
             } else if name.trim().eq_ignore_ascii_case("x-veyra-token") {
-                token = Some(value.to_string());
+                if token.replace(value.to_string()).is_some() { bail!("重复令牌"); }
             }
         }
     }
+    let content_length = length.unwrap_or(0);
     if content_length > 256 * 1024 {
         bail!("请求体过大");
     }
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
-        let n = stream.read(&mut tmp)?;
+        let n = read(stream, &mut tmp)?;
         if n == 0 {
-            break;
+            bail!("请求体不完整");
         }
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_length);
-    Ok(Request { method, target, body, host, token })
+    Ok(Request { method, target, body, host, token, has_origin })
 }
 
 fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
@@ -290,9 +316,9 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8])
 }
 
 fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
-    let Request { method, target, body, host, token } = match read_request(&mut stream) {
+    let Request { method, target, body, host, token, has_origin } = match read_request(&mut stream) {
         Ok(v) => v,
-        Err(_) => return Ok(()),
+        Err(_) => { respond(&mut stream, 400, "text/plain", b"bad request"); return Ok(()); },
     };
     let (path, query) = match target.split_once('?') {
         Some((path, query)) => (path, query),
@@ -303,7 +329,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
     let host_ok = host
         .as_deref()
         .is_some_and(|h| h == format!("127.0.0.1:{port}"));
-    if path.starts_with("/api/") && !host_ok {
+    if path.starts_with("/api/") && (!host_ok || has_origin) {
         respond(&mut stream, 403, "application/json; charset=utf-8", br#"{"ok":false,"error":"forbidden host"}"#);
         return Ok(());
     }
@@ -333,7 +359,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                 }
                 _ => shared.state_rev(),
             };
-            let status = shared.status.lock().unwrap().clone();
+            let status = shared.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
             // Only the fields the desktop app consumes; config/font/work
             // area used to ride along for the retired web settings page.
             let payload = json!({
@@ -357,24 +383,14 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
         ("POST", "/api/config") => match parse_config_body(&body) {
             Ok(mut cfg) => {
                 cfg.sanitize();
+                let mut current = shared.config.lock().unwrap_or_else(|e| e.into_inner());
                 match config::save(&shared.config_path, &cfg) {
                     Ok(()) => {
-                        *shared.config.lock().unwrap() = cfg.clone();
+                        *current = cfg.clone();
                         let target_rev = shared.config_rev.fetch_add(1, Ordering::SeqCst) + 1;
-                        // The main loop wakes every ~16 ms and applies the new
-                        // config (re-composes/filters the current caption and
-                        // syncs status). Wait a bounded time for that so the
-                        // HTTP response does not race the caption invariant.
-                        // Never hold the config lock while waiting, and fall
-                        // back to answering `ok` at the deadline: the client
-                        // can keep polling state as before.
-                        let deadline = Instant::now() + Duration::from_millis(250);
-                        while shared.config_applied_rev.load(Ordering::SeqCst) < target_rev
-                            && Instant::now() < deadline
-                        {
-                            thread::sleep(Duration::from_millis(2));
-                        }
-                        let payload = json!({"ok": true, "config": cfg});
+                        drop(current);
+                        let applied = shared.wait_applied(target_rev, Duration::from_millis(250));
+                        let payload = json!({"ok": true, "applied": applied, "config": cfg});
                         respond(&mut stream, 200, "application/json; charset=utf-8", payload.to_string().as_bytes());
                     }
                     Err(err) => {
@@ -416,7 +432,23 @@ pub fn write_instance_file(path: &PathBuf, url: &str, font: &str, token: &str) -
         fs::create_dir_all(parent)?;
     }
     let data = json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token});
-    fs::write(path, serde_json::to_string_pretty(&data)? + "\n")?;
+    // Publish in one rename so readers never observe a partial token.
+    let temp = path.with_extension(format!("{}.tmp", generate_token()?));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let bytes = serde_json::to_vec_pretty(&data)?;
+    let mut file = options.open(&temp)?;
+    let result = file.write_all(&bytes);
+    drop(file);
+    if let Err(err) = result.and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(temp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -510,18 +542,88 @@ mod tests {
     }
 
     #[test]
+    fn instance_replacement_publishes_only_current_token() {
+        let root = std::env::temp_dir().join(format!("veyra-instance-{}", generate_token().unwrap()));
+        let path = root.join("instance.json");
+        let url = "http://127.0.0.1:12345/";
+        for _ in 0..2 {
+            let token = generate_token().unwrap();
+            write_instance_file(&path, url, "font", &token).unwrap();
+            let data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(data["token"], token);
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+            }
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn connection_slots_are_bounded_and_reusable() {
+        let shared = Shared::new(PathBuf::new(), Config::default()).unwrap();
+        let mut slots: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| ConnectionSlot::acquire(&shared).unwrap()).collect();
+        assert!(ConnectionSlot::acquire(&shared).is_none());
+        slots.pop();
+        assert!(ConnectionSlot::acquire(&shared).is_some());
+        drop(slots);
+        assert_eq!(shared.active_conns.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn config_ack_waits_for_target_and_remembers_early_completion() {
+        let shared = Shared::new(PathBuf::new(), Config::default()).unwrap();
+        shared.mark_applied(1);
+        assert!(!shared.wait_applied(2, Duration::from_millis(5)));
+        let other = shared.clone();
+        let waiter = thread::spawn(move || other.wait_applied(2, Duration::from_secs(2)));
+        shared.mark_applied(2);
+        assert!(waiter.join().unwrap());
+        assert!(shared.wait_applied(2, Duration::ZERO));
+    }
+
+    #[test]
+    fn native_api_requires_host_token_and_no_browser_origin() {
+        let shared = Shared::new(PathBuf::new(), Config::default()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        shared.port.store(addr.port(), Ordering::SeqCst);
+        let token = format!("X-Veyra-Token: {}\r\n", shared.token);
+        for (host, headers, status) in [
+            (addr.to_string(), String::new(), 401),
+            ("localhost".to_string(), token.clone(), 403),
+            (addr.to_string(), format!("{token}Origin: null\r\n"), 403),
+            (addr.to_string(), format!("{token}{token}"), 400),
+            (addr.to_string(), token, 200),
+        ] {
+            let mut client = TcpStream::connect(addr).unwrap();
+            let body = r#"{"action":"toggle_visible"}"#;
+            write!(client, "POST /api/action HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            handle_connection(listener.accept().unwrap().0, shared.clone()).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with(&format!("HTTP/1.1 {status} ")), "{response}");
+            assert_eq!(shared.action.load(Ordering::SeqCst) != 0, status == 200);
+        }
+    }
+
+    #[test]
     fn token_matching_requires_exact_token() {
         assert!(token_matches("abc123", Some("abc123")));
         assert!(!token_matches("abc123", Some("abc124")));
         assert!(!token_matches("abc123", Some("abc12")));
         assert!(!token_matches("abc123", None));
-        assert_eq!(generate_token().len(), 32);
-        assert_ne!(generate_token(), generate_token());
+        assert_eq!(generate_token().unwrap().len(), 32);
+        assert_ne!(generate_token().unwrap(), generate_token().unwrap());
     }
 
     #[test]
     fn long_poll_wait_wakes_on_notify_and_times_out_otherwise() {
-        let shared = Shared::new(PathBuf::from("config.json"), Config::default());
+        let shared = Shared::new(PathBuf::from("config.json"), Config::default()).unwrap();
         // Timeout: revision unchanged.
         let started = Instant::now();
         assert_eq!(shared.wait_state_rev(0, Duration::from_millis(60)), 0);

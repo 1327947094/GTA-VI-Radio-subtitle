@@ -219,7 +219,7 @@ fn install(paths: &[PathBuf], dest: &Path, status: impl Fn(&str)) -> Result<Reso
                 count
             ));
             let target = stage.join(name);
-            fs::create_dir_all(target.parent().unwrap())?;
+            fs::create_dir_all(target.parent().ok_or("无效的资源路径")?)?;
             let mut out = BufWriter::with_capacity(256 << 10, File::create_new(&target)?);
             if io::copy(&mut file.take(size + 1), &mut out)? != size {
                 return Err("ZIP 文件长度不一致".into());
@@ -291,9 +291,9 @@ fn publish<'a>(
     let commit = (|| -> Result<ResourceInfo> {
         for (i, rel) in files.iter().enumerate() {
             let to = dest.join(rel);
-            let parent = to.parent().unwrap();
+            let parent = to.parent().ok_or("无效的目标路径")?;
             fs::create_dir_all(parent)?;
-            if parent.canonicalize()? != canonical.join(parent.file_name().unwrap())
+            if parent.canonicalize()? != canonical.join(parent.file_name().ok_or("无效的目录名")?)
                 || parent.symlink_metadata()?.is_symlink()
             {
                 return Err("目标资源目录不能是链接".into());

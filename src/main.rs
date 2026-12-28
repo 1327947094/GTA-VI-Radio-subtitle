@@ -58,12 +58,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, WM_HOTKEY, WM_QUIT,
 };
 #[cfg(windows)]
-use windows::core::{w, BOOL, PCWSTR};
+use windows::core::{w, BOOL};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(windows)]
 const MUTEX_NAME_W: windows::core::PCWSTR = w!("Local\\VeyraSubOverlay");
-#[cfg(windows)]
 
 const HOTKEY_QUIT: i32 = 1;
 const HOTKEY_TOGGLE: i32 = 2;
@@ -563,12 +562,13 @@ fn pump_messages(shared: &Arc<settings::Shared>, quit: &mut bool) {
 // ---------------------------------------------------------------------------
 
 fn toggle_visible(shared: &Arc<settings::Shared>) {
-    let mut next = shared.config.lock().unwrap().clone();
+    let mut current = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut next = current.clone();
     next.visible = !next.visible;
     next.sanitize();
     match config::save(&shared.config_path, &next) {
         Ok(()) => {
-            *shared.config.lock().unwrap() = next.clone();
+            *current = next.clone();
             shared.config_rev.fetch_add(1, Ordering::SeqCst);
             log_line(&format!("切换字幕显示：visible={}", next.visible));
         }
@@ -579,7 +579,7 @@ fn toggle_visible(shared: &Arc<settings::Shared>) {
 }
 
 fn initialize_status(shared: &Arc<settings::Shared>, demo: bool, no_capture: bool, expected: u32, device_label: &str) {
-    let mut status = shared.status.lock().unwrap();
+    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
     if demo {
         status.worker = "演示模式".into();
         status.worker_detail = "示例字幕循环（未启动识别引擎）".into();
@@ -617,7 +617,7 @@ fn handle_event(
 ) {
     match event {
         AppEvent::WorkerStarting => {
-            let mut status = shared.status.lock().unwrap();
+            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             status.performance = None;
             status.worker = "启动中…".into();
             status.worker_detail = "正在启动识别引擎…".into();
@@ -633,7 +633,7 @@ fn handle_event(
             } else {
                 format!("通道：{}", channels.join("、"))
             };
-            shared.status.lock().unwrap().worker_detail = detail;
+            shared.status.lock().unwrap_or_else(|e| e.into_inner()).worker_detail = detail;
             shared.notify_state_changed();
             log_line(&format!("识别引擎就绪，通道：[{}]", channels.join(", ")));
         }
@@ -641,7 +641,7 @@ fn handle_event(
             let total = loaded.saturating_add(loading).max(expected);
             let all_ready = loading == 0 && issues.is_empty() && loaded >= expected;
             {
-                let mut status = shared.status.lock().unwrap();
+                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.resources_loaded = loaded;
                 status.resources_total = total;
                 status.resources_issues = issues.clone();
@@ -665,13 +665,13 @@ fn handle_event(
             ));
         }
         AppEvent::WorkerError(message) => {
-            shared.status.lock().unwrap().last_error = Some(message.clone());
+            shared.status.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(message.clone());
             shared.notify_state_changed();
             log_line(&format!("识别引擎错误：{message}"));
         }
         AppEvent::WorkerExited { detail } => {
             {
-                let mut status = shared.status.lock().unwrap();
+                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.performance = None;
                 status.worker = "已退出，准备重启…".into();
                 status.worker_detail = detail.clone();
@@ -685,7 +685,7 @@ fn handle_event(
             log_line(&format!("识别引擎退出：{detail}"));
         }
         AppEvent::Performance(summary) => {
-            shared.status.lock().unwrap().performance = Some(summary);
+            shared.status.lock().unwrap_or_else(|e| e.into_inner()).performance = Some(summary);
             // ~1 Hz: also carries the latest packets_sent to the GUI.
             shared.notify_state_changed();
         }
@@ -743,13 +743,13 @@ fn handle_event(
             }
         }
         AppEvent::AudioSent { epoch: _, bytes: _ } => {
-            let mut status = shared.status.lock().unwrap();
+            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             status.packets_sent = status.packets_sent.saturating_add(1);
         }
         AppEvent::CaptureStarted { format, bits, float, device_label } => {
             let description = audio_format_description(format, bits, float);
             {
-                let mut status = shared.status.lock().unwrap();
+                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.capture = "采集中".into();
                 status.device = device_label.clone();
                 status.audio_format = description.clone();
@@ -760,7 +760,7 @@ fn handle_event(
         }
         AppEvent::CaptureError(message) => {
             {
-                let mut status = shared.status.lock().unwrap();
+                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.capture = "采集失败，正在重试…".into();
                 status.last_error = Some(message.clone());
             }
@@ -815,7 +815,7 @@ fn sync_caption_status(
         ),
         None => (None, None, None, 0),
     };
-    let mut status = shared.status.lock().unwrap();
+    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
     status.caption_active = active;
     status.source_kind = source_kind;
     status.translation_available = translation_available;
@@ -1232,7 +1232,7 @@ fn run_app(cli: Cli) -> Result<i32> {
             .unwrap_or_else(|| selected_regions.len() as u32)
     };
 
-    let shared = settings::Shared::new(paths.config.clone(), cfg.clone());
+    let shared = settings::Shared::new(paths.config.clone(), cfg.clone())?;
 
     let font_arg = match locate_bundled_font(&paths.app_dir) {
         Some(path) => {
@@ -1246,10 +1246,8 @@ fn run_app(cli: Cli) -> Result<i32> {
     };
     let mut overlay = Overlay::create(&font_arg).context("创建字幕叠加窗口失败")?;
     let font_desc = overlay.font_description();
-    *shared.font.lock().unwrap() = font_desc.clone();
     log_line(&format!("字幕字体：{font_desc}"));
     let work_area = overlay.work_area_logical();
-    *shared.work_area.lock().unwrap() = work_area;
     log_line(&format!("主显示器工作区（逻辑像素）：{} × {}", work_area.0, work_area.1));
     // Give the two initially-hidden regions their configured rectangle right
     // away; otherwise Windows leaves them at the default 400x125 placeholder
@@ -1289,7 +1287,7 @@ fn run_app(cli: Cli) -> Result<i32> {
             }
             Err(err) => {
                 log_line(&format!("启动本地控制服务失败：{err:#}"));
-                shared.status.lock().unwrap().last_error = Some(format!("本地控制服务启动失败：{err:#}"));
+                shared.status.lock().unwrap_or_else(|e| e.into_inner()).last_error = Some(format!("本地控制服务启动失败：{err:#}"));
             }
         }
     }
@@ -1302,6 +1300,7 @@ fn run_app(cli: Cli) -> Result<i32> {
 
     let stop = Arc::new(AtomicBool::new(false));
     let (events_tx, events_rx): (Sender<AppEvent>, Receiver<AppEvent>) = mpsc::channel();
+    let mut startup_error = None;
     let mut capture_handle: Option<JoinHandle<()>> = None;
     let mut manager_handle: Option<JoinHandle<()>> = None;
     if !demo {
@@ -1310,27 +1309,42 @@ fn run_app(cli: Cli) -> Result<i32> {
             drop(audio_tx);
         } else {
             let device_id = cli.device_id.clone().filter(|id| !id.is_empty());
-            capture_handle = Some(audio::spawn_capture(
+            capture_handle = match audio::spawn_capture(
                 device_id,
                 device_label.clone(),
                 stop.clone(),
                 audio_tx,
                 events_tx.clone(),
-            ));
+            ) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    startup_error = Some(format!("无法启动音频采集线程，请重新开始识别：{err}"));
+                    None
+                }
+            };
         }
         let manifest_path = filtered
             .as_ref()
             .map(|info| info.path.clone())
             .unwrap_or_else(|| paths.filtered_manifest.clone());
         let music_only = filtered.as_ref().is_some_and(|m| m.enabled.iter().all(|id| matches!(id.as_str(), "radio" | "music")));
-        manager_handle = Some(native_worker::spawn(manifest_path, music_only, cfg.performance, stop.clone(), events_tx.clone(), audio_rx));
+        if cli.no_capture || capture_handle.is_some() {
+            match native_worker::spawn(manifest_path, music_only, cfg.performance, stop.clone(), events_tx.clone(), audio_rx) {
+                Ok(handle) => manager_handle = Some(handle),
+                Err(err) => {
+                    startup_error = Some(format!("无法启动识别线程，请重新开始识别：{err}"));
+                }
+            }
+        }
     }
 
     let mut captions = CaptionState::new();
     let mut music = MusicController::new();
-    let mut last_rev = shared.config_rev.load(Ordering::SeqCst);
+    let mut last_rev = 1;
+    let mut applied_rev = 0;
     let mut demo_state = DemoState::new();
-    let mut quit = false;
+    // Even a partial startup goes through normal thread, instance and hotkey cleanup.
+    let mut quit = startup_error.is_some();
 
     // Per-region fade and render bookkeeping. Region order is RegionKey::ALL
     // (0 = talk, 1 = music, 2 = npc).
@@ -1603,7 +1617,10 @@ fn run_app(cli: Cli) -> Result<i32> {
         // Publish "this config revision has been applied" only after the
         // caption/music states and the mirrored status are all updated.
         // `POST /api/config` waits for this flag before answering.
-        shared.config_applied_rev.store(rev, Ordering::SeqCst);
+        if applied_rev != rev {
+            shared.mark_applied(rev);
+            applied_rev = rev;
+        }
 
         if quit {
             break;
@@ -1646,6 +1663,9 @@ fn run_app(cli: Cli) -> Result<i32> {
     }
     if let Some(url) = &our_instance_url {
         remove_instance_if_ours(&paths.instance, std::process::id(), url);
+    }
+    if let Some(detail) = startup_error {
+        crate::bail!("{detail}");
     }
     log_line("已退出");
     Ok(0)
@@ -2043,7 +2063,7 @@ mod tests {
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::SeqCst)
         ));
-        settings::Shared::new(path, cfg.clone())
+        settings::Shared::new(path, cfg.clone()).unwrap()
     }
 
     fn test_caption(kind: &str, source: &str, translation: &str, valid_until_us: i64) -> CaptionEvent {
@@ -2089,7 +2109,7 @@ mod tests {
         // Npc is fully shown while Talk is still fading in: report Npc.
         sync_caption_status(&shared, &captions, &music, [false, false, true, false]);
         {
-            let status = shared.status.lock().unwrap();
+            let status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             assert!(status.caption_active);
             assert_eq!(status.source_kind.as_deref(), Some("npc"));
             assert!(!status.translation_available, "npc is source-only");
@@ -2102,7 +2122,7 @@ mod tests {
         // Both shown: Talk wins by the documented Talk → Npc → Police order.
         sync_caption_status(&shared, &captions, &music, [true, false, true, false]);
         {
-            let status = shared.status.lock().unwrap();
+            let status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             assert!(status.caption_active);
             assert_eq!(status.source_kind.as_deref(), Some("radio"));
             assert!(status.translation_available, "radio is translated");
@@ -2111,7 +2131,7 @@ mod tests {
         // Nothing fully shown: caption fields are cleared.
         sync_caption_status(&shared, &captions, &music, [false, false, false, false]);
         {
-            let status = shared.status.lock().unwrap();
+            let status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             assert!(!status.caption_active);
             assert_eq!(status.source_kind, None);
             assert!(!status.translation_available);
@@ -2123,7 +2143,7 @@ mod tests {
         assert!(music.on_event(Some(test_music_snapshot(now_us)), now_us, now, 1_000));
         sync_caption_status(&shared, &captions, &music, [true, true, true, true]);
         {
-            let status = shared.status.lock().unwrap();
+            let status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
             assert!(!status.caption_active);
             assert_eq!(status.source_kind, None);
             assert!(!status.translation_available);
@@ -2139,7 +2159,7 @@ mod tests {
         assert!(!music.on_event(None, now_us + 5_000_001, now, 1_000));
         assert!(music.is_active(), "music lingers on a clear event");
         sync_caption_status(&shared, &captions, &music, [true, true, true, true]);
-        assert!(!shared.status.lock().unwrap().caption_active);
+        assert!(!shared.status.lock().unwrap_or_else(|e| e.into_inner()).caption_active);
         let now = Instant::now();
         assert!(
             !music.tick(now_us + 5_000_001 + 1_000_000, now, 1_000),
@@ -2149,7 +2169,7 @@ mod tests {
         assert!(music.tick(now_us + 5_000_001 + 1_000_001, now, 1_000));
         assert!(!music.is_active());
         sync_caption_status(&shared, &captions, &music, [true, false, true, false]);
-        let status = shared.status.lock().unwrap();
+        let status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
         assert!(status.caption_active);
         assert_eq!(status.source_kind.as_deref(), Some("radio"));
         assert!(status.translation_available);

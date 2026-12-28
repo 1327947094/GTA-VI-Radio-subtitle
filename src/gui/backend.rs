@@ -6,8 +6,8 @@
 //! enumeration (`veyrasub-core.exe --list-devices`) runs on short-lived helper
 //! threads so a slow enumeration never delays Start/Stop.
 //!
-//! Time is measured with `Instant` and the loop wakes every [`RECV_TICK`]
-//! (50 ms) or as soon as a command arrives. No external HTTP crate is used:
+//! Only start and stop deadlines need a periodic [`RECV_TICK`]
+//! (50 ms). Otherwise the loop blocks on commands and state changes. No external HTTP crate is used:
 //! the handful of loopback requests are written with `std::net::TcpStream`.
 //!
 //! # Note on `start`
@@ -37,9 +37,14 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 /// Label of the implicit "follow the Windows default output" selection.
 pub const DEFAULT_DEVICE_LABEL: &str = "系统默认输出（跟随 Windows 切换）";
 
+#[cfg(not(windows))]
+pub const DEFAULT_DEVICE_LABEL: &str = "系统默认输出（跟随系统切换）";
+
+#[cfg(windows)]
 /// `CREATE_NO_WINDOW` from the Win32 process creation flags.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -701,9 +706,16 @@ impl Manager {
         let stop = Arc::new(AtomicBool::new(false));
         self.state_stop = Some(Arc::clone(&stop));
         let tx = self.tx.clone();
-        let _ = thread::Builder::new()
+        if let Err(err) = thread::Builder::new()
             .name("gui-state-watch".to_string())
-            .spawn(move || state_watch_loop(session, url, token, rev, stop, tx));
+            .spawn(move || state_watch_loop(session, url, token, rev, stop, tx))
+        {
+            // A failed local watcher must not remove another process's descriptor.
+            if self.adopted {
+                self.backend_pid = None;
+            }
+            self.enter_error(format!("无法启动状态监听线程：{err}"));
+        }
     }
 
     fn stop_state_watch(&mut self) {
@@ -1225,7 +1237,17 @@ fn terminate_pid(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn terminate_pid(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: `kill` with a positive pid targets exactly that process and
+    // SIGKILL cannot be caught; no pointers or Rust memory are involved.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) == 0 }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn terminate_pid(_pid: u32) -> bool {
     false
 }
@@ -1509,12 +1531,16 @@ fn parse_instance(text: &str) -> Option<InstanceInfo> {
     }
     let url = value.get("settings_url")?.as_str()?;
     let settings_url = normalize_loopback_base_url(url)?;
-    let token = value
-        .get("token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_string);
+    let token = match value.get("token") {
+        None => None, // Legacy core
+        Some(value) => {
+            let t = value.as_str()?;
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some(t.to_owned())
+        }
+    };
     Some(InstanceInfo {
         pid: pid as u32,
         settings_url,
@@ -1838,7 +1864,7 @@ fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
             // else is needed from the body.
             break;
         }
-        if data.len() < size + 2 {
+        if size.checked_add(2).is_none_or(|end| end > data.len()) {
             return Err("chunked 响应体不完整".to_string());
         }
         out.extend_from_slice(&data[..size]);
@@ -1920,7 +1946,7 @@ fn response_complete(buf: &[u8]) -> bool {
         }
     }
     match content_length {
-        Some(len) => buf.len() >= head_end + sep_len + len,
+        Some(len) => buf.len().saturating_sub(head_end + sep_len) >= len,
         None => false,
     }
 }
@@ -2121,7 +2147,7 @@ mod tests {
         assert_eq!(s.status.label(), "Idle");
         assert_eq!(s.selected_device, None);
         assert_eq!(s.selected_device_name, DEFAULT_DEVICE_LABEL);
-        assert_eq!(s.selected_device_name, "系统默认输出（跟随 Windows 切换）");
+        assert_eq!(s.selected_device_name, DEFAULT_DEVICE_LABEL);
         assert_eq!(s.backend_url, None);
         assert_eq!(s.backend_pid, None);
         assert!(s.devices.is_empty());
@@ -2177,6 +2203,7 @@ mod tests {
         for bad in [
             "not json",
             "{}",
+            r#"{"pid": 1, "settings_url":"http://127.0.0.1:80/", "token":"aa\r\nbad"}"#,
             r#"{"pid": 0, "settings_url": "http://127.0.0.1:80/"}"#,
             r#"{"pid": -3, "settings_url": "http://127.0.0.1:80/"}"#,
             r#"{"pid": 5, "settings_url": "http://10.0.0.1:80/"}"#,
@@ -2227,6 +2254,9 @@ mod tests {
 
     #[test]
     fn http_response_parses_content_length_and_chunked() {
+        assert!(decode_chunked(format!("{:x}\r\n", usize::MAX).as_bytes()).is_err());
+        let huge = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", usize::MAX);
+        assert!(!response_complete(huge.as_bytes()));
         let raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}trailing";
         let parsed = parse_http_response(raw).unwrap();
         assert_eq!(parsed.status, 200);
@@ -2274,10 +2304,11 @@ mod tests {
         );
         let url = format!("http://127.0.0.1:{port}/api/action");
         let payload = br#"{"action":"quit"}"#;
-        let body = http_post_json(&url, payload, Duration::from_millis(500), Duration::from_millis(1000), None).unwrap();
+        let body = http_post_json(&url, payload, Duration::from_millis(500), Duration::from_millis(1000), Some("bc12")).unwrap();
         assert_eq!(body, br#"{"ok":true}"#);
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
         assert!(request.starts_with("POST /api/action HTTP/1.1\r\n"), "{request}");
+        assert!(request.contains("X-Veyra-Token: bc12\r\n"), "{request}");
         assert!(request.contains("Content-Type: application/json\r\n"), "{request}");
         assert!(request.contains(&format!("Content-Length: {}\r\n", payload.len())), "{request}");
         assert!(request.ends_with(std::str::from_utf8(payload).unwrap()), "{request}");
@@ -2298,6 +2329,30 @@ mod tests {
         assert_eq!(resp.status, 400);
         assert_eq!(error_message_from_body(&resp.body).as_deref(), Some("bad cfg"));
         let _ = handle.join().unwrap();
+    }
+
+    #[test]
+    fn watch_sends_token_and_revision_and_forwards_status() {
+        let (port, server) = spawn_fake_server(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"rev\":6,\"status\":{\"worker\":\"ready\"}}",
+        );
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let worker = thread::spawn(move || state_watch_loop(
+            9, format!("http://127.0.0.1:{port}/"), Some("abc123".into()), Some(5), flag, tx,
+        ));
+        let received = rx.recv_timeout(Duration::from_secs(3));
+        stop.store(true, Ordering::SeqCst);
+        worker.join().unwrap();
+        let request = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(request.starts_with("GET /api/state?since=5&wait_ms=25000 HTTP/1.1\r\n"));
+        assert!(request.contains("X-Veyra-Token: abc123\r\n"));
+        let Ok(Cmd::CoreState { session: 9, result: Ok(fields) }) = received else {
+            panic!("missing watch reply");
+        };
+        assert_eq!(fields.rev, Some(6));
+        assert_eq!(fields.worker.as_deref(), Some("ready"));
     }
 
     #[test]

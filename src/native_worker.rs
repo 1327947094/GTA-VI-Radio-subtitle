@@ -17,7 +17,7 @@ fn failed_open_reports_exit_and_retry_can_stop() {
         stop.clone(),
         out,
         rx,
-    );
+    ).unwrap();
     assert!(matches!(
         events.recv_timeout(Duration::from_secs(2)),
         Ok(AppEvent::WorkerStarting)
@@ -62,7 +62,7 @@ fn replay_capture_packets() {
         profile: serde_json::from_value(serde_json::Value::String(profile)).unwrap(),
     };
     println!("profile={:?}", settings.profile);
-    let handle = spawn(filtered.clone(), false, settings, stop.clone(), out, rx);
+    let handle = spawn(filtered.clone(), false, settings, stop.clone(), out, rx).unwrap();
     let mut reports = 0;
     use std::io::Read;
     let mut input = std::io::BufReader::new(
@@ -255,7 +255,7 @@ pub fn spawn(
     stop: Arc<AtomicBool>,
     events: Sender<AppEvent>,
     audio: Receiver<AudioPacket>,
-) -> JoinHandle<()> {
+) -> std::io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("rust-recognition".into())
         .spawn(move || {
@@ -283,7 +283,6 @@ pub fn spawn(
                 }
             }
         })
-        .expect("start native recognition")
 }
 fn clear(events: &Sender<AppEvent>) {
     let _ = events.send(AppEvent::Caption(None));
