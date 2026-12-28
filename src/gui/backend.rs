@@ -2807,6 +2807,15 @@ mod tests {
         let s = h.snapshot();
         assert_eq!(s.selected_device_name, "Speakers X");
         assert!(s.generation > generation_before);
+        // The snapshot flips before the manager thread persists ui_state;
+        // wait for the file instead of assuming it is already written.
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                fs::read_to_string(ui_state_path(td.path()))
+                    .is_ok_and(|text| text.contains("dev-x"))
+            }),
+            "ui_state should be persisted"
+        );
         let stored: Value =
             serde_json::from_str(&fs::read_to_string(ui_state_path(td.path())).unwrap()).unwrap();
         assert_eq!(stored["device_id"], json!("dev-x"));
