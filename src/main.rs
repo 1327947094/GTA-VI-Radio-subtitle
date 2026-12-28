@@ -374,10 +374,14 @@ fn default_install_dir() -> PathBuf {
 
 fn locate_bundled_font(app_dir: &Path) -> Option<PathBuf> {
     let rel = Path::new("assets").join("fonts").join("NotoSansSC-VF.ttf");
-    let mut roots: Vec<PathBuf> = vec![default_install_dir(), app_dir.to_path_buf()];
+    // The explicit app dir wins over the install dir / exe location: a
+    // portable layout (or a test fixture) must not be shadowed by a font
+    // that happens to sit next to the binary.
+    let mut roots: Vec<PathBuf> = vec![app_dir.to_path_buf()];
     if let Some(parent) = app_dir.parent() {
         roots.push(parent.to_path_buf());
     }
+    roots.push(default_install_dir());
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             roots.push(dir.to_path_buf());
