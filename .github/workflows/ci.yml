@@ -32,18 +32,16 @@ jobs:
       - name: Install Rust (stable + clippy)
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Cargo build
         uses: Swatinem/rust-cache@v2
 
-      # NOTE: the codebase is not rustfmt-formatted yet (a default
-      # `cargo fmt --check` reports ~1500 diffs), and clippy style lints
-      # number in the hundreds, so neither is a hard gate for now.
-      # Correctness lints ARE enforced; tighten this to `-D warnings`
-      # once the existing warnings are cleaned up.
-      - name: Clippy (correctness lints are errors)
-        run: cargo clippy --all-targets --locked -- -D clippy::correctness
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run full test suite
         run: cargo test --all-targets --locked
