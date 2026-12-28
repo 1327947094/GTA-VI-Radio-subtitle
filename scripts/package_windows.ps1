@@ -21,6 +21,7 @@ try {
         'VeyraSub.exe' = 'target/portable/release/veyrasub.exe'
         'bin/veyrasub-core.exe' = 'target/portable/release/veyrasub-core.exe'
         'README.md' = 'docs/WINDOWS_PORTABLE.md'
+        'CHANGELOG.md' = 'CHANGELOG.md'
     }
     foreach ($file in @('LICENSE', 'assets/fonts/NotoSansSC-VF.ttf', 'licenses/NotoSansSC-OFL.txt', 'licenses/LICENSE-audfprint',
             'licenses/FONT_SOURCE.md', 'licenses/Veyra-LocalizationPlus-GPL-3.0.txt',
@@ -48,5 +49,7 @@ try {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $files[$key], "VeyraSub/$key")
         }
     } finally { $archive.Dispose() }
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $output).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$output.sha256", "$hash  $([IO.Path]::GetFileName($output))" + [char]10, [Text.Encoding]::ASCII)
     Write-Output $output
 } finally { Pop-Location }

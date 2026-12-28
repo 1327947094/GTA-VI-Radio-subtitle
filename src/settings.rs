@@ -36,6 +36,7 @@ pub struct Shared {
     applied: Mutex<u64>,
     applied_changed: Condvar,
     pub action: AtomicU32,
+    overlay: thread::Thread,
     /// Per-instance API token; only the desktop app (which reads
     /// `instance.json`) is expected to know it.
     pub token: String,
@@ -58,6 +59,7 @@ impl Shared {
             applied: Mutex::new(0),
             applied_changed: Condvar::new(),
             action: AtomicU32::new(0),
+            overlay: thread::current(),
             token: generate_token()?,
             port: AtomicU16::new(0),
             state_rev: Mutex::new(0),
@@ -389,6 +391,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                         *current = cfg.clone();
                         let target_rev = shared.config_rev.fetch_add(1, Ordering::SeqCst) + 1;
                         drop(current);
+                        shared.overlay.unpark();
                         let applied = shared.wait_applied(target_rev, Duration::from_millis(250));
                         let payload = json!({"ok": true, "applied": applied, "config": cfg});
                         respond(&mut stream, 200, "application/json; charset=utf-8", payload.to_string().as_bytes());
@@ -417,6 +420,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                 respond(&mut stream, 400, "application/json; charset=utf-8", payload.to_string().as_bytes());
             } else {
                 shared.action.fetch_or(flag, Ordering::SeqCst);
+                shared.overlay.unpark();
                 respond(&mut stream, 200, "application/json; charset=utf-8", br#"{"ok":true}"#);
             }
         }

@@ -4,6 +4,8 @@
 2. 在界面中选择已有的 GameSub 资源目录，或使用「导入资源」。压缩包不含识别资源。
 3. 音乐模式加载电台和音乐。游戏模式额外加载 NPC 和警频。
 
+识别资源（GameSub 四库）可从 [Veyra LocalizationPlus 2.2.x · v2 发布页](https://github.com/liusihang/Veyra-LocalizationPlus/releases#release-v2.2.x-LocalizationPlus-v2) 按需下载，然后通过软件导入。
+
 停止识别后，可在主窗口底部切换性能档位或开启性能监控。建议先用均衡档。若游戏中音频积压持续增加，可试用自适应或节能档。
 
 运行时的 `runtime/instance.json` 含有本地控制令牌。请勿分享该文件，建议解压到个人可写目录。

@@ -102,7 +102,7 @@ pub const RESOURCE_DOTS: [D2D1_COLOR_F; 4] = [
 // --- metrics --------------------------------------------------------------
 pub const LOGICAL_W: f32 = 1040.0;
 pub const LOGICAL_H: f32 = 690.0;
-pub const VERSION: &str = "0.6.1";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FONT_FAMILY: &str = "Microsoft YaHei UI";
 
 pub const TITLEBAR_H: f32 = 44.0;

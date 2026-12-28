@@ -832,6 +832,12 @@ pub struct MacWindow {
 }
 
 impl MacWindow {
+    pub fn defer_tick(&self, ms: u32) {
+        if let Some(timer) = self.inner.timer.borrow().as_ref() {
+            timer.setFireDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(ms as f64 / 1000.));
+        }
+    }
+
     /// 创建并显示所需的一切？——只创建窗口、视图、delegate 与定时器；窗口保持隐藏直到
     /// [`MacWindow::show`] / [`MacWindow::show_and_activate`]（或先 `present` 再 `show`）。
     ///

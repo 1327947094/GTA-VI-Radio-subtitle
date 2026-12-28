@@ -290,145 +290,7 @@ fn work_area(hwnd: HWND) -> RECT {
     }
 }
 
-fn phys(r: (f32, f32, f32, f32), s: f32) -> (f32, f32, f32, f32) {
-    (r.0 * s, r.1 * s, r.2 * s, r.3 * s)
-}
-
-fn option_index(id: &str) -> Option<usize> {
-    id.strip_prefix("main.device.option.")?.parse::<usize>().ok()
-}
-
-/// Hit id of a recognition-category chip (`main.kind.radio|music|npc|police`).
-fn kind_hit_id(key: config::RegionKey) -> String {
-    format!("main.kind.{}", key.kind_key())
-}
-
-/// Region for a category-chip hit id.
-fn kind_from_hit(id: &str) -> Option<config::RegionKey> {
-    id.strip_prefix("main.kind.").and_then(config::RegionKey::from_kind_key)
-}
-
-/// 主窗口动作行里的识别模式预设按钮：`main.preset.music|game`。
-fn preset_hit_id(preset: config::RecognitionPreset) -> &'static str {
-    match preset {
-        config::RecognitionPreset::Music => "main.preset.music",
-        config::RecognitionPreset::Game => "main.preset.game",
-    }
-}
-
-fn preset_from_hit(id: &str) -> Option<config::RecognitionPreset> {
-    match id {
-        "main.preset.music" => Some(config::RecognitionPreset::Music),
-        "main.preset.game" => Some(config::RecognitionPreset::Game),
-        _ => None,
-    }
-}
-
-include!("../performance_controls.rs");
-
-fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
-    match preset {
-        config::RecognitionPreset::Music => theme::BTN_PRESET_MUSIC,
-        config::RecognitionPreset::Game => theme::BTN_PRESET_GAME,
-    }
-}
-
-/// Chinese label shown on the chip; the same names are used by the editor
-/// and the settings editor for the four regions.
-fn kind_label(key: config::RegionKey) -> &'static str {
-    match key {
-        config::RegionKey::Talk => "电台",
-        config::RegionKey::Music => "音乐",
-        config::RegionKey::Npc => "NPC",
-        config::RegionKey::Police => "警察",
-    }
-}
-
-/// Category accent as a hit `color` string (matches `theme::RESOURCE_DOTS`).
-fn kind_color_hex(key: config::RegionKey) -> &'static str {
-    match key {
-        config::RegionKey::Talk => "#FFC15A",
-        config::RegionKey::Music => "#FF9F6E",
-        config::RegionKey::Npc => "#9DB7FF",
-        config::RegionKey::Police => "#7BDDF2",
-    }
-}
-
-/// `Config.enabled_kinds` after toggling `key`, in canonical order. `None`
-/// means the toggle would leave no category enabled, which is not allowed:
-/// the last remaining chip cannot be switched off.
-fn toggled_kinds(cfg: &config::Config, key: config::RegionKey) -> Option<Vec<String>> {
-    let mut on = [false; 4];
-    for k in config::RegionKey::ALL {
-        on[k.index()] = cfg.is_region_enabled(k);
-    }
-    on[key.index()] = !on[key.index()];
-    if !on.iter().any(|v| *v) {
-        return None;
-    }
-    Some(
-        config::RegionKey::ALL
-            .iter()
-            .filter(|k| on[k.index()])
-            .map(|k| k.kind_key().to_string())
-            .collect(),
-    )
-}
-
-fn is_default_selected(ctx: &AppCtx) -> bool {
-    match ctx.snapshot.selected_device.as_deref() {
-        None => true,
-        Some(s) if s.is_empty() => true,
-        _ => false,
-    }
-}
-
-fn device_label_text(ctx: &AppCtx) -> String {
-    let snap = &ctx.snapshot;
-    if snap.selected_device.is_none() || snap.selected_device_name.trim().is_empty() {
-        DEFAULT_DEVICE_LABEL.to_string()
-    } else {
-        snap.selected_device_name.clone()
-    }
-}
-
-/// Single line shown in the error bar slot: `(title, message)`.
-fn error_bar(ctx: &AppCtx) -> Option<(String, String)> {
-    match &ctx.snapshot.status {
-        BackendStatus::Starting | BackendStatus::Stopping => None,
-        BackendStatus::Error(m) => {
-            let detail = if !m.trim().is_empty() {
-                m.clone()
-            } else if let Some(e) = ctx.snapshot.last_error.as_deref().filter(|e| !e.trim().is_empty()) {
-                e.to_string()
-            } else {
-                "核心进程未能启动，请检查本地运行环境".to_string()
-            };
-            Some(("启动失败".to_string(), detail))
-        }
-        _ => {
-            if let Some(e) = ctx.local_error.as_deref().filter(|e| !e.trim().is_empty()) {
-                Some(("需要注意".to_string(), e.to_string()))
-            } else if let Some(e) = ctx.snapshot.last_error.as_deref().filter(|e| !e.trim().is_empty()) {
-                Some(("需要注意".to_string(), e.to_string()))
-            } else {
-                None
-            }
-        }
-    }
-}
-
-fn effective_error(ctx: &AppCtx) -> Option<String> {
-    if let Some(e) = ctx.local_error.as_ref().filter(|e| !e.trim().is_empty()) {
-        return Some(e.clone());
-    }
-    if let BackendStatus::Error(m) = &ctx.snapshot.status {
-        if !m.trim().is_empty() {
-            return Some(m.clone());
-        }
-    }
-    ctx.snapshot.last_error.as_ref().filter(|e| !e.trim().is_empty()).cloned()
-}
+include!("../main_window_model.rs");
 
 // ---------------------------------------------------------------------------
 // Window creation and message loop
@@ -643,11 +505,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            on_lbutton_down(hwnd, lparam);
+            let (x, y) = lparam_xy(lparam);
+            dispatch_click(hwnd, x as f32, y as f32, || start_drag(hwnd, lparam));
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            on_mouse_wheel(hwnd, wparam);
+            on_mouse_wheel(hwnd, ((wparam.0 >> 16) as i16) as f32);
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -780,64 +643,6 @@ fn on_mouse_move(hwnd: HWND, lparam: LPARAM) {
     }
 }
 
-fn on_mouse_leave(hwnd: HWND) {
-    let changed = with_ctx(|ctx| {
-        if ctx.hover.is_some() {
-            ctx.hover = None;
-            true
-        } else {
-            false
-        }
-    });
-    if changed {
-        let _ = with_ctx(sync_ui);
-        invalidate(hwnd);
-    }
-}
-
-fn on_mouse_wheel(hwnd: HWND, wparam: WPARAM) {
-    let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
-    if delta == 0 {
-        return;
-    }
-    let scrolled = with_ctx(|ctx| {
-        if !ctx.drop_open || !matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_)) {
-            return false;
-        }
-        let max_scroll = ctx.snapshot.devices.len().saturating_sub(theme::DEVICE_VISIBLE_ROWS);
-        let before = ctx.drop_scroll;
-        if delta > 0 {
-            ctx.drop_scroll = ctx.drop_scroll.saturating_sub(1);
-        } else {
-            ctx.drop_scroll = (ctx.drop_scroll + 1).min(max_scroll);
-        }
-        ctx.drop_scroll = ctx.drop_scroll.min(max_scroll);
-        ctx.hover = None;
-        ctx.drop_scroll != before
-    });
-    if scrolled {
-        let _ = with_ctx(sync_ui);
-        invalidate(hwnd);
-    }
-}
-
-fn on_escape(hwnd: HWND) {
-    let changed = with_ctx(|ctx| {
-        if ctx.drop_open {
-            ctx.drop_open = false;
-            ctx.drop_scroll = 0;
-            ctx.hover = None;
-            true
-        } else {
-            false
-        }
-    });
-    if changed {
-        let _ = with_ctx(sync_ui);
-        invalidate(hwnd);
-    }
-}
-
 fn on_hotkey(hwnd: HWND, id: i32) {
     match id {
         HOTKEY_SETTINGS => open_settings(hwnd),
@@ -956,296 +761,6 @@ fn render(ctx: &mut AppCtx) -> bool {
     ok
 }
 
-// ---------------------------------------------------------------------------
-// UI state: hit-testing, shared QA state, invalidation fingerprint
-// ---------------------------------------------------------------------------
-
-fn fhit(
-    id: &str,
-    r: (f32, f32, f32, f32),
-    label: &str,
-    kind: &str,
-    color: Option<&str>,
-    on: Option<bool>,
-    disabled: bool,
-) -> Hit {
-    let l = r.0.round() as i32;
-    let t = r.1.round() as i32;
-    let rr = (r.0 + r.2).round() as i32;
-    let bb = (r.1 + r.3).round() as i32;
-    let mut h = Hit::new(id, l, t, (rr - l).max(1), (bb - t).max(1), label, kind, color, disabled);
-    h.on = on;
-    h
-}
-
-fn scaled_hit(
-    id: &str,
-    r: (f32, f32, f32, f32),
-    s: f32,
-    label: &str,
-    kind: &str,
-    color: Option<&str>,
-    on: Option<bool>,
-    disabled: bool,
-) -> Hit {
-    let (x, y, w, h) = phys(r, s);
-    fhit(id, (x, y, w, h), label, kind, color, on, disabled)
-}
-
-fn hit_at_enabled(hits: &[Hit], x: i32, y: i32) -> Option<&Hit> {
-    hits.iter()
-        .rev()
-        .find(|h| h.disabled != Some(true) && x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h)
-}
-
-fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
-    let s = ctx.scale;
-    let snap = &ctx.snapshot;
-    let busy = matches!(snap.status, BackendStatus::Starting | BackendStatus::Stopping) || ctx.resource_import.is_some();
-    let running = matches!(snap.status, BackendStatus::Running);
-    let device_enabled =
-        matches!(snap.status, BackendStatus::Idle | BackendStatus::Error(_)) && !ctx.exiting;
-    let exiting = ctx.exiting;
-    let mut hits: Vec<Hit> = Vec::with_capacity(24);
-
-    // Window buttons: canonical ids plus the dotted aliases, same rectangle.
-    // Aliases first, canonical (QA-facing) ids last: hit_at_enabled walks the
-    // list in reverse, so hover/press always report the canonical id.
-    hits.push(scaled_hit("main.win.minimize", theme::WIN_MIN, s, "最小化", "icon", None, None, false));
-    hits.push(scaled_hit("main.win_min", theme::WIN_MIN, s, "最小化", "icon", None, None, false));
-    hits.push(scaled_hit("main.win.close", theme::WIN_CLOSE, s, "关闭", "icon", None, None, false));
-    hits.push(scaled_hit("main.win_close", theme::WIN_CLOSE, s, "关闭", "icon", None, None, false));
-
-    let dev_label = device_label_text(ctx);
-    hits.push(scaled_hit(
-        "main.device",
-        theme::DEVICE_SELECT,
-        s,
-        &dev_label,
-        "device_trigger",
-        None,
-        Some(ctx.drop_open && device_enabled),
-        !device_enabled,
-    ));
-    hits.push(scaled_hit(
-        "main.device.refresh",
-        theme::DEVICE_REFRESH,
-        s,
-        "刷新设备",
-        "icon",
-        None,
-        None,
-        !device_enabled,
-    ));
-
-    let main_label = match snap.status {
-        BackendStatus::Starting => "启动中…",
-        BackendStatus::Stopping => "停止中…",
-        BackendStatus::Running => "停止字幕",
-        _ => "启动字幕",
-    };
-    let main_disabled = busy || exiting;
-    hits.push(scaled_hit(
-        "main.start_stop",
-        theme::BTN_MAIN,
-        s,
-        main_label,
-        "primary",
-        Some("#FFC15A"),
-        None,
-        main_disabled,
-    ));
-    if running {
-        // Alias with the same rectangle while running (the stable id remains
-        // `main.start_stop`; QA may also look for `main.stop`).
-        hits.push(scaled_hit(
-            "main.stop",
-            theme::BTN_MAIN,
-            s,
-            "停止字幕",
-            "primary",
-            Some("#FFC15A"),
-            None,
-            exiting,
-        ));
-    }
-    hits.push(scaled_hit(
-        "main.settings",
-        theme::BTN_SETTINGS,
-        s,
-        "设置",
-        "button",
-        None,
-        None,
-        busy || exiting,
-    ));
-    hits.push(scaled_hit(
-        "main.exit",
-        theme::BTN_EXIT,
-        s,
-        "退出",
-        "button",
-        Some("#FF7A7A"),
-        None,
-        exiting,
-    ));
-    // 0.6.0: "隐藏到托盘" sits directly left of exit. `main.hide_tray` is an
-    // alias; `main.tray` is canonical (pushed last so hover reports it).
-    hits.push(scaled_hit(
-        "main.hide_tray",
-        theme::BTN_TRAY,
-        s,
-        "隐藏到托盘",
-        "button",
-        None,
-        None,
-        exiting,
-    ));
-    hits.push(scaled_hit(
-        "main.tray",
-        theme::BTN_TRAY,
-        s,
-        "隐藏到托盘",
-        "button",
-        None,
-        None,
-        exiting,
-    ));
-    let resources_enabled = matches!(snap.status, BackendStatus::Idle | BackendStatus::Error(_))
-        && !exiting
-        && !ctx.editor_open
-        && ctx.resource_import.is_none();
-    // 识别模式预设：与下方类别芯片同一套可编辑门控（仅静止时），始终显示，
-    // 不可用时置灰；点击后直接改写 enabled_kinds 并保存，与编辑器里选预设等价。
-    let active_preset = ctx.config.recognition_preset();
-    for (id, rect, label) in performance_buttons(ctx.config.performance) {
-        hits.push(scaled_hit(id, rect, s, label, "button", None, None, !resources_editable(ctx)));
-    }
-    for preset in [config::RecognitionPreset::Music, config::RecognitionPreset::Game] {
-        hits.push(scaled_hit(
-            preset_hit_id(preset),
-            preset_rect(preset),
-            s,
-            preset.label(),
-            "segment",
-            None,
-            Some(active_preset == Some(preset)),
-            !resources_enabled,
-        ));
-    }
-    hits.push(scaled_hit(
-        "main.resources.choose",
-        theme::RESOURCES_CHOOSE,
-        s,
-        "选择目录",
-        "button",
-        None,
-        None,
-        !resources_enabled,
-    ));
-    hits.push(scaled_hit(
-        "main.resources.import",
-        theme::RESOURCES_IMPORT,
-        s,
-        "导入 ZIP",
-        "button",
-        None,
-        None,
-        !resources_enabled,
-    ));
-    // Recognition category chips. They share the resource buttons' gating:
-    // only at rest (Idle/Error), not exiting, not while the editor is open
-    // and not while an import is running. `on` always reports the configured
-    // selection (from Config.enabled_kinds), so a disabled chip still shows
-    // what the next Start will use.
-    for key in config::RegionKey::ALL {
-        hits.push(scaled_hit(
-            &kind_hit_id(key),
-            theme::KIND_CHIPS[key.index()],
-            s,
-            kind_label(key),
-            "kind_option",
-            Some(kind_color_hex(key)),
-            Some(ctx.config.is_region_enabled(key)),
-            !resources_enabled,
-        ));
-    }
-
-    if ctx.drop_open && device_enabled {
-        let g = compute_dropdown(s, snap.devices.len(), ctx.drop_scroll);
-        let (ox, oy, ow, oh) = g.option0;
-        let sel0 = is_default_selected(ctx);
-        hits.push(fhit(
-            "main.device.option.0",
-            (ox, oy, ow, oh),
-            DEFAULT_DEVICE_LABEL,
-            "device_option",
-            None,
-            Some(sel0),
-            false,
-        ));
-        for row in &g.rows {
-            if let Some(dev) = snap.devices.get(row.dev_index) {
-                let sel = match snap.selected_device.as_deref() {
-                    Some(v) if !v.is_empty() => v == dev.id.as_str(),
-                    _ => false,
-                };
-                let id = format!("main.device.option.{}", row.abs_index);
-                hits.push(fhit(
-                    &id,
-                    (row.x, row.y, row.w, row.h),
-                    &dev.name,
-                    "device_option",
-                    None,
-                    Some(sel),
-                    false,
-                ));
-            }
-        }
-    }
-    hits
-}
-
-fn fingerprint(ctx: &AppCtx) -> u64 {
-    let mut h = DefaultHasher::new();
-    let snap = &ctx.snapshot;
-    snap.status.label().hash(&mut h);
-    if let BackendStatus::Error(m) = &snap.status {
-        m.hash(&mut h);
-    }
-    snap.last_error.hash(&mut h);
-    snap.devices_loading.hash(&mut h);
-    for d in &snap.devices {
-        d.id.hash(&mut h);
-        d.name.hash(&mut h);
-        d.is_default.hash(&mut h);
-    }
-    snap.selected_device.hash(&mut h);
-    snap.selected_device_name.hash(&mut h);
-    snap.resources_loaded.hash(&mut h);
-    snap.resources_total.hash(&mut h);
-    snap.packets_sent.hash(&mut h);
-    snap.worker.hash(&mut h);
-    snap.worker_detail.hash(&mut h);
-    snap.generation.hash(&mut h);
-    ctx.local_error.hash(&mut h);
-    ctx.config.resource_dir.hash(&mut h);
-    ctx.config.enabled_kinds.hash(&mut h);
-    ctx.config.performance.hash(&mut h);
-    snap.performance.hash(&mut h);
-    ctx.resource_import.is_some().hash(&mut h);
-    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).hash(&mut h); }
-    ctx.drop_open.hash(&mut h);
-    ctx.drop_scroll.hash(&mut h);
-    ctx.hover.hash(&mut h);
-    ctx.exiting.hash(&mut h);
-    ctx.editor_open.hash(&mut h);
-    ctx.scale.to_bits().hash(&mut h);
-    ctx.client_w.hash(&mut h);
-    ctx.client_h.hash(&mut h);
-    h.finish()
-}
-
 fn publish(ctx: &AppCtx) {
     let Ok(mut st) = ctx.shared.lock() else { return };
     let snap = &ctx.snapshot;
@@ -1356,86 +871,6 @@ fn sync_ui(ctx: &mut AppCtx) -> bool {
     }
     publish(ctx);
     changed
-}
-
-// ---------------------------------------------------------------------------
-// Self-drawn device dropdown geometry (shared by painting and hit testing)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Copy)]
-struct DropRow {
-    abs_index: usize,
-    dev_index: usize,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-struct DropdownGeom {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    option0: (f32, f32, f32, f32),
-    sep_y: f32,
-    rows: Vec<DropRow>,
-    status: Option<(f32, f32, f32, f32)>,
-    track: Option<(f32, f32, f32, f32)>,
-    thumb: Option<(f32, f32, f32, f32)>,
-    #[allow(dead_code)]
-    scroll: usize,
-    #[allow(dead_code)]
-    total: usize,
-}
-
-fn compute_dropdown(s: f32, device_count: usize, scroll: usize) -> DropdownGeom {
-    let x = theme::DEVICE_DROPDOWN_X * s;
-    let w = theme::DEVICE_DROPDOWN_W * s;
-    let y = (theme::DEVICE_SELECT.1 + theme::DEVICE_SELECT.3 + theme::DEVICE_DROPDOWN_Y_OFFSET) * s;
-    let pad = 6.0 * s;
-    let row_h = theme::DEVICE_ROW_H * s;
-    let sep_h = 1.0 * s;
-    let n = device_count;
-    let max_scroll = n.saturating_sub(theme::DEVICE_VISIBLE_ROWS);
-    let scroll = scroll.min(max_scroll);
-    let shown = n.min(theme::DEVICE_VISIBLE_ROWS);
-    let content_h = if n == 0 { 44.0 * s } else { shown as f32 * row_h };
-    let h = (pad + row_h + sep_h + content_h + pad).min(theme::DEVICE_DROPDOWN_MAX_H * s);
-    let option0 = (x + pad, y + pad, w - 2.0 * pad, row_h);
-    let sep_y = y + pad + row_h;
-    let rows_start = sep_y + sep_h;
-    let mut rows = Vec::with_capacity(shown);
-    for k in 0..shown {
-        let di = scroll + k;
-        rows.push(DropRow {
-            abs_index: di + 1,
-            dev_index: di,
-            x: x + pad,
-            y: rows_start + k as f32 * row_h,
-            w: w - 2.0 * pad,
-            h: row_h,
-        });
-    }
-    let status = if n == 0 { Some((x + pad, rows_start, w - 2.0 * pad, 44.0 * s)) } else { None };
-    let (track, thumb) = if n > theme::DEVICE_VISIBLE_ROWS {
-        let tw = 3.0 * s;
-        let tx = x + w - 6.0 * s - tw;
-        let ty = rows_start + 3.0 * s;
-        let th = (shown as f32 * row_h - 6.0 * s).max(8.0 * s);
-        let ratio = shown as f32 / n as f32;
-        let thumb_h = (th * ratio).max(16.0 * s).min(th);
-        let pos = if max_scroll == 0 { 0.0 } else { scroll as f32 / max_scroll as f32 };
-        let thumb_y = ty + (th - thumb_h) * pos;
-        (Some((tx, ty, tw, th)), Some((tx, thumb_y, tw, thumb_h)))
-    } else {
-        (None, None)
-    };
-    DropdownGeom { x, y, w, h, option0, sep_y, rows, status, track, thumb, scroll, total: n }
-}
-
-fn dropdown_geom(ctx: &AppCtx) -> DropdownGeom {
-    compute_dropdown(ctx.scale, ctx.snapshot.devices.len(), ctx.drop_scroll)
 }
 
 // ---------------------------------------------------------------------------
@@ -2195,86 +1630,6 @@ fn draw_dropdown(
 // Interaction
 // ---------------------------------------------------------------------------
 
-enum ClickAction {
-    None,
-    Hit(String),
-    ToggleDevice,
-    Drag,
-    Consumed,
-}
-
-fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
-    let (x, y) = lparam_xy(lparam);
-    let action = with_ctx(|ctx| -> ClickAction {
-        if ctx.exiting {
-            return ClickAction::None;
-        }
-        let hit = hit_at_enabled(&ctx.hits, x, y).map(|h| h.id.clone());
-        if ctx.drop_open {
-            if let Some(id) = &hit {
-                if option_index(id).is_some() {
-                    return ClickAction::Hit(id.clone());
-                }
-                if id == "main.device" {
-                    return ClickAction::ToggleDevice;
-                }
-            }
-            // Clicking anywhere outside the menu closes it and consumes the click.
-            ctx.drop_open = false;
-            ctx.drop_scroll = 0;
-            ctx.hover = None;
-            return ClickAction::Consumed;
-        }
-        if let Some(id) = hit {
-            return ClickAction::Hit(id);
-        }
-        if (y as f32) < theme::TITLEBAR_H * ctx.scale {
-            return ClickAction::Drag;
-        }
-        ClickAction::Consumed
-    });
-    match action {
-        ClickAction::Hit(id) => {
-            if let Some(idx) = option_index(&id) {
-                choose_device_option(hwnd, idx);
-            } else {
-                match id.as_str() {
-                    "main.win_min" | "main.win.minimize" => unsafe {
-                        let _ = ShowWindow(hwnd, SW_MINIMIZE);
-                    },
-                    "main.win_close" | "main.win.close" | "main.exit" => request_exit(hwnd),
-                    "main.tray" | "main.hide_tray" => hide_to_tray(hwnd),
-                    "main.start_stop" | "main.stop" => primary_click(hwnd),
-                    "main.settings" => open_settings(hwnd),
-                    "main.profile" | "main.monitor" => change_performance(hwnd, id == "main.monitor"),
-                    "main.device" => toggle_dropdown(hwnd),
-                    "main.resources.choose" => choose_resource_dir(hwnd),
-                    "main.resources.import" => import_resource_zip(hwnd),
-                    "main.device.refresh" => {
-                        let b = with_ctx(|ctx| ctx.backend.clone());
-                        b.refresh_devices();
-                    }
-                    _ => {
-                        if let Some(key) = kind_from_hit(&id) {
-                            toggle_kind(hwnd, key);
-                        } else if let Some(preset) = preset_from_hit(&id) {
-                            set_preset(hwnd, preset);
-                        }
-                    }
-                }
-            }
-            let _ = with_ctx(sync_ui);
-            invalidate(hwnd);
-        }
-        ClickAction::ToggleDevice => toggle_dropdown(hwnd),
-        ClickAction::Drag => start_drag(hwnd, lparam),
-        ClickAction::Consumed | ClickAction::None => {
-            let _ = with_ctx(sync_ui);
-            invalidate(hwnd);
-        }
-    }
-}
-
 fn start_drag(hwnd: HWND, lparam: LPARAM) {
     let (cx, cy) = lparam_xy(lparam);
     let mut pt = POINT { x: cx, y: cy };
@@ -2291,147 +1646,10 @@ fn start_drag(hwnd: HWND, lparam: LPARAM) {
     invalidate(hwnd);
 }
 
-fn toggle_dropdown(hwnd: HWND) {
-    with_ctx(|ctx| {
-        if ctx.drop_open {
-            ctx.drop_open = false;
-            ctx.drop_scroll = 0;
-            ctx.hover = None;
-        } else if !ctx.exiting && matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_)) {
-            ctx.drop_open = true;
-            ctx.drop_scroll = 0;
-        }
-    });
-    let _ = with_ctx(sync_ui);
-    invalidate(hwnd);
-}
-
-fn choose_device_option(hwnd: HWND, idx: usize) {
-    let backend = with_ctx(|ctx| {
-        ctx.drop_open = false;
-        ctx.drop_scroll = 0;
-        ctx.hover = None;
-        if idx == 0 {
-            ctx.backend.select_device(None, Some(DEFAULT_DEVICE_LABEL.to_string()));
-        } else if let Some(dev) = ctx.snapshot.devices.get(idx - 1).cloned() {
-            ctx.backend.select_device(Some(dev.id), Some(dev.name));
-        }
-        ctx.backend.clone()
-    });
-    let _ = backend;
-    let _ = with_ctx(sync_ui);
-    invalidate(hwnd);
-}
-
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-
-fn resources_editable(ctx: &AppCtx) -> bool {
-    matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
-        && !ctx.exiting
-        && !ctx.editor_open
-        && ctx.resource_import.is_none()
-}
-
-fn apply_resource_dir(hwnd: HWND, root: PathBuf) {
-    let (path, mut cfg, app_dir) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone(), ctx.app_dir.clone()));
-    // 0.6.0: the default root (app_dir\data) is stored as the relative value
-    // "data", so moving the whole app folder keeps resolving to its own data.
-    // A user-chosen external directory is still stored as its absolute path.
-    cfg.resource_dir = resources::config_value_for_root(&app_dir, &root);
-    if let Err(err) = config::save(&path, &cfg) {
-        with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存资源目录失败：{err}"));
-        });
-        let _ = with_ctx(sync_ui);
-        invalidate(hwnd);
-        return;
-    }
-    let stamp = file_stamp(&path);
-    let backend = with_ctx(|ctx| {
-        ctx.config = cfg;
-        ctx.local_error = None;
-        ctx.config_stamp = stamp;
-        ctx.drop_open = false;
-        ctx.backend.clone()
-    });
-    backend.set_resource_dir(Some(root));
-    let _ = with_ctx(sync_ui);
-    invalidate(hwnd);
-}
-
-/// Flip one recognition category in `Config.enabled_kinds` and persist it.
-///
-/// Takes effect at the next Start: the worker is never restarted from here
-/// (and the chips are only clickable while Idle/Error anyway). The last
-/// enabled category cannot be switched off — the toggle is then a no-op.
-fn toggle_kind(hwnd: HWND, key: config::RegionKey) {
-    if !with_ctx(|ctx| resources_editable(ctx)) {
-        return;
-    }
-    let Some(next) = with_ctx(|ctx| toggled_kinds(&ctx.config, key)) else {
-        return;
-    };
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
-    cfg.enabled_kinds = next;
-    if let Err(err) = config::save(&path, &cfg) {
-        with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存识别类别失败：{err}"));
-        });
-    } else {
-        let stamp = file_stamp(&path);
-        with_ctx(|ctx| {
-            ctx.config = cfg;
-            ctx.local_error = None;
-            ctx.config_stamp = stamp;
-        });
-    }
-    let _ = with_ctx(sync_ui);
-    invalidate(hwnd);
-}
-
-/// 主窗口直接切换识别模式预设（音乐模式 / 游戏模式）：只改 enabled_kinds
-/// 并保存，和设置里选同一个预设等价；运行中不可编辑（与类别芯片同一门控）。
-fn set_preset(hwnd: HWND, preset: config::RecognitionPreset) {
-    if !with_ctx(|ctx| resources_editable(ctx)) {
-        return;
-    }
-    let next: Vec<String> = preset.kinds().iter().map(|k| k.to_string()).collect();
-    if with_ctx(|ctx| ctx.config.enabled_kinds == next) {
-        return;
-    }
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
-    cfg.enabled_kinds = next;
-    save_recognition_settings(hwnd, path, cfg);
-}
-
-fn change_performance(hwnd: HWND, monitor: bool) {
-    if !with_ctx(|ctx| resources_editable(ctx)) {
-        return;
-    }
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
-    toggle_performance(&mut cfg, monitor);
-    save_recognition_settings(hwnd, path, cfg);
-}
-
-fn save_recognition_settings(hwnd: HWND, path: PathBuf, cfg: config::Config) {
-    if let Err(err) = config::save(&path, &cfg) {
-        with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存识别设置失败：{err}"));
-        });
-    } else {
-        let stamp = file_stamp(&path);
-        with_ctx(|ctx| {
-            ctx.config = cfg;
-            ctx.local_error = None;
-            ctx.config_stamp = stamp;
-        });
-    }
-    let _ = with_ctx(sync_ui);
-    invalidate(hwnd);
-}
 
 fn choose_resource_dir(hwnd: HWND) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
@@ -2481,40 +1699,6 @@ fn import_resource_zip(hwnd: HWND) {
         return;
     }
     start_import(paths, dest);
-    let _ = with_ctx(sync_ui);
-    invalidate(hwnd);
-}
-
-fn poll_resource_import(hwnd: HWND) {
-    let outcome = import_result();
-    if let Some(result) = outcome {
-        match result {
-            Ok(info) => apply_resource_dir(hwnd, info.root),
-            Err(err) => {
-                with_ctx(|ctx| {
-                    ctx.local_error = Some(format!("导入识别资源失败：{err}"));
-                });
-                let _ = with_ctx(sync_ui);
-                invalidate(hwnd);
-            }
-        }
-    }
-}
-
-fn primary_click(hwnd: HWND) {
-    if with_ctx(|ctx| ctx.resource_import.is_some()) { return; }
-    let st = with_ctx(|ctx| ctx.snapshot.status.clone());
-    match st {
-        BackendStatus::Idle | BackendStatus::Error(_) => {
-            let b = with_ctx(|ctx| ctx.backend.clone());
-            b.start();
-        }
-        BackendStatus::Running => {
-            let b = with_ctx(|ctx| ctx.backend.clone());
-            b.stop();
-        }
-        _ => {}
-    }
     let _ = with_ctx(sync_ui);
     invalidate(hwnd);
 }
@@ -2633,92 +1817,16 @@ fn open_settings(hwnd: HWND) {
     invalidate(hwnd);
 }
 
-fn handle_editor_outcome(hwnd: HWND, outcome: EditorOutcome) {
-    match outcome {
-        EditorOutcome::Cancelled => {
-            editor::close();
-        }
-        EditorOutcome::Saved(cfg) => {
-            let path = with_ctx(|ctx| ctx.config_path.clone());
-            if let Err(err) = config::save(&path, &cfg) {
-                with_ctx(|ctx| {
-                    ctx.local_error = Some(format!("保存配置失败：{err}"));
-                });
-                editor::close();
-                // Let the user retry from the same working copy.
-                let categories_locked = with_ctx(|ctx| {
-                    matches!(
-                        ctx.snapshot.status,
-                        BackendStatus::Starting | BackendStatus::Running | BackendStatus::Stopping
-                    )
-                });
-                let _ = editor::open(hwnd, cfg, work_area(hwnd), system_scale(), categories_locked);
-                with_ctx(|ctx| {
-                    ctx.editor_open = editor::is_open();
-                });
-            } else {
-                let stamp = file_stamp(&path);
-                let running = with_ctx(|ctx| {
-                    ctx.config = cfg.clone();
-                    ctx.local_error = None;
-                    ctx.config_stamp = stamp;
-                    matches!(ctx.snapshot.status, BackendStatus::Running)
-                });
-                if running {
-                    let backend = with_ctx(|ctx| ctx.backend.clone());
-                    backend.apply_config(cfg.clone());
-                }
-                editor::close();
-            }
-        }
-    }
-    // The editor just closed: give the main window the foreground back.
-    unsafe {
-        let _ = SetForegroundWindow(hwnd);
-    }
+type MainWindow<'a> = HWND;
+fn refresh_settings(hwnd: HWND) {
     let _ = with_ctx(sync_ui);
     invalidate(hwnd);
 }
 
 fn on_timer(hwnd: HWND) {
     poll_resource_import(hwnd);
-    let (snap, editor_open, outcome) = {
-        let backend = with_ctx(|ctx| ctx.backend.clone());
-        (backend.snapshot(), editor::is_open(), editor::take_outcome())
-    };
-    if let Some(outcome) = outcome {
-        handle_editor_outcome(hwnd, outcome);
-    }
-    let mut animating = false;
-    let mut post_destroy = false;
-    let mut need_focus = false;
-    with_ctx(|ctx| {
-        if ctx.snapshot != snap {
-            ctx.snapshot = snap;
-        }
-        if ctx.editor_open != editor_open {
-            ctx.editor_open = editor_open;
-            if !editor_open {
-                // The editor closed itself (e.g. Esc handled in its window
-                // procedure): return the foreground to the main window.
-                need_focus = true;
-            }
-        }
-        animating = matches!(ctx.snapshot.status, BackendStatus::Starting | BackendStatus::Stopping)
-            || ctx.snapshot.devices_loading;
-        if ctx.exiting && !ctx.exit_posted {
-            let elapsed = ctx.exit_started.map(|t| t.elapsed()).unwrap_or(Duration::ZERO);
-            let timed_out = elapsed >= Duration::from_secs(12);
-            // Give the matching button-up message time to arrive before the
-            // window is destroyed; a core that is still stopping usually takes
-            // longer than this anyway, so the extra wait is not noticeable.
-            let settled = matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
-                && elapsed >= Duration::from_millis(180);
-            if settled || timed_out {
-                post_destroy = true;
-            }
-        }
-    });
+    let (animating, post_destroy, need_focus, relaxed) = update_window(hwnd);
+    unsafe { let _ = SetTimer(Some(hwnd), TIMER_ID, if relaxed { 200 } else { 80 }, None); }
     if post_destroy {
         // Post (never send): DestroyWindow runs later, outside this borrow.
         let posted = unsafe { PostMessageW(Some(hwnd), WM_APP_DESTROY, WPARAM(0), LPARAM(0)) }.is_ok();
@@ -2753,62 +1861,6 @@ fn on_timer(hwnd: HWND) {
     if changed || animating || config_changed {
         invalidate(hwnd);
     }
-}
-
-/// Pick up `config.json` edits made outside this window (the settings editor
-/// saves the same file). Polled from the UI timer at ~2.5 Hz: only metadata is
-/// read until the file changes; a changed file is loaded and sanitized once.
-/// Skipped while the editor owns the draft, during an import and while exiting.
-fn poll_external_config() -> bool {
-    let due = with_ctx(|ctx| ctx.config_checked.elapsed() >= Duration::from_millis(350));
-    if !due {
-        return false;
-    }
-    let (path, stamp, skip) = with_ctx(|ctx| {
-        ctx.config_checked = Instant::now();
-        (
-            ctx.config_path.clone(),
-            ctx.config_stamp,
-            ctx.editor_open || ctx.exiting || ctx.resource_import.is_some(),
-        )
-    });
-    if skip {
-        return false;
-    }
-    let Some(current) = file_stamp(&path) else {
-        return false;
-    };
-    if stamp == Some(current) {
-        return false;
-    }
-    // A foreign write that does not parse (or breaks a validation rule) is
-    // ignored until the next change instead of replacing the working config
-    // with defaults.
-    let Ok(cfg) = config::load(&path) else {
-        return false;
-    };
-    let mut changed = false;
-    let mut dir_change: Option<Option<PathBuf>> = None;
-    with_ctx(|ctx| {
-        ctx.config_stamp = Some(current);
-        if ctx.config == cfg {
-            return;
-        }
-        changed = true;
-        let old_dir = ctx.config.resource_dir.trim().to_string();
-        let new_dir = cfg.resource_dir.trim().to_string();
-        ctx.config = cfg;
-        // A resource directory changed elsewhere must also refresh the
-        // backend's manifest totals, exactly like picking one here does.
-        if old_dir != new_dir {
-            dir_change = Some(if new_dir.is_empty() { None } else { Some(PathBuf::from(new_dir)) });
-        }
-    });
-    if let Some(dir) = dir_change {
-        let backend = with_ctx(|ctx| ctx.backend.clone());
-        backend.set_resource_dir(dir);
-    }
-    changed
 }
 
 // ---------------------------------------------------------------------------
@@ -3071,7 +2123,7 @@ mod tests {
         assert_eq!(kind_from_hit("main.device.option.1"), None);
         let labels: Vec<&str> = config::RegionKey::ALL.iter().map(|k| kind_label(*k)).collect();
         assert_eq!(labels, vec!["电台", "音乐", "NPC", "警察"]);
-        assert_eq!(theme::VERSION, "0.6.1");
+        assert_eq!(theme::VERSION, env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
@@ -3166,4 +2218,24 @@ mod tests {
         cfg.enabled_kinds = P::Game.kinds().iter().map(|k| k.to_string()).collect();
         assert_eq!(cfg.recognition_preset(), Some(P::Game));
     }
+}
+
+fn redraw(hwnd: HWND) {
+    refresh_settings(hwnd);
+}
+
+fn minimize_main_window(hwnd: HWND) {
+    unsafe { let _ = ShowWindow(hwnd, SW_MINIMIZE); }
+}
+
+fn exit_from_click(hwnd: HWND) {
+    request_exit(hwnd);
+}
+
+fn focus_main_window(hwnd: HWND) {
+    unsafe { let _ = SetForegroundWindow(hwnd); }
+}
+
+fn reopen_editor(hwnd: HWND, cfg: config::Config, locked: bool) {
+    let _ = editor::open(hwnd, cfg, work_area(hwnd), system_scale(), locked);
 }

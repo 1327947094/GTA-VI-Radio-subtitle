@@ -6,6 +6,7 @@ cd "$root"
 target=aarch64-apple-darwin
 version="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
 dist="$root/../dist"
+cargo_version="$version"
 build=1 sign=1 package=1 icon=1
 while (($#)); do
     case "$1" in
@@ -24,6 +25,7 @@ while (($#)); do
 done
 [[ "$(uname -s)" == Darwin ]] || { echo 'macOS required' >&2; exit 1; }
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+[[ "$version" == "$cargo_version" ]] || { echo "Version must match Cargo.toml" >&2; exit 2; }
 if ((build)); then
     cargo build --locked --release --target "$target" --target-dir target --bin veyrasub --bin veyrasub-core
 fi
@@ -42,7 +44,7 @@ sed "s/{{VERSION}}/$version/g" scripts/Info.plist.template > "$app/Contents/Info
 plutil -lint "$app/Contents/Info.plist"
 cp assets/fonts/NotoSansSC-VF.ttf "$res/assets/fonts/"
 cp assets/icons/app-*.png "$res/assets/icons/"
-cp LICENSE README.md "$res/"
+cp LICENSE README.md CHANGELOG.md "$res/"
 cp licenses/{FONT_SOURCE.md,NotoSansSC-OFL.txt,Veyra-LocalizationPlus-GPL-3.0.txt,THIRD_PARTY_NOTICES.md,LICENSE-audfprint} "$res/licenses/"
 if ((icon)); then
     icons="$work/AppIcon.iconset"

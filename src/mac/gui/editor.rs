@@ -727,34 +727,6 @@ fn hexc(hex: &str, alpha: f32) -> Color {
     col(rgb, alpha)
 }
 
-fn accent_rgb(k: RegionKey) -> Rgb {
-    match k {
-        RegionKey::Talk => (1.0, 0.757, 0.353),   // #FFC15A
-        RegionKey::Music => (1.0, 0.624, 0.431),  // #FF9F6E
-        RegionKey::Npc => (0.616, 0.718, 1.0),    // #9DB7FF
-        RegionKey::Police => (1.0, 0.549, 0.502), // #FF8C80 — warm red
-    }
-}
-
-fn name_text_rgb(k: RegionKey) -> Rgb {
-    match k {
-        RegionKey::Talk => (1.0, 0.890, 0.690),   // #FFE3B0
-        RegionKey::Music => (1.0, 0.843, 0.753),  // #FFD7C0
-        RegionKey::Npc => (0.855, 0.890, 1.0),    // #DAE3FF
-        RegionKey::Police => (1.0, 0.867, 0.824), // #FFDDD2
-    }
-}
-
-/// Toolbar name pill text (drawing).
-fn toolbar_name(k: RegionKey) -> &'static str {
-    match k {
-        RegionKey::Talk => "电台",
-        RegionKey::Music => "音乐",
-        RegionKey::Npc => "NPC",
-        RegionKey::Police => "警察",
-    }
-}
-
 /// Semantic pill inside the preview card.
 fn semantic_label(k: RegionKey) -> &'static str {
     toolbar_name(k)
@@ -845,40 +817,6 @@ fn set_cursor_for(ed: &mut Editor, hit: Option<&Hit>) -> CursorKind {
 
 // ---- snapshot --------------------------------------------------------------
 
-fn num(v: f32) -> Value {
-    json!(((v as f64) * 100.0).round() / 100.0)
-}
-
-fn hit_json(h: &Hit) -> Value {
-    let mut m = Map::new();
-    m.insert("id".into(), json!(h.id));
-    m.insert("window".into(), json!("editor"));
-    m.insert("x".into(), num(h.rect.x));
-    m.insert("y".into(), num(h.rect.y));
-    m.insert("w".into(), num(h.rect.w));
-    m.insert("h".into(), num(h.rect.h));
-    if let Some(l) = &h.label {
-        m.insert("label".into(), json!(l));
-    }
-    m.insert("kind".into(), json!(h.kind));
-    if let Some(k) = h.region {
-        m.insert("region".into(), json!(k.key()));
-    }
-    if let Some(c) = &h.color {
-        m.insert("color".into(), json!(c));
-    }
-    if let Some(on) = h.on {
-        m.insert("on".into(), json!(on));
-    }
-    if let Some(v) = &h.value {
-        m.insert("value".into(), json!(v));
-    }
-    if h.disabled {
-        m.insert("disabled".into(), json!(true));
-    }
-    Value::Object(m)
-}
-
 fn snapshot(ed: &Editor) -> Value {
     let [l, t, r, b] = ed.rect_px;
     let hits: Vec<Value> = build_hits(ed).iter().map(hit_json).collect();
@@ -894,31 +832,6 @@ fn snapshot(ed: &Editor) -> Value {
         "editor_hwnd": ed.id,
         "open": true,
     })
-}
-
-/// `serde_json` widens `f32` fields to `f64`, which turns 0.81 into
-/// 0.8100000023…; present tidy decimals to API consumers (integer fields and
-/// the real `Config`/`draft` values stay untouched).
-fn clean_json_numbers(v: Value) -> Value {
-    match v {
-        Value::Number(n) => {
-            if n.is_i64() || n.is_u64() {
-                return Value::Number(n);
-            }
-            match n.as_f64() {
-                Some(x) => {
-                    let r = (x * 10_000.0).round() / 10_000.0;
-                    serde_json::Number::from_f64(r).map(Value::Number).unwrap_or(Value::Null)
-                }
-                None => Value::Number(n),
-            }
-        }
-        Value::Array(a) => Value::Array(a.into_iter().map(clean_json_numbers).collect()),
-        Value::Object(m) => {
-            Value::Object(m.into_iter().map(|(k, v)| (k, clean_json_numbers(v))).collect())
-        }
-        other => other,
-    }
 }
 
 #[cfg(test)]

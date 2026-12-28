@@ -137,7 +137,7 @@ pub const RESOURCE_DOTS: [Color; 4] = [
 // --- metrics --------------------------------------------------------------
 pub const LOGICAL_W: f32 = 1040.0;
 pub const LOGICAL_H: f32 = 690.0;
-pub const VERSION: &str = "0.6.1";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// macOS 系统界面字体（见 `draw::ct_font` 的级联表；保留该常量名以对齐 Windows 代码）。
 pub const FONT_FAMILY: &str = "PingFang SC";
 

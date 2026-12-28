@@ -6,9 +6,17 @@
 
 调度器最多使用一个额外的搜索线程。两个或更多通道同时到期时优先分派警频。高精准档也可分派音乐或 NPC。未启用警频时，至少有四个可用逻辑处理器才为高精准档创建工作线程。若线程创建失败，回退到本地串行查询。结果按清单顺序送入跟踪器。
 
+### 启动、故障恢复与空闲调度
+
+加载前先验证清单并筛选通道。每组同时打开的通道数为可用逻辑处理器数的一半向下取整，最少一个、最多四个，包含当前线程。辅助线程无法创建时由当前线程接手。各通道独立打开 SQLite 连接和索引，结果按清单顺序合并。
+
+识别线程捕获单次运行中可展开的 panic，清空过期字幕并报告失败阶段。连续失败按 2、4、8、16、30 秒重试，等待期间丢弃旧音频并响应停止。引擎就绪满 60 秒后再发生错误，间隔回到 2 秒。进程被强制终止或不可展开的异常不在恢复范围内。
+
+核心没有活动字幕、排队字幕、歌词或淡出动画时，释放 Windows 高精度定时器并最多休眠 80 ms。字幕和配置事件主动唤醒核心，音频包计数在每次循环合并。演示模式保持原帧率。主窗口在切换状态、编辑、导入或打开设备菜单时按约 80 ms 刷新，稳定后 Windows 约 200 ms，macOS 约 160 ms。
+
 ## 2. 进程与文件布局
 
-Windows 和 macOS 共用 `src/gui/backend.rs` 的状态机与 HTTP 客户端。两端原生窗口引入 `src/editor_model.rs` 处理布局、命中测试和输入动作，使用 `src/resource_import.rs` 管理 ZIP 导入，再由 `src/performance_controls.rs` 定义性能按钮和档位切换。
+Windows 和 macOS 共用 `src/gui/backend.rs` 的状态机与 HTTP 客户端。两端原生窗口引入 `src/editor_model.rs` 处理布局、命中测试和输入动作，使用 `src/main_window_model.rs` 处理主窗口布局、设备选择和配置操作，使用 `src/resource_import.rs` 管理 ZIP 导入，再由 `src/performance_controls.rs` 定义性能按钮和档位切换。
 
 
 - src/bin/veyrasub.rs 分派桌面和核心参数。Windows 从 bin 目录寻找核心，macOS 的两个文件都在 Contents/MacOS。
@@ -55,7 +63,7 @@ veyrasub-core.exe --app-dir <app_dir> --config <config_path>
 - 只有设备被显式选择（`selected_device` 非空且去空格后非空）才传 `--device-id`/`--device-label`；label 为空时用 id。默认“跟随 Windows”不传，核心自己用系统默认设备。
 - 只有显式传了 `--manifest` 才出现在命令行；`resource_dir` 不经这里传，核心从 `--config` 指向的配置读取（§8.1）。因此运行中或下次启动更换资源时，关键是已写盘的 `resource_dir`。
 - `--no-hotkeys`：全局热键由 GUI 独占，核心不再注册。
-- 标准输入接空设备；stdout/stderr 写入并截断 `runtime\gui-core.log`（打不开时退回 null），不弹控制台。
+- 标准输入接空设备；stdout/stderr 经同一条管道写入 `runtime\gui-core.log`，上一轮文件先移至 `gui-core.log.1`（打不开时退回 null），不弹控制台。
 - Windows 创建标志 `CREATE_NO_WINDOW`（0x0800_0000），所以 `veyrasub-core.exe` 是控制台子系统也不会闪黑窗。
 
 常量：`START_TIMEOUT = 12 s`、`START_POLL_INTERVAL = 80 ms`、`STATE_LONG_POLL_WAIT = 25 s`、`STOP_WAIT = 5 s`。

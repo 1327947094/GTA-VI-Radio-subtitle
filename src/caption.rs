@@ -118,6 +118,10 @@ impl CaptionState {
         self.active().is_some()
     }
 
+    pub fn needs_frame(&self) -> bool {
+        self.regions.iter().any(|r| r.active.is_some() || !r.queue.is_empty()) || !self.police.is_empty()
+    }
+
     /// Monotonic change counter; bumping it tells the renderer to repaint even
     /// when the new cue happens to have identical text.
     #[cfg_attr(not(test), allow(dead_code))]

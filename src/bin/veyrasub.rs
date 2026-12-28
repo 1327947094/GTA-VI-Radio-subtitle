@@ -26,6 +26,8 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[path = "../rolling_log.rs"]
+mod rolling_log;
 #[path = "../config.rs"]
 mod config;
 #[path = "../error.rs"]

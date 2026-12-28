@@ -248,6 +248,70 @@ fn performance_report_resets_the_window() {
     assert!(next.contains("P95=0.0ms") && next.contains("跳过=0"));
 }
 
+// Packet accounting should not wake an otherwise idle overlay every 10 ms.
+struct WorkerEvents {
+    tx: Sender<AppEvent>,
+    overlay: thread::Thread,
+    ready: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+impl WorkerEvents {
+    fn send(&self, event: AppEvent) -> std::result::Result<(), std::sync::mpsc::SendError<AppEvent>> {
+        if matches!(event, AppEvent::WorkerReady { .. }) {
+            self.ready.set(Some(std::time::Instant::now()));
+        }
+        let wake = !matches!(event, AppEvent::AudioSent { .. } | AppEvent::WorkerLog(_));
+        self.tx.send(event)?;
+        if wake { self.overlay.unpark(); }
+        Ok(())
+    }
+}
+
+fn guarded_run(f: impl FnOnce() -> Result<()>) -> std::result::Result<(), String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(payload) => {
+            let msg = payload.downcast_ref::<String>().map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("未知异常");
+            Err(format!("识别线程发生内部错误：{msg}"))
+        }
+    }
+}
+
+fn retry_delay(failures: &mut u32, healthy: Duration) -> Duration {
+    if healthy >= Duration::from_secs(60) { *failures = 0; }
+    let seconds = (2u64 << (*failures).min(4)).min(30);
+    *failures = failures.saturating_add(1);
+    Duration::from_secs(seconds)
+}
+
+#[test]
+fn packet_accounting_does_not_wake_idle_overlay_but_captions_do() {
+    let (tx, _rx) = std::sync::mpsc::channel();
+    let (ready, waiting) = std::sync::mpsc::channel();
+    let waiter = thread::spawn(move || {
+        let start = std::time::Instant::now();
+        ready.send(thread::current()).unwrap();
+        thread::park_timeout(Duration::from_secs(3));
+        start.elapsed()
+    });
+    let events = WorkerEvents { tx, overlay: waiting.recv().unwrap(), ready: std::cell::Cell::new(None) };
+    events.send(AppEvent::AudioSent { epoch: 1, bytes: 16 }).unwrap();
+    thread::sleep(Duration::from_millis(20));
+    assert!(!waiter.is_finished());
+    events.send(AppEvent::Caption(None)).unwrap();
+    assert!(waiter.join().unwrap() < Duration::from_secs(2));
+}
+
+#[test]
+fn worker_panic_is_reported_and_retry_delay_resets() {
+    assert!(guarded_run(|| panic!("worker-test")).unwrap_err().contains("worker-test"));
+    assert!(guarded_run(|| Ok(())).is_ok());
+    let mut count = 0;
+    assert_eq!([0; 6].map(|_| retry_delay(&mut count, Duration::ZERO).as_secs()), [2,4,8,16,30,30]);
+    assert_eq!(retry_delay(&mut count, Duration::from_secs(60)).as_secs(), 2);
+}
+
 pub fn spawn(
     path: PathBuf,
     music_only: bool,
@@ -256,24 +320,35 @@ pub fn spawn(
     events: Sender<AppEvent>,
     audio: Receiver<AudioPacket>,
 ) -> std::io::Result<JoinHandle<()>> {
+    let events = WorkerEvents {
+        tx: events,
+        overlay: thread::current(),
+        ready: std::cell::Cell::new(None),
+    };
     thread::Builder::new()
         .name("rust-recognition".into())
         .spawn(move || {
+            let mut failures = 0;
             while !stop.load(Ordering::Relaxed) {
                 if events.send(AppEvent::WorkerStarting).is_err() {
                     break;
                 }
-                let result = run(path.clone(), music_only, settings, &stop, &events, &audio);
+                events.ready.set(None);
+                let result = guarded_run(|| run(path.clone(), music_only, settings, &stop, &events, &audio));
                 clear(&events);
                 let Err(e) = result else { break };
-                let detail = format!("Rust 识别失败，{e}");
+                if stop.load(Ordering::Relaxed) { break; }
+                let ready = events.ready.take();
+                let delay = retry_delay(&mut failures, ready.map_or(Duration::ZERO, |t| t.elapsed()));
+                let phase = if ready.is_some() { "识别中断" } else { "资源加载失败" };
+                let detail = format!("{phase}，{} 秒后重试：{e}", delay.as_secs());
                 let _ = events.send(AppEvent::WorkerError(detail.clone()));
                 if events.send(AppEvent::WorkerExited { detail }).is_err() {
                     break;
                 }
                 // Drain stale capture packets while waiting to reopen the resource.
                 let start = std::time::Instant::now();
-                while start.elapsed() < Duration::from_secs(2) && !stop.load(Ordering::Relaxed) {
+                while start.elapsed() < delay && !stop.load(Ordering::Relaxed) {
                     if matches!(
                         audio.recv_timeout(Duration::from_millis(30)),
                         Err(RecvTimeoutError::Disconnected)
@@ -284,7 +359,7 @@ pub fn spawn(
             }
         })
 }
-fn clear(events: &Sender<AppEvent>) {
+fn clear(events: &WorkerEvents) {
     let _ = events.send(AppEvent::Caption(None));
     let _ = events.send(AppEvent::Music(None));
 }
@@ -293,7 +368,7 @@ fn run(
     music_only: bool,
     settings: PerformanceSettings,
     stop: &AtomicBool,
-    events: &Sender<AppEvent>,
+    events: &WorkerEvents,
     audio: &Receiver<AudioPacket>,
 ) -> Result<()> {
     #[cfg(test)]
@@ -472,7 +547,7 @@ impl Display {
         engine: &Engine,
         row: Observation,
         origin: i64,
-        events: &Sender<AppEvent>,
+        events: &WorkerEvents,
     ) -> Result<()> {
         let now = row.end_sample as f64 / RATE as f64;
         let music = row.channel == "music";

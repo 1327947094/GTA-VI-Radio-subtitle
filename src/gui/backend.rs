@@ -23,7 +23,7 @@
 use crate::config::Config;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::ops::Deref;
@@ -1192,28 +1192,27 @@ fn spawn_core(cfg: &BackendConfig, snap: &BackendSnapshot) -> Result<Child, Stri
     cmd.arg("--no-hotkeys");
     cmd.stdin(Stdio::null());
 
-    // Keep a log of the core's stdout/stderr for troubleshooting; fall back to
-    // the null device if the log file cannot be opened.
-    let mut stdout_set = false;
-    let mut stderr_set = false;
-    if let Ok(file) = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(runtime_dir.join("gui-core.log"))
+    // One pipe preserves stdout/stderr order. Always drain it, even after
+    // a disk error, so a diagnostic cannot stall the recognition process.
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok((mut reader, writer)) = std::io::pipe()
+        && let Ok(dup) = writer.try_clone()
+        && let Ok(mut log) = crate::rolling_log::RollingLog::open(runtime_dir.join("gui-core.log"), true)
+        && thread::Builder::new().name("core-log".into()).spawn(move || {
+            let mut buf = [0u8; 8192];
+            let mut enabled = true;
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) if enabled => enabled = log.append(&buf[..n]).is_ok(),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        }).is_ok()
     {
-        if let Ok(dup) = file.try_clone() {
-            cmd.stdout(Stdio::from(dup));
-            stdout_set = true;
-        }
-        cmd.stderr(Stdio::from(file));
-        stderr_set = true;
-    }
-    if !stdout_set {
-        cmd.stdout(Stdio::null());
-    }
-    if !stderr_set {
-        cmd.stderr(Stdio::null());
+        cmd.stdout(Stdio::from(dup)).stderr(Stdio::from(writer));
     }
     #[cfg(windows)]
     {

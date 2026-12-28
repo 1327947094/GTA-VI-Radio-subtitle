@@ -31,6 +31,7 @@ pub mod folder_picker;
 pub mod icon;
 pub mod mac_window;
 pub mod main_window;
+#[path = "../../gui/test_api.rs"]
 pub mod test_api;
 pub mod theme;
 pub mod tray;

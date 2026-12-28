@@ -167,7 +167,7 @@ struct Manifest {
     version: u32,
     resources: Vec<serde_json::Value>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Resource {
     subtitles: Option<serde_json::Value>,
     conversations: Option<PathBuf>,
@@ -577,6 +577,62 @@ pub struct QueryStats {
     pub skipped: u64,
 }
 
+// Keep the costly channel opens independent, then restore manifest order.
+// Each helper owns its SQLite handles. Only owned channels or strings cross threads.
+fn open_channels(root: &Path, resources: &[Resource], music_only: bool, cpus: usize)
+    -> Result<Vec<Box<Channel>>>
+{
+    let open = |r: &Resource| Channel::open(root, r.clone(), music_only)
+        .map(Box::new).map_err(|e| format!("{}: {e}", r.id));
+    let workers = (cpus / 2).clamp(1, 4);
+    let mut channels = Vec::with_capacity(resources.len());
+    for group in resources.chunks(workers) {
+        if group.len() == 1 {
+            channels.push(open(&group[0])?);
+            continue;
+        }
+        std::thread::scope(|scope| -> Result<()> {
+            let (last, others) = group.split_last().ok_or("empty channel group")?;
+            let jobs: Vec<_> = others.iter().map(|r| {
+                std::thread::Builder::new().name(format!("open-{}", r.id))
+                    .spawn_scoped(scope, move || open(r))
+            }).collect();
+            let last_result = open(last);
+            // Join every helper even if an earlier channel failed.
+            let results: Vec<_> = others.iter().zip(jobs).map(|(r, job)| match job {
+                Ok(handle) => handle.join().unwrap_or_else(|_| Err(format!("{}: channel open panicked", r.id))),
+                Err(_) => open(r),
+            }).collect();
+            for result in results { channels.push(result?); }
+            channels.push(last_result?);
+            Ok(())
+        })?;
+    }
+    Ok(channels)
+}
+
+#[test]
+#[ignore = "requires external four-channel resources"]
+fn compare_channel_open_order_and_time() {
+    let path = PathBuf::from(std::env::var_os("VEYRA_TEST_MANIFEST").unwrap());
+    let manifest: Manifest = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
+    let resources: Vec<Resource> = manifest.resources.into_iter()
+        .map(|row| serde_json::from_value(row).unwrap()).collect();
+    assert_eq!(resources.len(), 4);
+    let root = path.parent().unwrap();
+    for cpus in [1, 4, 8, 8, 4, 1, 4, 1, 8, 8, 1, 4] {
+        let start = std::time::Instant::now();
+        let channels = open_channels(root, &resources, false, cpus).unwrap();
+        println!("workers={} open_ms={}", (cpus / 2).max(1), start.elapsed().as_millis());
+        assert!(channels.iter().map(|c| &c.id).eq(resources.iter().map(|r| &r.id)));
+    }
+    let mut invalid = resources;
+    invalid[0].config = serde_json::Value::Null;
+    invalid[2].config = serde_json::Value::Null;
+    let err = open_channels(root, &invalid, false, 8).err().unwrap();
+    assert!(err.to_string().starts_with(&invalid[0].id));
+}
+
 pub struct Engine {
     parallel: Option<ChannelWorker>,
     stereo: Option<[AudioWindow; 2]>,
@@ -629,7 +685,7 @@ impl Engine {
             return Err("unsupported manifest".into());
         }
         let mut ids = HashSet::new();
-        let mut channels = Vec::new();
+        let mut resources = Vec::new();
         for row in manifest.resources {
             let id = row["id"].as_str().ok_or("missing resource id")?.to_owned();
             if !ids.insert(id.clone()) {
@@ -645,11 +701,10 @@ impl Engine {
             {
                 continue;
             }
-            channels.push(Box::new(
-                Channel::open(root, serde_json::from_value(row)?, music_only)
-                    .map_err(|e| format!("{id}: {e}"))?,
-            ));
+            resources.push(serde_json::from_value(row).map_err(|e| format!("{id}: {e}"))?);
         }
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let channels = open_channels(root, &resources, music_only, cpus)?;
         let limit = channels
             .iter()
             .map(|c| (c.cfg.window * RATE as f64).round_ties_even() as usize)

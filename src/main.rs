@@ -22,6 +22,7 @@ mod overlay;
 mod protocol;
 mod resources;
 mod settings;
+mod rolling_log;
 mod native_worker;
 #[cfg(target_os = "macos")]
 #[path = "mac/sys.rs"]
@@ -34,8 +35,7 @@ use crate::events::AppEvent;
 use crate::music::MusicController;
 use crate::overlay::{CaptionContent, Overlay};
 use crate::protocol::{AudioFormat, CaptionEvent, MusicCue, MusicState};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -79,7 +79,7 @@ const REGION_COUNT: usize = 4;
 // ---------------------------------------------------------------------------
 
 struct Logger {
-    file: Mutex<Option<File>>,
+    file: Mutex<Option<rolling_log::RollingLog>>,
     verbose: bool,
     start: Instant,
 }
@@ -99,11 +99,13 @@ pub fn log_line(message: &str) {
 impl Logger {
     fn write(&self, message: &str) {
         let elapsed = self.start.elapsed().as_secs_f64();
-        let stamp = format!("[{elapsed:9.3}s]");
+        let stamp = format!("[{} +{elapsed:.3}s]", rolling_log::timestamp());
         if let Ok(mut guard) = self.file.lock() {
             if let Some(file) = guard.as_mut() {
-                let _ = writeln!(file, "{stamp} {message}");
-                let _ = file.flush();
+                if let Err(err) = file.append(format!("{stamp} {message}\n").as_bytes()) {
+                    eprintln!("写入日志失败：{err}");
+                    *guard = None;
+                }
             }
         }
         if self.verbose {
@@ -118,7 +120,7 @@ fn init_logging(app_dir: &Path, verbose: bool) {
     let logs_dir = app_dir.join("logs");
     let log_path = logs_dir.join("veyrasub.log");
     let file = match fs::create_dir_all(&logs_dir) {
-        Ok(()) => match OpenOptions::new().create(true).append(true).open(&log_path) {
+        Ok(()) => match rolling_log::RollingLog::open(log_path.clone(), false) {
             Ok(file) => Some(file),
             Err(err) => {
                 eprintln!("警告：无法打开日志文件 {}：{err}", log_path.display());
@@ -233,8 +235,7 @@ struct Cli {
     version: bool,
 }
 
-const USAGE: &str = "\
-VeyraSub 0.6.1 — Veyra GameSub 外挂字幕（不修改游戏文件）
+const USAGE: &str = concat!("VeyraSub ", env!("CARGO_PKG_VERSION"), " — Veyra GameSub 外挂字幕（不修改游戏文件）
 
 用法:
   veyrasub.exe                 桌面 App（默认入口：原生窗口、无控制台）
@@ -271,7 +272,7 @@ VeyraSub 0.6.1 — Veyra GameSub 外挂字幕（不修改游戏文件）
 
 快捷键: Ctrl+Alt+Q 退出 · Ctrl+Alt+H 显示/隐藏字幕
   以上为核心 CLI 模式的快捷键（--no-hotkeys 可关闭）；桌面 App 模式由 App 自己管理全局热键（含 Ctrl+Alt+O 打开设置编辑器）。
-";
+");
 
 fn take_value<I: Iterator<Item = String>>(
     flag: &str,
@@ -682,7 +683,7 @@ fn handle_event(
             shared.notify_state_changed();
             captions.clear();
             music.clear();
-            log_line(&format!("识别引擎退出：{detail}"));
+            // WorkerError already logged the cause and retry interval.
         }
         AppEvent::Performance(summary) => {
             shared.status.lock().unwrap_or_else(|e| e.into_inner()).performance = Some(summary);
@@ -742,10 +743,7 @@ fn handle_event(
                 }
             }
         }
-        AppEvent::AudioSent { epoch: _, bytes: _ } => {
-            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-            status.packets_sent = status.packets_sent.saturating_add(1);
-        }
+        AppEvent::AudioSent { .. } => {} // Batched when draining the queue.
         AppEvent::CaptureStarted { format, bits, float, device_label } => {
             let description = audio_format_description(format, bits, float);
             {
@@ -1110,21 +1108,19 @@ unsafe extern "system" {
 #[cfg(windows)]
 /// RAII wrapper for `timeBeginPeriod`. The multimedia API takes an unsigned
 /// milliseconds value and returns TIMERR_NOERROR (0) on success.
-struct TimerResolutionGuard;
+struct TimerResolutionGuard(bool);
 
 #[cfg(windows)]
 impl TimerResolutionGuard {
     fn acquire(ms: u32) -> Self {
-        unsafe {
-            let _ = timeBeginPeriod(ms);
-        }
-        Self
+        Self(unsafe { timeBeginPeriod(ms) } == 0)
     }
 }
 
 #[cfg(windows)]
 impl Drop for TimerResolutionGuard {
     fn drop(&mut self) {
+        if !self.0 { return; }
         unsafe {
             let _ = timeEndPeriod(1);
         }
@@ -1157,21 +1153,17 @@ fn native_compatible(doc: &serde_json::Value) -> bool {
 }
 
 fn run_app(cli: Cli) -> Result<i32> {
-    // 0.6.0 smooth lyrics: ask Windows for a 1 ms scheduler tick while the
-    // overlay is running. Without it thread::sleep(16 ms) lands on the default
-    // 15.625 ms granularity and jitters into ~30-48 fps, which made the scroll
-    // look stepped. The guard restores the previous resolution on exit.
-    let _timer_resolution = TimerResolutionGuard::acquire(1);
+    let mut timer_resolution = None;
     let mut paths = resolve_paths(&cli);
     fs::create_dir_all(&paths.app_dir)
         .with_context(|| format!("无法创建应用目录：{}", paths.app_dir.display()))?;
-    init_logging(&paths.app_dir, cli.verbose);
-    log_line(&format!("VeyraSub {VERSION} 启动（app_dir={}）", paths.app_dir.display()));
 
     let Some(instance_lock) = InstanceLock::acquire()? else {
         return Ok(handle_existing_instance(&paths));
     };
     let _instance_lock = instance_lock;
+    init_logging(&paths.app_dir, cli.verbose);
+    log_line(&format!("VeyraSub {VERSION} 启动（app_dir={}）", paths.app_dir.display()));
 
     if !install_ctrl_handler() {
         log_line("警告：安装控制台 Ctrl+C 处理器失败（不影响界面退出）");
@@ -1342,6 +1334,7 @@ fn run_app(cli: Cli) -> Result<i32> {
     let mut music = MusicController::new();
     let mut last_rev = 1;
     let mut applied_rev = 0;
+    let mut mirrored = None;
     let mut demo_state = DemoState::new();
     // Even a partial startup goes through normal thread, instance and hotkey cleanup.
     let mut quit = startup_error.is_some();
@@ -1444,11 +1437,17 @@ fn run_app(cli: Cli) -> Result<i32> {
         }
         music.set_highlight(cfg.visible && cfg.regions.music.estimated_highlight
             && cfg.is_region_enabled(RegionKey::Music));
+        let mut sent = 0u64;
         for _ in 0..1024 {
             match events_rx.try_recv() {
+                Ok(AppEvent::AudioSent { .. }) => sent += 1,
                 Ok(event) => handle_event(event, &shared, &mut captions, &mut music, &cfg, expected),
                 Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
             }
+        }
+        if sent > 0 {
+            let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+            status.packets_sent = status.packets_sent.saturating_add(sent);
         }
         let now = Instant::now();
         let now_us = audio::qpc_now_us();
@@ -1487,9 +1486,8 @@ fn run_app(cli: Cli) -> Result<i32> {
             }
             let idx = key.index();
             if let Some(active) = captions.active_for(key) {
-                let content = active.content.clone();
-                if caption_display[idx].as_ref() != Some(&content) {
-                    caption_display[idx] = Some(content);
+                if caption_display[idx].as_ref() != Some(&active.content) {
+                    caption_display[idx] = Some(active.content.clone());
                     needs_draw[idx] = true;
                 }
             }
@@ -1613,7 +1611,11 @@ fn run_app(cli: Cli) -> Result<i32> {
                 }
             }
         }
-        sync_caption_status(&shared, &captions, &music, caption_shown);
+        let state = (captions.revision(), music.revision(), caption_shown, rev);
+        if mirrored != Some(state) {
+            sync_caption_status(&shared, &captions, &music, caption_shown);
+            mirrored = Some(state);
+        }
         // Publish "this config revision has been applied" only after the
         // caption/music states and the mirrored status are all updated.
         // `POST /api/config` waits for this flag before answering.
@@ -1625,6 +1627,18 @@ fn run_app(cli: Cli) -> Result<i32> {
         if quit {
             break;
         }
+        // Keep frame pacing for fades and scheduled captions. An unpark
+        // token survives an event arriving just before we start waiting.
+        if !demo && !captions.needs_frame() && !music.is_active()
+            && !region_visible.iter().any(|v| *v) && alpha.iter().all(|a| *a == 0.)
+        {
+            drop(timer_resolution.take());
+            thread::park_timeout(Duration::from_millis(80));
+            next_frame = Instant::now();
+            last_tick = next_frame - FRAME_INTERVAL;
+            continue;
+        }
+        timer_resolution.get_or_insert_with(|| TimerResolutionGuard::acquire(1));
         // Advance the frame clock by exactly one interval and sleep the
         // remainder. 1 ms timer resolution (set above) keeps the wake-up
         // within ~1 ms, so the eased lyric scroll advances in even steps.
@@ -1836,8 +1850,7 @@ mod tests {
 
     #[test]
     fn usage_documents_050_entries_and_flags() {
-        assert_eq!(VERSION, "0.6.1");
-        assert!(USAGE.contains("0.6.1"));
+        assert!(USAGE.contains(VERSION));
         assert!(USAGE.contains("enabled_kinds"));
         assert!(USAGE.contains("veyrasub-core"));
         assert!(USAGE.contains("veyrasub.exe"));
