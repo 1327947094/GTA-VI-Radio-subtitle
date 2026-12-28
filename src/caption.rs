@@ -15,12 +15,39 @@ use crate::overlay::{CaptionContent, compose_caption};
 use crate::protocol::CaptionEvent;
 use std::collections::VecDeque;
 
-/// Bound on pending delayed events per region. The oldest pending entry is
-/// dropped when a ninth arrives, so a long positive delay can never grow one
-/// region's queue without limit.
+/// Minimum capacity, enough for two cues per 250 ms police update at 1 s.
 pub const MAX_QUEUED_CAPTIONS: usize = 8;
 
+fn queue_capacity(delay_ms: i32) -> usize {
+    MAX_QUEUED_CAPTIONS * (delay_ms.clamp(1, 5000) as usize).div_ceil(1000)
+}
+
 const REGION_COUNT: usize = 4;
+const POLICE_MIN_US: i64 = 1_000_000;
+
+/// Measure the full stack before sacrificing text. Prefer both main lines
+/// over an unreadably small bilingual layout in a short police region.
+pub fn fit_police_stack(needed: f32, height: f32, fit: &mut f32, secondary: &mut bool) -> bool {
+    if needed <= height {
+        return true;
+    }
+    let floor = if *secondary { 0.5 } else { 0.3 };
+    if *fit > floor {
+        *fit = (*fit - 0.1).max(floor);
+    } else if *secondary {
+        *secondary = false;
+        *fit = 1.0;
+    } else {
+        return true;
+    }
+    false
+}
+
+#[derive(Debug)]
+struct PoliceLine {
+    event: CaptionEvent,
+    minimum_until: i64,
+}
 
 #[derive(Clone, Debug)]
 pub struct ActiveCaption {
@@ -47,6 +74,7 @@ struct RegionState {
 #[derive(Debug)]
 pub struct CaptionState {
     regions: [RegionState; REGION_COUNT],
+    police: VecDeque<PoliceLine>,
     revision: u64,
 }
 
@@ -60,6 +88,7 @@ impl CaptionState {
     pub fn new() -> Self {
         Self {
             regions: std::array::from_fn(|_| RegionState::default()),
+            police: VecDeque::new(),
             revision: 0,
         }
     }
@@ -107,6 +136,7 @@ impl CaptionState {
 
     /// Drop everything, used on worker exit and shutdown.
     pub fn clear(&mut self) {
+        self.police.clear();
         for region in &mut self.regions {
             region.queue.clear();
             region.active = None;
@@ -125,15 +155,21 @@ impl CaptionState {
     pub fn on_event(&mut self, event: Option<CaptionEvent>, now_us: i64, cfg: &Config) {
         match event {
             Some(event) => {
-                for (key, routed) in event.split_by_region() {
+                for (key, mut routed) in event.split_by_region() {
                     if key == RegionKey::Music || !cfg.is_region_enabled(key) {
                         continue;
                     }
                     if cfg.delay_ms > 0 {
-                        let due_us = now_us
-                            .saturating_add(i64::from(cfg.delay_ms).saturating_mul(1_000));
+                        // Shift both ends of the display window. Never revive
+                        // an event that was stale before it entered the queue.
+                        if routed.valid_until_us < now_us {
+                            continue;
+                        }
+                        let delay_us = i64::from(cfg.delay_ms) * 1_000;
+                        let due_us = now_us.saturating_add(delay_us);
+                        routed.valid_until_us = routed.valid_until_us.saturating_add(delay_us);
                         let region = &mut self.regions[key.index()];
-                        if region.queue.len() >= MAX_QUEUED_CAPTIONS {
+                        while region.queue.len() >= queue_capacity(cfg.delay_ms) {
                             // Drop the oldest pending event (possibly stale).
                             region.queue.pop_front();
                         }
@@ -171,7 +207,9 @@ impl CaptionState {
                 let Some(pending) = next else {
                     break;
                 };
-                self.apply_some(key, pending.event, now_us, cfg);
+                if pending.event.valid_until_us >= now_us {
+                    self.apply_some(key, pending.event, now_us, cfg);
+                }
             }
             self.expire_region(key, now_us, cfg);
         }
@@ -197,8 +235,15 @@ impl CaptionState {
             let enabled = next.is_region_enabled(key);
             let region = &mut self.regions[key.index()];
             if delay_changed || !enabled {
+                if key == RegionKey::Police {
+                    self.police.clear();
+                }
                 region.active = None;
                 region.cleared_at_us = None;
+                continue;
+            }
+            if key == RegionKey::Police {
+                self.refresh_police(now_us, next, true);
                 continue;
             }
             let Some(active) = region.active.as_mut() else {
@@ -223,6 +268,29 @@ impl CaptionState {
     }
 
     fn apply_some(&mut self, key: RegionKey, event: CaptionEvent, now_us: i64, cfg: &Config) {
+        if key == RegionKey::Police {
+            if caption_expired(event.valid_until_us, now_us, cfg.delay_ms)
+                || compose_caption(&event, cfg.mode).is_none()
+            {
+                return;
+            }
+            self.refresh_police(now_us, cfg, false);
+            self.regions[key.index()].cleared_at_us = None;
+            // Each recognition window can report the same sentence again.
+            // Anchor its minimum to presentation, not the latest match.
+            if let Some(line) = self.police.iter_mut().find(|line|
+                line.event.source == event.source && line.event.translation == event.translation
+            ) {
+                line.event = event;
+            } else {
+                self.police.push_back(PoliceLine {
+                    event,
+                    minimum_until: now_us.saturating_add(POLICE_MIN_US),
+                });
+            }
+            self.refresh_police(now_us, cfg, true);
+            return;
+        }
         {
             let region = &mut self.regions[key.index()];
             region.cleared_at_us = None;
@@ -240,7 +308,60 @@ impl CaptionState {
         self.touch();
     }
 
+    fn refresh_police(&mut self, now_us: i64, cfg: &Config, force: bool) {
+        let region = &mut self.regions[RegionKey::Police.index()];
+        let count = self.police.len();
+        // Superseded lines leave as soon as they have had a full second.
+        // Only the current line follows the normal validity and linger rules.
+        while self.police.len() > 1 && self.police[0].minimum_until <= now_us {
+            self.police.pop_front();
+        }
+        if let Some(last) = self.police.back() {
+            let origin = region.cleared_at_us.unwrap_or(last.event.valid_until_us);
+            let linger = cfg.regions.police.linger_ms;
+            if now_us >= last.minimum_until
+                && ((region.cleared_at_us.is_some() && linger == 0)
+                    || linger_expired(origin, now_us, cfg.delay_ms, linger))
+            {
+                self.police.clear();
+                region.cleared_at_us = None;
+            }
+        }
+        if !force && count == self.police.len() {
+            return;
+        }
+        let mut active: Option<ActiveCaption> = None;
+        for line in &self.police {
+            let Some(content) = compose_caption(&line.event, cfg.mode) else { continue };
+            if let Some(card) = &mut active {
+                card.content.main.push('\n');
+                card.content.main.push_str(&content.main);
+                if let Some(text) = content.secondary {
+                    let secondary = card.content.secondary.get_or_insert_with(String::new);
+                    if !secondary.is_empty() {
+                        secondary.push('\n');
+                    }
+                    secondary.push_str(&text);
+                }
+                card.event = line.event.clone();
+            } else {
+                active = Some(ActiveCaption { event: line.event.clone(), content });
+            }
+        }
+        region.active = active;
+        self.touch();
+    }
+
     fn begin_linger(&mut self, key: RegionKey, now_us: i64, cfg: &Config) {
+        if key == RegionKey::Police {
+            let region = &mut self.regions[key.index()];
+            region.queue.clear();
+            if !self.police.is_empty() {
+                region.cleared_at_us.get_or_insert(now_us);
+                self.refresh_police(now_us, cfg, false);
+            }
+            return;
+        }
         let linger_us = i64::from(cfg.regions.get(key).linger_ms).saturating_mul(1_000);
         let mut changed = false;
         {
@@ -278,6 +399,10 @@ impl CaptionState {
     }
 
     fn expire_region(&mut self, key: RegionKey, now_us: i64, cfg: &Config) {
+        if key == RegionKey::Police {
+            self.refresh_police(now_us, cfg, false);
+            return;
+        }
         let linger_ms = cfg.regions.get(key).linger_ms;
         let region = &mut self.regions[key.index()];
         let Some(active) = region.active.as_ref() else {
@@ -350,6 +475,67 @@ mod tests {
     fn with_linger(mut cfg: Config, key: RegionKey, linger_ms: u32) -> Config {
         cfg.regions.get_mut(key).linger_ms = linger_ms;
         cfg
+    }
+
+    #[test]
+    fn police_overlap_expires_each_line_from_first_display() {
+        let config = with_linger(cfg(), RegionKey::Police, 0);
+        let mut state = CaptionState::new();
+        let first = cue("police", "请求支援", 450_000);
+        state.on_event(Some(first.clone()), 0, &config);
+        state.on_event(Some(first), 250_000, &config);
+        state.tick(500_000, &config);
+        let mut next = cue("police", "收到", 850_000);
+        next.source = "Copy".into();
+        state.on_event(Some(next), 600_000, &config);
+        state.on_event(None, 700_000, &config);
+        state.tick(999_999, &config);
+        let card = &state.active_for(RegionKey::Police).unwrap().content;
+        assert_eq!(card.main, "请求支援\n收到");
+        assert_eq!(card.secondary.as_deref(), Some("source from police\nCopy"));
+        state.tick(1_000_000, &config);
+        assert_eq!(state.active_for(RegionKey::Police).unwrap().content.main, "收到");
+        state.tick(1_599_999, &config);
+        assert!(state.active_for(RegionKey::Police).is_some());
+        state.tick(1_600_000, &config);
+        assert!(state.active_for(RegionKey::Police).is_none());
+    }
+
+    #[test]
+    fn police_delay_mode_and_reset() {
+        let mut config = with_linger(cfg(), RegionKey::Police, 0);
+        config.delay_ms = 300;
+        let mut state = CaptionState::new();
+        state.on_event(Some(cue("police", "一", 400_000)), 0, &config);
+        state.tick(299_999, &config);
+        assert!(state.active_for(RegionKey::Police).is_none());
+        state.tick(300_000, &config);
+        let mut next = config.clone();
+        next.mode = CaptionMode::SourceOnly;
+        state.on_config_change(&config, &next, 800_000);
+        state.tick(1_299_999, &next);
+        assert_eq!(state.active_for(RegionKey::Police).unwrap().content.main, "source from police");
+        state.tick(1_300_000, &next);
+        assert!(state.active_for(RegionKey::Police).is_none());
+        state.on_event(Some(cue("police", "二", 4_000_000)), 1_400_000, &next);
+        state.tick(1_700_000, &next);
+        state.clear();
+        state.tick(1_710_000, &next);
+        assert!(state.active_for(RegionKey::Police).is_none());
+        assert!(state.police.is_empty());
+    }
+
+    #[test]
+    fn police_stack_fitting_prioritizes_main_lines() {
+        let (mut fit, mut secondary) = (1.0, true);
+        for _ in 0..20 {
+            let needed = 50.0 + fit * if secondary { 240.0 } else { 120.0 };
+            if fit_police_stack(needed, 145.0, &mut fit, &mut secondary) {
+                assert!(!secondary && needed <= 145.0);
+                return;
+            }
+        }
+        panic!("fit did not converge");
     }
 
     #[test]
@@ -490,14 +676,39 @@ mod tests {
     }
 
     #[test]
-    fn queued_event_that_expires_before_due_is_not_shown() {
+    fn positive_delay_preserves_short_cues_but_never_revives_stale_events() {
         let mut state = CaptionState::new();
-        let mut config = cfg();
+        let mut config = with_linger(cfg(), RegionKey::Talk, 0);
         config.delay_ms = 500;
-        state.on_event(Some(cue("radio", "译文", 400_000)), 0, &config);
-        state.tick(500_000, &config);
-        assert!(!state.is_active(), "stale delayed cue must be dropped at dequeue, not lingered");
+        state.on_event(Some(cue("radio", "stale", -1)), 0, &config);
         assert_eq!(state.queued(), 0);
+        state.on_event(Some(cue("radio", "译文", 400_000)), 0, &config);
+        state.on_event(Some(cue("radio", "late", 50_000)), 10_000, &config);
+        state.tick(500_000, &config);
+        assert_eq!(state.active().unwrap().event.valid_until_us, 900_000);
+        state.tick(900_000, &config);
+        assert_eq!(state.active().unwrap().content.main, "译文");
+        state.tick(900_001, &config);
+        assert!(!state.is_active());
+        assert_eq!(state.queued(), 0);
+    }
+
+    #[test]
+    fn positive_delay_keeps_five_seconds_of_police_updates_and_minimum_display() {
+        let mut state = CaptionState::new();
+        let mut config = with_linger(cfg(), RegionKey::Police, 0);
+        config.delay_ms = 5000;
+        for i in 0..20 {
+            let now = i * 250_000;
+            state.on_event(Some(cue("police", &i.to_string(), now + 80_000)), now, &config);
+        }
+        assert_eq!(state.queued(), 20);
+        state.tick(5_000_000, &config);
+        assert_eq!(state.active().unwrap().content.main, "0");
+        state.tick(5_250_000, &config);
+        assert_eq!(state.active().unwrap().content.main, "0\n1");
+        state.tick(6_000_000, &config);
+        assert_eq!(state.active().unwrap().content.main, "1\n4");
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub enum AppEvent {
     WorkerError(String),
     WorkerExited { detail: String },
     WorkerLog(String),
+    Performance(String),
     Caption(Option<CaptionEvent>),
     /// `Some` is an upstream `music` snapshot; `None` clears the lyrics.
     Music(Option<MusicState>),
@@ -24,6 +25,7 @@ pub enum AppEvent {
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct RuntimeStatus {
+    pub performance: Option<String>,
     pub worker: String,
     pub worker_detail: String,
     pub capture: String,

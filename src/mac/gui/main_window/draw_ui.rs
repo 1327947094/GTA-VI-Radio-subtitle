@@ -66,7 +66,7 @@ pub(super) fn draw_frame(
     let running = matches!(status, BackendStatus::Running);
     let stopping = matches!(status, BackendStatus::Stopping);
     let is_error = matches!(status, BackendStatus::Error(_));
-    let busy = starting || stopping;
+    let busy = starting || stopping || ctx.resource_import.is_some();
     let exiting = ctx.exiting;
     let settings_enabled = !busy && !exiting;
     let exit_enabled = !exiting;
@@ -507,12 +507,13 @@ pub(super) fn draw_frame(
             }
         };
         let df = draw::reg(9.5 * s);
+        let dir_line = if importing { ctx.import_progress.lock().unwrap().clone() } else { dir_line };
         let dir_shown = draw::truncate(&dir_line, df, 282.0 * s);
         draw::draw_text(rt, &dir_shown, 58.0 * s, 499.0 * s, 286.0 * s, 17.0 * s, df, theme::TEXT3, draw::ALIGN_LEFT, true);
 
         let resource_buttons: [(&str, (f32, f32, f32, f32), &str); 2] = [
             ("main.resources.choose", theme::RESOURCES_CHOOSE, "选择目录"),
-            ("main.resources.import", theme::RESOURCES_IMPORT, if importing { "导入中…" } else { "导入资源" }),
+            ("main.resources.import", theme::RESOURCES_IMPORT, if importing { "导入中…" } else { "导入 ZIP" }),
         ];
         for (id, rect, text) in resource_buttons {
             let (bx, by, bw, bh) = phys(rect, s);

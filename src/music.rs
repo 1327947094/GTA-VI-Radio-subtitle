@@ -13,6 +13,8 @@
 use crate::config::{MAX_LYRIC_LINES, MIN_LYRIC_LINES};
 use crate::protocol::{MusicCue, MusicState};
 use std::time::{Duration, Instant};
+mod estimate;
+pub use estimate::{Cursor, Highlight};
 
 /// Duration of one whole-column lyric roll (520 ms, smoothstep ease-in-out).
 pub const SCROLL_DURATION_MS: u64 = 520;
@@ -87,6 +89,7 @@ pub fn build_buffer(music: &MusicState, target: i64, visible_lines: usize) -> Ve
 #[derive(Clone, Debug)]
 struct Roll {
     started: Instant,
+    duration: Duration,
     target: i64,
     /// Cue to place in the last (hidden) slot only after this roll finishes.
     appended: Option<MusicCue>,
@@ -94,6 +97,7 @@ struct Roll {
 
 #[derive(Debug)]
 pub struct MusicController {
+    estimate: Option<estimate::Estimator>,
     active: Option<MusicState>,
     /// When an explicit clear (`None`, or an already-expired snapshot) began
     /// the linger window. `None` while active means the origin is the
@@ -112,9 +116,17 @@ pub struct MusicController {
 /// 0..1 while `rolling` is true, otherwise 0 (the buffer is at rest).
 #[derive(Clone, Debug)]
 pub struct LyricFrame<'a> {
+    pub highlight: Option<Highlight>,
     pub slots: &'a [Option<MusicCue>],
     pub progress: f32,
     pub rolling: bool,
+}
+
+impl LyricFrame<'_> {
+    pub fn highlight_for(&self, slot: usize) -> Option<Highlight> {
+        self.highlight.filter(|h| self.slots.get(slot).and_then(Option::as_ref)
+            .is_some_and(|cue| cue.index == h.index))
+    }
 }
 
 impl Default for MusicController {
@@ -124,9 +136,32 @@ impl Default for MusicController {
 }
 
 impl MusicController {
+    fn target(&self, music: &MusicState) -> i64 {
+        if self.estimate.is_some() && music.current_index < 0
+            && let Some(last) = music.cues.last()
+            && music.position_seconds >= last.end_seconds
+        {
+            return last.index;
+        }
+        focus_target(music)
+    }
+
+    fn roll_duration(&self, music: &MusicState, target: i64) -> Duration {
+        if self.estimate.is_some()
+            && let Some(cue) = music.cues.iter().find(|c| c.index == target)
+        {
+            let seconds = cue.end_seconds - cue.start_seconds.max(music.position_seconds);
+            if seconds.is_finite() && seconds > 0. {
+                return Duration::from_secs_f64((seconds * 0.6).clamp(0.12, SCROLL_DURATION.as_secs_f64()));
+            }
+        }
+        SCROLL_DURATION
+    }
+
     pub fn new() -> Self {
         let visible_lines = 3;
         Self {
+            estimate: None,
             active: None,
             cleared_at_us: None,
             visible_lines,
@@ -187,7 +222,7 @@ impl MusicController {
         self.visible_lines = n;
         self.roll = None;
         if let Some(active) = self.active.clone() {
-            self.buffer = build_buffer(&active, focus_target(&active), n);
+            self.buffer = build_buffer(&active, self.target(&active), n);
             self.touch();
         } else {
             self.buffer = vec![None; n + 1];
@@ -198,6 +233,9 @@ impl MusicController {
 
     /// Drop the active snapshot. Returns true when something changed.
     pub fn clear(&mut self) -> bool {
+        if let Some(est) = &mut self.estimate {
+            *est = Default::default();
+        }
         let had_state = self.active.take().is_some();
         let had_linger = self.cleared_at_us.take().is_some();
         let had_roll = self.roll.take().is_some();
@@ -223,12 +261,48 @@ impl MusicController {
         now: Instant,
         linger_ms: u32,
     ) -> bool {
-        let Some(music) = event.filter(|m| now_us <= m.valid_until_us) else {
+        let Some(mut music) = event.filter(|m| now_us <= m.valid_until_us) else {
             self.begin_linger(now_us, linger_ms);
             return false;
         };
-        let target = focus_target(&music);
+        if let Some(est) = &mut self.estimate {
+            let same = self.active.as_ref().is_some_and(|prev| same_song(prev, &music)
+                && std::sync::Arc::ptr_eq(&prev.cues, &music.cues));
+            if !same {
+                *est = Default::default();
+            }
+            let jump = est.sync(&music, now_us);
+            if jump {
+                self.roll = None;
+                self.buffer.clear();
+            }
+            music.position_seconds = est.position;
+            music.playout_us = now_us;
+            music.current_index = estimate::current(&music, est.position);
+        }
+        self.accept(music, now)
+    }
+
+    fn accept(&mut self, music: MusicState, now: Instant) -> bool {
+        let target = self.target(&music);
         let same_previous = self.active.as_ref().is_some_and(|p| same_song(p, &music));
+        // Timing refreshes still extend playback, even without a redraw.
+        if same_previous
+            && !self.buffer.is_empty()
+            && self.roll.is_none()
+            && self.active.as_ref().is_some_and(|p| {
+                std::sync::Arc::ptr_eq(&p.cues, &music.cues)
+                    && p.current_index == music.current_index
+                    && p.title == music.title
+                    && p.artist == music.artist
+                    && p.instrumental == music.instrumental
+                    && self.target(p) == target
+            })
+        {
+            self.active = Some(music);
+            self.cleared_at_us = None;
+            return true;
+        }
         if !same_previous {
             // First snapshot or a new song mid-roll: never carry the previous
             // song's rows/animation into the new track.
@@ -257,6 +331,7 @@ impl MusicController {
                 let ideal = build_buffer(&music, target, self.visible_lines);
                 self.roll = Some(Roll {
                     started: now,
+                    duration: self.roll_duration(&music, target),
                     target,
                     appended: ideal.last().cloned().flatten(),
                 });
@@ -306,7 +381,7 @@ impl MusicController {
             return true;
         }
         if self.roll.as_ref().is_some_and(|roll| {
-            now.saturating_duration_since(roll.started) >= SCROLL_DURATION
+            now.saturating_duration_since(roll.started) >= roll.duration
         }) {
             self.finish_roll(now);
         }
@@ -344,7 +419,7 @@ impl MusicController {
         // queued adjacent roll from the freshly committed queue or rebuild for
         // backward/skipped/lost targets.
         if let Some(active) = self.active.clone() {
-            let target = focus_target(&active);
+            let target = self.target(&active);
             if target != roll.target {
                 let adjacent_next = self
                     .buffer
@@ -356,6 +431,7 @@ impl MusicController {
                     let ideal = build_buffer(&active, target, self.visible_lines);
                     self.roll = Some(Roll {
                         started: now,
+                        duration: self.roll_duration(&active, target),
                         target,
                         appended: ideal.last().cloned().flatten(),
                     });
@@ -381,7 +457,7 @@ impl MusicController {
     pub fn roll_progress(&self, now: Instant) -> Option<f32> {
         let roll = self.roll.as_ref()?;
         let elapsed = now.saturating_duration_since(roll.started).as_secs_f32();
-        let t = (elapsed / (SCROLL_DURATION_MS as f32 / 1000.0)).clamp(0.0, 1.0);
+        let t = (elapsed / roll.duration.as_secs_f32()).clamp(0.0, 1.0);
         if t >= 1.0 {
             return Some(1.0);
         }
@@ -391,13 +467,15 @@ impl MusicController {
     /// Animation frame for the renderer: the pre-roll buffer and eased
     /// progress while rolling, or the resting buffer with progress 0.
     pub fn lyric_frame(&self, now: Instant) -> LyricFrame<'_> {
+        let highlight = self.estimate.as_ref().and_then(|est| est.highlight);
         match self.roll.as_ref() {
             Some(_) => LyricFrame {
+                highlight,
                 slots: &self.buffer,
                 progress: self.roll_progress(now).unwrap_or(0.0).clamp(0.0, 1.0),
                 rolling: true,
             },
-            None => LyricFrame { slots: &self.buffer, progress: 0.0, rolling: false },
+            None => LyricFrame { slots: &self.buffer, progress: 0.0, rolling: false, highlight },
         }
     }
 
@@ -406,7 +484,7 @@ impl MusicController {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_animating(&self, now: Instant) -> bool {
         self.roll.as_ref().is_some_and(|roll| {
-            now.saturating_duration_since(roll.started) < SCROLL_DURATION
+            now.saturating_duration_since(roll.started) < roll.duration
         })
     }
 }
@@ -437,8 +515,9 @@ mod tests {
             instrumental: false,
             audio_id: audio_id.into(),
             current_index,
-            cues,
+            cues: cues.into(),
             position_seconds: 0.0,
+            stopped: false,
             playout_us: 0,
             valid_until_us,
         }
@@ -446,6 +525,136 @@ mod tests {
 
     fn ids(music: &MusicController) -> Vec<Option<i64>> {
         music.slots().iter().map(|slot| slot.as_ref().map(|c| c.index)).collect()
+    }
+
+    #[test]
+    fn estimated_short_lines_scroll_faster_and_disabled_clock_stays_idle() {
+        let mut music = MusicController::new();
+        let now = Instant::now();
+        let cfg = crate::config::Config::default();
+        let mut rows = cues(0..=2);
+        rows[1].end_seconds = 4.3;
+        let mut song = snapshot("a", 0, rows, 2_000_000);
+        song.position_seconds = 3.9;
+        music.on_event(Some(song), 0, now, 0);
+        let rev = music.revision();
+        music.update_highlight(110_000, now, &cfg);
+        assert_eq!(music.revision(), rev);
+        assert!(music.lyric_frame(now).highlight.is_none());
+        music.set_highlight(true);
+        music.update_highlight(110_000, now, &cfg);
+        assert!(music.is_animating(now));
+        assert!(!music.is_animating(now + Duration::from_millis(200)));
+        music.tick(310_000, now + Duration::from_millis(200), 0);
+        assert_eq!(music.focus_index(), Some(1));
+    }
+
+    #[test]
+    fn estimated_translation_uses_its_own_text_and_new_song_resets_clock() {
+        let mut music = MusicController::new();
+        music.set_highlight(true);
+        let now = Instant::now();
+        let mut cfg = crate::config::Config::default();
+        let mut event = snapshot("a", 0, vec![cue(0, "some longer words", "好")], 2_000_000);
+        event.position_seconds = 2.;
+        music.on_event(Some(event.clone()), 0, now, 0);
+        music.update_highlight(0, now, &cfg);
+        let h = music.lyric_frame(now).highlight.unwrap();
+        assert_eq!(h.main.unwrap().start, 0);
+        assert!(h.secondary.unwrap().start > 0);
+        cfg.mode = crate::config::CaptionMode::SourceOnly;
+        music.update_highlight(100_000, now, &cfg);
+        let h = music.lyric_frame(now).highlight.unwrap();
+        assert!(h.main.unwrap().start > 0 && h.secondary.is_none());
+        event.audio_id = "b".to_owned();
+        event.position_seconds = 0.;
+        event.playout_us = 200_000;
+        music.on_event(Some(event), 200_000, now, 0);
+        music.update_highlight(200_000, now, &cfg);
+        assert_eq!(music.lyric_frame(now).highlight.unwrap().main.unwrap().fraction, 0.);
+    }
+
+    #[test]
+    fn estimated_fill_advances_locally_and_tracks_incoming_roll_slot() {
+        let mut music = MusicController::new();
+        let now = Instant::now();
+        let cfg = crate::config::Config::default();
+        let mut event = snapshot("a", 0, cues(0..=2), 2_000_000);
+        event.position_seconds = 3.8;
+        music.set_highlight(true);
+        music.on_event(Some(event), 0, now, 0);
+        music.update_highlight(100_000, now, &cfg);
+        let first = music.lyric_frame(now).highlight_for(1).unwrap();
+        assert_eq!(first.index, 0);
+        assert_ne!(first.main, first.secondary);
+        music.update_highlight(300_000, now, &cfg);
+        let frame = music.lyric_frame(now);
+        assert!(frame.rolling && frame.highlight_for(1).is_none());
+        assert_eq!(frame.highlight_for(2).unwrap().index, 1);
+        music.set_highlight(false);
+        assert!(music.lyric_frame(now).highlight.is_none());
+    }
+
+    #[test]
+    fn estimated_fill_freezes_on_stop_linger_and_expiry_and_resets_on_seek() {
+        let mut music = MusicController::new();
+        let now = Instant::now();
+        let cfg = crate::config::Config::default();
+        let mut event = snapshot("a", 0, cues(0..=3), 2_000_000);
+        music.set_highlight(true);
+        music.on_event(Some(event.clone()), 0, now, 0);
+        music.update_highlight(400_000, now, &cfg);
+        let first = music.lyric_frame(now).highlight.unwrap();
+        event.stopped = true;
+        music.on_event(Some(event.clone()), 500_000, now, 0);
+        music.update_highlight(900_000, now, &cfg);
+        assert_eq!(music.lyric_frame(now).highlight, Some(first));
+        event.stopped = false;
+        event.position_seconds = 8.5;
+        event.playout_us = 1_000_000;
+        music.on_event(Some(event), 1_000_000, now, 0);
+        music.update_highlight(1_000_000, now, &cfg);
+        assert_eq!(music.focus_index(), Some(2));
+        let after = music.lyric_frame(now).highlight.unwrap();
+        music.on_event(None, 1_100_000, now, 1500);
+        music.update_highlight(1_500_000, now, &cfg);
+        assert_eq!(music.lyric_frame(now).highlight, Some(after));
+        music.tick(2_700_000, now, 1500);
+        assert!(music.lyric_frame(now).highlight.is_none());
+    }
+
+    #[test]
+    fn estimated_fill_skips_intro_gap_outro_and_invalid_cues() {
+        let now = Instant::now();
+        let cfg = crate::config::Config::default();
+        let mut music = MusicController::new();
+        let mut rows = cues(0..=2);
+        rows[0].end_seconds = 0.;
+        rows[1].end_seconds = 6.;
+        music.set_highlight(true);
+        music.on_event(Some(snapshot("a", -1, rows, 15_000_000)), 0, now, 0);
+        for time in [1, 6, 7, 12, 13] {
+            music.update_highlight(time * 1_000_000, now, &cfg);
+            assert!(music.lyric_frame(now).highlight.is_none());
+        }
+    }
+
+    #[test]
+    fn shared_cues_refresh_expiry_without_redrawing() {
+        let now = Instant::now();
+        let mut music = MusicController::new();
+        let mut state = snapshot("song", 0, cues(0..=3), 100);
+        assert!(music.on_event(Some(state.clone()), 1, now, 0));
+        let revision = music.revision();
+        state.valid_until_us = 300;
+        state.position_seconds = 0.2;
+        assert!(music.on_event(Some(state.clone()), 90, now, 0));
+        music.tick(150, now, 0);
+        assert_eq!(music.active().unwrap(), &state);
+        assert_eq!(music.revision(), revision);
+        state.current_index = 1;
+        assert!(music.on_event(Some(state), 160, now, 0));
+        assert_ne!(music.revision(), revision);
     }
 
     #[test]

@@ -4,50 +4,58 @@ pub(super) fn peaks(
     cols: usize,
     decay: f64,
     gaussian: &[f64; 513],
-) -> Result<Vec<[i64; 2]>> {
+    scratch: &mut Vec<f64>,
+    points: &mut [[i64; 2]],
+    out: &mut Vec<[i64; 2]>,
+) -> Result<()> {
     assert_eq!(s.len(), 257 * cols);
-    let mut scratch = vec![0.; s.len()];
-    let mut weights: [f64; 21] = std::array::from_fn(|i| (-0.02 * (i * i) as f64).exp());
-    let sum = 2. * weights.iter().sum::<f64>() - weights[0];
-    for w in &mut weights {
-        *w /= sum
-    }
-    // Both work buffers are disjoint 257 x cols matrices.
+    static WEIGHTS: std::sync::LazyLock<[f64; 21]> = std::sync::LazyLock::new(|| {
+        let mut weights = std::array::from_fn(|i| (-0.02 * (i * i) as f64).exp());
+        let sum = 2. * weights.iter().sum::<f64>() - weights[0];
+        for w in &mut weights {
+            *w /= sum;
+        }
+        weights
+    });
+    let edges = [250, 750, 1500, 2250, 3500]
+        .map(|hz| ((hz * 512) as f64 / RATE as f64).round_ties_even() as usize);
+    // Median and onset are row-local. Keep the original lower boundary and
+    // one smoothing radius above the last band so reflection stays identical.
+    let rows = (edges[4] + WEIGHTS.len() - 1).min(257);
+    let s = &mut s[..rows * cols];
+    scratch.resize(s.len(), 0.);
+    out.clear();
     unsafe {
-        if crate::veyra_median_v1(s.as_ptr(), scratch.as_mut_ptr(), 257, cols) != 0 {
+        if crate::veyra_median_v1(s.as_ptr(), scratch.as_mut_ptr(), rows, cols) != 0 {
             return Err("median failed".into());
         }
-        for (x, y) in s.iter_mut().zip(&scratch) {
+        for (x, y) in s.iter_mut().zip(scratch.iter()) {
             *x -= 0.65 * y
         }
         if crate::waveform::veyra_smooth_v1(
             s.as_ptr(),
-            257,
+            rows,
             cols,
-            weights.as_ptr(),
+            WEIGHTS.as_ptr(),
             scratch.as_mut_ptr(),
         ) != 0
         {
             return Err("smoothing failed".into());
         }
-        for (x, y) in s.iter_mut().zip(&scratch) {
+        for (x, y) in s.iter_mut().zip(scratch.iter()) {
             *x -= 0.35 * y
         }
-        if veyra_onset_v1(s.as_mut_ptr(), 256, cols) != 0 {
+        if veyra_onset_v1(s.as_mut_ptr(), edges[4], cols) != 0 {
             return Err("band onset failed".into());
         }
     }
-    for (i, row) in s.chunks_exact_mut(cols).enumerate() {
+    for (i, row) in s.chunks_exact_mut(cols).enumerate().take(edges[4]).skip(edges[0]) {
         let hz = (i * RATE) as f64 / 512.;
         let gain = 0.65 * ((hz - 180.) / 220.).min((3800. - hz) / 500.).clamp(0., 1.);
         for v in row {
             *v += gain
         }
     }
-    let edges = [250, 750, 1500, 2250, 3500]
-        .map(|hz| ((hz * 512) as f64 / RATE as f64).round_ties_even() as usize);
-    let mut out = Vec::new();
-    let mut points = vec![[0i64; 2]; 5 * cols];
     for band in edges.windows(2) {
         let rows = band[1] - band[0];
         // Recenter the Gaussian basis for the narrower peak detector.
@@ -73,7 +81,7 @@ pub(super) fn peaks(
         );
     }
     out.sort_unstable();
-    Ok(out)
+    Ok(())
 }
 #[test]
 fn combined_matches_reference() {

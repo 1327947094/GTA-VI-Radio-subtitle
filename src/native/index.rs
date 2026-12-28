@@ -1,12 +1,12 @@
-//! Only the compact count and offset tables are resident. Posting runs use
-//! the same bounded reader as the police worker.
+//! Counts validate the offsets at load time. All channels retain only offsets
+//! and stream posting runs through a bounded reader.
 mod compact;
 mod spectral;
 mod templates;
 mod verify;
 use super::tracker::{Evidence, Match};
 use super::{Candidate, Config, RATE, Result, catalog::Catalog};
-use crate::police_index::{Reader, veyra_police_probe_v1};
+use crate::police_index::Reader;
 use serde::Deserialize;
 use std::{
     collections::HashSet,
@@ -68,7 +68,6 @@ fn table<T: TryFrom<u64>>(path: &Path, len: usize, widths: &[usize]) -> Result<V
 }
 
 enum Layout {
-    Police { counts: Vec<u32>, offsets: Vec<u64> },
     Compact(Vec<u32>),
     Wide(Vec<u64>),
 }
@@ -77,7 +76,6 @@ impl Layout {
         match self {
             Self::Compact(v) => (v[h] as u64, (v[h + 1] - v[h]) as usize),
             Self::Wide(v) => (v[h], (v[h + 1] - v[h]) as usize),
-            Self::Police { .. } => unreachable!("compact query on police index"),
         }
     }
 }
@@ -95,6 +93,8 @@ fn compact_runs_preserve_omitted_and_wide_offsets() {
 pub(super) struct Index {
     layout: Layout,
     reader: Reader,
+    police_hits: Vec<u64>,
+    police_sizes: Vec<u32>,
     bits: u32,
     catalog: Catalog,
     templates: Option<Templates>,
@@ -180,14 +180,14 @@ impl Index {
         Ok(Self {
             // Validated consecutive offsets encode the stored count. Popular
             // omitted runs have zero length and contribute no hits.
-            layout: if id == "police_unified" {
-                Layout::Police { counts, offsets }
-            } else if meta.stored_rows <= u32::MAX as u64 {
+            layout: if meta.stored_rows <= u32::MAX as u64 {
                 Layout::Compact(offsets.into_iter().map(|v| v as u32).collect())
             } else {
                 Layout::Wide(offsets)
             },
             reader: Reader::new(f, base, meta.stored_rows),
+            police_hits: Vec::new(),
+            police_sizes: Vec::new(),
             bits: meta.frame_bits,
             catalog,
             templates,
@@ -201,77 +201,97 @@ impl Index {
         cfg: &Config,
         pcm: &[f32],
         pending: Option<(&Candidate, f64)>,
+        rescue: bool,
     ) -> Result<Evidence> {
+        let minimum = if rescue && cfg.confirm == 2 { 5 } else { 6 };
         let seconds = pcm.len() as f64 / RATE as f64;
-        let Layout::Police { counts, offsets } = &self.layout else {
-            return Err("expected police index".into());
-        };
+        let layout = &self.layout;
         if marks.is_empty() {
             return Ok(Evidence::default());
         }
-        let mut sizes = vec![0; marks.len()];
+        // The probe overwrites sizes and the used prefix of hits on every
+        // call. Reuse the same storage for all views and rescue passes.
+        self.police_sizes.resize(marks.len(), 0);
+        self.police_hits.resize(65536, 0);
+        let sizes = &mut self.police_sizes;
+        let hits = &mut self.police_hits;
         let mut centers = [0i64; 256];
-        let mut hits = vec![0u64; 65536];
         let mut used = 0;
-        // All tables have validated lengths. The reader is exclusively owned
-        // and the output slices are disjoint from its input buffers.
-        let n = unsafe {
-            veyra_police_probe_v1(
-                &mut self.reader,
-                counts.as_ptr(),
-                offsets.as_ptr(),
-                SLOTS,
-                marks.as_ptr(),
-                marks.len(),
-                self.bits,
+        self.reader
+            .gather(
+                |h| if h < SLOTS { Ok(layout.run(h)) } else { Err(-1) },
+                marks,
                 cfg.max_postings,
-                6,
-                centers.len(),
-                sizes.as_mut_ptr(),
-                centers.as_mut_ptr(),
-                hits.as_mut_ptr(),
-                hits.len(),
-                &mut used,
+                self.bits,
+                minimum,
+                sizes,
             )
-        };
+            .map_err(|status| format!("posting lookup failed ({status})"))?;
+        let n = self.reader.rank_hits(self.bits, minimum, &mut centers, hits, &mut used);
         if n < 0 {
             return Err(format!("posting probe failed ({n})").into());
         }
-        let mut groups = vec![Vec::new(); n as usize];
-        for &hit in &hits[..used] {
-            groups[(hit >> 32) as usize].push(marks[hit as u32 as usize]);
+        // Build per-center chains in the used hit buffer. One pass, no
+        // per-center allocation. Order within a center does not affect votes.
+        let mut heads = [u32::MAX; 256];
+        for (i, hit) in hits[..used].iter_mut().enumerate() {
+            let head = &mut heads[(*hit >> 32) as usize];
+            *hit = (u64::from(*head) << 32) | u64::from(*hit as u32);
+            *head = i as u32;
         }
         let frame = 256. / RATE as f64;
         let mut best: Option<Candidate> = None;
         let mut ranked = Vec::new();
-        for (key, group) in centers.iter().zip(groups) {
+        let mut hashes = Vec::new();
+        let mut fresh = Vec::with_capacity(5);
+        let mut fallback = Vec::new();
+        let mut weak_lead = false;
+        for (key, mut head) in centers[..n as usize].iter().zip(heads) {
             let position = seconds + ((*key as u32 as i64) - (1 << 31)) as f64 * frame;
             if position < 0. {
                 continue;
             }
-            let mut unique = HashSet::new();
-            let mut fresh = HashSet::new();
+            hashes.clear();
+            fresh.clear();
+            let mut latest = 0;
             let (mut first, mut last) = (u32::MAX, 0);
-            for [h, t] in group {
-                unique.insert(h);
+            while head != u32::MAX {
+                let hit = hits[head as usize];
+                head = (hit >> 32) as u32;
+                let [h, t] = marks[hit as u32 as usize];
+                hashes.push(h);
                 first = first.min(t);
                 last = last.max(t);
                 let end = t + (h & 63);
                 if end as f64 * frame >= seconds - cfg.fresh {
-                    fresh.insert(end);
+                    latest = latest.max(end);
+                    if fresh.len() < 5 && !fresh.contains(&end) {
+                        fresh.push(end);
+                    }
                 }
             }
-            let votes = unique.len();
+            if fresh.len() < 2 || hashes.len() < minimum {
+                continue;
+            }
+            hashes.sort_unstable();
+            hashes.dedup();
+            let votes = hashes.len();
             // The earliest anchors cannot span half a second until their
             // paired peaks have arrived. Require dense, recent pairs instead.
             let span = (last - first) as f64 * frame;
+            // Preserve a second pass for recent, spread-out hits even below
+            // the admission threshold. This does not create a candidate.
+            weak_lead |= votes >= 4 && span >= 0.35;
             let onset = verify::dense_onset(position, votes, cfg.min_votes)
                 && fresh.len() >= 5
                 && last as f64 * frame >= seconds - 0.35;
-            if votes < 6
-                || fresh.len() < 2
+            let weak = votes < 6;
+            let age = (seconds - latest as f64 * frame).max(0.);
+            let pool = if weak { &mut fallback } else { &mut ranked };
+            if votes < minimum
+                || weak && (fresh.len() < 3 || span < 0.65 || age > 0.20 || position < 1.6)
                 || span < if onset { 0.35 } else { 0.5 }
-                || ranked.iter().any(|r: &Nominee| r.key.abs_diff(*key) <= 4)
+                || pool.iter().any(|r: &Nominee| r.key.abs_diff(*key) <= 4)
             {
                 continue;
             }
@@ -287,21 +307,19 @@ impl Index {
                     votes,
                     position,
                 };
-                if votes >= cfg.min_votes && best.as_ref().is_none_or(|b| votes > b.votes) {
+                if !weak && votes >= cfg.min_votes && best.as_ref().is_none_or(|b| votes > b.votes) {
                     best = Some(Candidate {
                         position: position.min(length),
                         ..candidate.clone()
                     });
                 }
                 let cap = cfg.max_postings as f64;
-                let mut hashes: Vec<_> = unique.into_iter().collect();
-                hashes.sort_unstable();
                 let score = hashes
                     .iter()
-                    .map(|&h| 1. + (cap / (1. + counts[h as usize] as f64)).ln_1p() / cap.ln_1p())
+                    // Only stored runs below or at the cap can produce a hit.
+                    .map(|&h| 1. + (cap / (1. + layout.run(h as usize).1 as f64)).ln_1p() / cap.ln_1p())
                     .sum();
-                let age = (seconds - *fresh.iter().max().unwrap() as f64 * frame).max(0.);
-                ranked.push(Nominee {
+                pool.push(Nominee {
                     key: *key,
                     candidate,
                     length,
@@ -311,9 +329,14 @@ impl Index {
             }
         }
         let mut e = Evidence {
+            weak_lead,
             raw: best,
             ..Default::default()
         };
+        // A sparse match never competes with normal nominees or breaks a tie.
+        if ranked.is_empty() && fallback.len() == 1 {
+            ranked = fallback;
+        }
         if ranked.is_empty() && pending.is_none() {
             return Ok(e);
         }
@@ -333,9 +356,12 @@ impl Index {
             }
             sources.insert(m.audio_id.clone());
             let reference = templates.get(m.track, row.length)?;
-            if let Some(result) =
+            let result = if m.votes < 6 {
+                verify::split_rescue(&query, reference, m.position)?
+            } else {
                 verify::verify(&query, reference, m.position, m.votes, cfg.min_votes, false)?
-            {
+            };
+            if let Some(result) = result {
                 verified.push((row, result))
             }
         }
@@ -384,8 +410,19 @@ impl Index {
             e.ambiguous = true;
             return Ok(e);
         }
+        if runner.is_none() && winner.age <= 0.25 {
+            e.split = v.opening;
+            // Waiting for the next query would lose the last active cue.
+            let remaining = winner.length - v.position;
+            if !e.split && cfg.confirm == 2 && pending.is_none()
+                && remaining > 0. && remaining <= cfg.interval.min(0.25)
+                && v.correlation >= 0.30
+            {
+                let reference = templates.get(winner.candidate.track, winner.length)?;
+                e.split = verify::confirm_tail(&query, reference, winner.candidate.position, v.position)?;
+            }
+        }
         winner.candidate.position = v.position.min(winner.length);
-        e.split = v.opening && winner.age <= 0.25 && runner.is_none();
         e.discovery = Some(Match {
             candidate: winner.candidate,
             duration: winner.length,

@@ -108,13 +108,13 @@ GUI 资源摘要只在 Idle/Error 时由这份清单重算，因此未启动时�
 - **识别类别胶囊（0.5.0）。** 四个胶囊常驻资源卡（`main.kind.radio`、`main.kind.music`、`main.kind.npc`、`main.kind.police`），标签“电台 / 音乐 / NPC / 警察”，选中时填充对应区域强调色、未选变暗；旧版按 `total>0 && index<loaded` 点亮的独立圆点由可点击胶囊取代。点击走 `toggle_kind`：仅在 `buttons_enabled` 时接受；最后一个已选类别再点无效；否则更新 `ctx.config.enabled_kinds`（保持 `radio,music,npc,police` 顺序）并保存，失败则回滚并写 `local_error`。运行中不热切换，只在下次 Start 被核心读取。
 - **按钮与胶囊可用性。** `buttons_enabled = (Idle | Error) && !exiting && !editor_open && !importing`；因此 Running、Starting、Stopping、编辑器打开、退出中、导入进行中时类别胶囊和目录按钮都禁用。按钮命中区 id 是 `main.resources.choose`、`main.resources.import`（导入中标签变为“导入中…”）。
 - **选择目录。** `folder_picker::pick_folder` 用 Win32 Shell 的 `SHBrowseForFolderW`（`BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX`，以主窗为 owner）选文件夹。取消是 no-op；选中后 `resources::inspect_dir` 校验；失败写 `local_error = "识别资源目录不可用：{err}"`。成功调用 `apply_resource_dir(root)`：把路径写入内存配置并 `config::save`（失败 `"保存资源目录失败：{err}"`），清旧错误，然后 `backend.set_resource_dir(Some(root))` 刷新摘要。选择只读，不复制。
-- **导入资源。** 先 `inspect_dir` 源目录（失败同上），目标固定是 `resources::default_resource_root(app_dir)`（`<app_dir>\data\GameSub`）。源根等于目标时只 `apply`，不再复制；若目标已有清单，用 `MessageBoxW(MB_YESNO | MB_ICONQUESTION)` 询问“继续导入会用…同名文件覆盖它们”，选否/关闭则取消；目标已有散落旧文件但没有清单时直接导入。复制由命名 `resource-import` 的后台 `std::thread` 调 `resources::import_dir`，UI 每帧 poll 一个 `mpsc` 结果：`Ok(info)` → `apply_resource_dir(info.root)` 自动应用；`Err` → `local_error = "导入识别资源失败：{err}"`；线程创建失败显示“无法启动资源导入：{err}”。没有取消按钮。
+- **导入 ZIP**。原生文件选择器支持多选。确认覆盖后，后台线程调用 `resources::archive::import`，资源卡显示解压、索引还原和校验进度。成功后自动应用资源目录，失败时显示错误并保留原配置。
 
 `src\resources.rs` 的目录约定与安全边界：
 
 - `find_manifest(selection)` 接受文件（文件名忽略大小写为 `resources.json`）或目录。目录依次查找 `.distribution\resources.json`、`resources.json`、`GameSub\.distribution\resources.json`、`data\GameSub\.distribution\resources.json`、`GameSub\resources.json`、`data\GameSub\resources.json`。因此可选 `GameSub`、`.distribution`、直接清单、`data` 或应用根。
 - `inspect_dir` 读取清单 → `manifest::filter_document` → 校验。清单必须过滤出至少一个启用的已知资源；每个启用资源的 `database` 必须是非空字符串且指向实际文件；`PATH_FIELDS`（`index`、`conversations`、`track_index`、`templates`、`spectral_templates`、`police_metadata`、`references`、`police_reset_audio`、`mission_lyrics`、`config`、`subtitles`）的非空路径（字符串或数组/对象内的路径）也必须存在，字符串形式的 `config` 同样检查，内联对象跳过。错误信息带资源 id 与字段/路径。它返回规范化后的资源根，不修改目录。
-- `import_dir(source, dest_root)` 先校验源，再把**源根**的整棵树复制到目标。`copy_tree` 递归建目录、用 `fs::copy` 覆盖同名文件，但不删除目标中已有的多余文件；目标位于源内会拒绝；源与目标同路径时直接返回已有检查。完成后再次 `inspect_dir(dest)`。
+- `archive::import` 在应用 `data` 或已有的 `data/GameSub` 下创建临时目录，只解压允许的资源文件。警频分发包需要重建索引并校验摘要。引擎成功打开新资源后，按类别合并已有清单，备份并替换文件，最后写入清单。安装失败时恢复备份。
 
 ## 5. 主窗口（`src\gui\main_window.rs`、`draw.rs`、`theme.rs`）
 
@@ -125,7 +125,7 @@ GUI 资源摘要只在 Idle/Error 时由这份清单重算，因此未启动时�
 - **状态 pill**：`Idle` “未启动”、`Starting` “启动中…”、`Running` “运行中”、`Stopping` “停止中…”、`Error` “出错”。主按钮文案随状态：未启动/出错为“启动字幕”，启动中“启动中…”，停止中“停止中…”，运行中“停止字幕”。启动/停止/退出进行中或退出中禁用相关按钮。
 - **错误条**：显示 `snapshot.last_error` 或 `AppInit.local_error`（初始配置读失败、资源目录校验/保存/导入失败等）；有错误时主窗展示摘要并给出上下文，而不是静默失败。错误清除条件按来源分别处理（见 §4.3、§4.6）。
 - **计时器与消息**：窗口定时器触发重绘、从 backend 拉最新快照、看 editor 是否产出了 `EditorOutcome`；`WM_HOTKEY` 见 §5.1；`WM_CLOSE` → `request_exit`；`WM_DESTROY` → 注销热键并 `PostQuitMessage`。
-- **资源与状态卡**：识别资源卡显示 `loaded / total`、四个可点击的类别胶囊、状态摘要（“全部就绪”“已启用 N 类”“加载中”“资源不完整”“未配置资源”“正在导入…”）、目录行和“选择目录”“导入资源”按钮（§4.6）；运行状态卡显示“识别进行中”“worker 已连接 · 本地识别”、设备与已发送包数；快捷键卡列出三个 GUI 热键。页脚版本号为 `0.5.0`，并有“本地处理 · 不上传音频”的提示。
+- **资源与状态卡**：识别资源卡显示 `loaded / total`、四个可点击的类别胶囊、状态摘要（“全部就绪”“已启用 N 类”“加载中”“资源不完整”“未配置资源”“正在导入…”）、目录行和“选择目录”“导入 ZIP”按钮（§4.6）；运行状态卡显示“识别进行中”“worker 已连接 · 本地识别”、设备与已发送包数；快捷键卡列出三个 GUI 热键。页脚版本号为 `0.5.0`，并有“本地处理 · 不上传音频”的提示。
 
 ### 5.1 GUI 热键
 

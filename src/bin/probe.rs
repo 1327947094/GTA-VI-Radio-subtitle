@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     path::Path,
 };
-use veyra_dsp::native::{Engine, Result};
+use veyra_dsp::native::{Engine, QueryStats, Result};
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -16,6 +16,13 @@ fn main() -> Result<()> {
         );
     }
     let mut engine = Engine::open(Path::new(&args[0]), args[1] == "music")?;
+    let lag_ms = match env::var("VEYRA_PROBE_LAG_MS") {
+        Ok(value) if stereo => value.parse::<u32>()?,
+        Ok(_) => return Err("simulated lag requires --stereo".into()),
+        Err(env::VarError::NotPresent) => 0,
+        Err(e) => return Err(e.into()),
+    };
+    let mut stats = QueryStats::default();
     let mut input: Box<dyn Read> = if args[2] == "-" {
         Box::new(io::stdin().lock())
     } else {
@@ -39,7 +46,7 @@ fn main() -> Result<()> {
             .map(|v| f32::from_le_bytes(v.try_into().unwrap()))
             .collect();
         for row in if stereo {
-            engine.push_stereo(&pcm)?
+            engine.push_stereo_live(&pcm, u64::from(lag_ms) * 1000, &mut stats)?
         } else {
             engine.push(&pcm)?
         } {
@@ -47,6 +54,10 @@ fn main() -> Result<()> {
             writeln!(output)?;
         }
         buf.copy_within(total - pending..total, 0);
+    }
+    if stereo {
+        eprintln!("lag_ms={lag_ms} police_probes={} rescues={} skipped={}",
+            stats.police_probes, stats.rescues, stats.skipped);
     }
     Ok(())
 }

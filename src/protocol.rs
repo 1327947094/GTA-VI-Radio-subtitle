@@ -249,8 +249,9 @@ pub struct MusicState {
     pub instrumental: bool,
     pub audio_id: String,
     pub current_index: i64,
-    pub cues: Vec<MusicCue>,
+    pub cues: std::sync::Arc<[MusicCue]>,
     pub position_seconds: f64,
+    pub stopped: bool,
     pub playout_us: i64,
     pub valid_until_us: i64,
 }
@@ -342,8 +343,9 @@ pub fn parse_music_line(line: &str) -> Result<Option<MusicState>, String> {
         instrumental: raw_music.instrumental.unwrap_or(false),
         audio_id: raw_music.audio_id.unwrap_or_default(),
         current_index: raw_music.current_index.unwrap_or(-1),
-        cues,
+        cues: cues.into(),
         position_seconds: raw_music.position_seconds.unwrap_or(0.0),
+        stopped: false,
         playout_us: raw_music.playout_us.unwrap_or(0),
         valid_until_us: raw_music.valid_until_us.unwrap_or(0),
     }))

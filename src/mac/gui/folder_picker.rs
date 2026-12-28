@@ -14,6 +14,19 @@ use objc2_foundation::NSString;
 
 use super::mac_window::MacWindow;
 
+pub fn pick_archives(_owner: &MacWindow) -> Option<Vec<PathBuf>> {
+    let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
+    panel.setCanChooseDirectories(false);
+    panel.setCanChooseFiles(true);
+    panel.setAllowsMultipleSelection(true);
+    #[allow(deprecated)]
+    panel.setAllowedFileTypes(Some(&objc2_foundation::NSArray::from_slice(&[&*NSString::from_str("zip")])));
+    panel.setTitle(Some(&NSString::from_str("选择 GameSub 资源 ZIP 压缩包（可多选）")));
+    panel.setPrompt(Some(&NSString::from_str("导入")));
+    if panel.runModal() != 1 { return None; }
+    panel.URLs().iter().map(|url| url.path().map(|p| PathBuf::from(p.to_string()))).collect()
+}
+
 /// Show the modal folder chooser. Returns `None` on cancel/error.
 ///
 /// `owner` 仅作签名对齐（Windows 的 `HWND` → `&MacWindow`）；面板用 `runModal` 显示。

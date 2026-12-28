@@ -857,6 +857,7 @@ enum Ctl {
     LingerPlus,
     LyricMinus,
     LyricPlus,
+    EstimatedHighlight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -996,6 +997,7 @@ struct ToolbarGeom {
     linger: StepGeom,
     lyrics_label: R,
     lyrics: StepGeom,
+    highlight: R,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1194,12 +1196,12 @@ fn toolbar_geom_for(
         // Music-only "显示歌词条数" group immediately after the linger stepper.
         tw += 9.0 * s + LYRIC_LABEL_W * s + 4.0 * s + LYRIC_W * s;
     }
-    let th = 48.0 * s;
+    let th = if show_lyrics { 84.0 } else { 48.0 } * s;
     let (rx, ry) = (rc.x * s, rc.y * s);
     // Attach above the region when there is room (y >= 104 logical, UX §4.4),
     // otherwise sit inside the card's top-left corner.
     let (mut gx, mut gy) = if rc.y >= 104.0 {
-        (rx, ry - 58.0 * s)
+        (rx, ry - th - 10.0 * s)
     } else {
         (rx + 10.0 * s, ry + 10.0 * s)
     };
@@ -1259,6 +1261,7 @@ fn toolbar_geom_for(
         linger,
         lyrics_label,
         lyrics,
+        highlight: R::new(gx + 10. * s, gy + 46. * s, 164. * s, 32. * s),
     }
 }
 
@@ -1803,6 +1806,12 @@ fn push_toolbar_hits(ed: &Editor, k: RegionKey, out: &mut Vec<Hit>) {
     if k == RegionKey::Music && ed.selected == RegionKey::Music {
         let lv = lyric_text(rc.lyric_lines);
         out.push(
+            Hit::new(format!("{p}highlight.estimate"), tg.highlight, Act::Toolbar(k, Ctl::EstimatedHighlight), "toggle")
+                .label("逐字高亮（估算）")
+                .region(k)
+                .on(rc.estimated_highlight),
+        );
+        out.push(
             Hit::new(format!("{p}lyrics.minus"), tg.lyrics.minus, Act::Toolbar(k, Ctl::LyricMinus), "stepper")
                 .label("减少显示歌词条数")
                 .region(k)
@@ -2111,6 +2120,12 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
                 Ctl::LingerPlus => {
                     let rc = ed.draft.region_mut(k);
                     rc.linger_ms = linger_stepped(rc.linger_ms, 1);
+                }
+                Ctl::EstimatedHighlight => {
+                    if k == RegionKey::Music {
+                        let rc = ed.draft.region_mut(k);
+                        rc.estimated_highlight = !rc.estimated_highlight;
+                    }
                 }
                 Ctl::LyricMinus => {
                     if k == RegionKey::Music {

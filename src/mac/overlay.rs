@@ -213,8 +213,13 @@ fn flush_core_animation() {
     CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, 0.0, false);
 }
 
+struct OverlayFonts {
+    book: FontBook,
+    layouts: crate::layout_cache::LayoutCache<overlay_canvas::TextLayout>,
+}
+
 pub struct Overlay {
-    fonts: FontBook,
+    fonts: OverlayFonts,
     geometry: Geometry,
     windows: Vec<RegionWindow>,
 }
@@ -254,12 +259,13 @@ impl Overlay {
             windows.push(make_window(mtm, &format!("VeyraSub Overlay ({})", key.key()))?);
         }
 
+        let fonts = OverlayFonts { book: fonts, layouts: Default::default() };
         Ok(Self { fonts, geometry, windows })
     }
 
     /// 状态栏/设置页显示：`Noto Sans SC（内置字体）` 或 `PingFang SC（系统回退）`。
     pub fn font_description(&self) -> String {
-        self.fonts.description()
+        self.fonts.book.description()
     }
 
     /// 主屏工作区逻辑尺寸（points），与 Windows 的 96-DPI 逻辑像素口径一致；
@@ -369,7 +375,8 @@ impl Overlay {
         let backing = self.geometry.backing;
         let canvas = Canvas::new(w, h, backing, alpha)
             .ok_or_else(|| crate::anyhow!("macOS 叠加层: 无法创建 {w}x{h} 位图画布"))?;
-        scene::draw_caption(&canvas, &self.fonts, content, &rc)
+        let stacked = region == RegionKey::Police && content.main.contains('\n');
+        scene::draw_caption(&canvas, &self.fonts, content, &rc, stacked)
             .ok_or_else(|| crate::anyhow!("macOS 叠加层: CoreText 无法排版字幕"))?;
         let image = canvas
             .make_image()

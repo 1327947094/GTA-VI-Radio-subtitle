@@ -10,6 +10,7 @@ type Handle = *mut c_void;
 #[cfg_attr(windows, link(name = "winsqlite3", kind = "raw-dylib"))]
 #[cfg_attr(not(windows), link(name = "sqlite3"))]
 unsafe extern "C" {
+    fn sqlite3_threadsafe() -> c_int;
     fn sqlite3_open_v2(
         path: *const c_char,
         out: *mut Handle,
@@ -38,6 +39,9 @@ unsafe extern "C" {
     fn sqlite3_finalize(stmt: Handle) -> c_int;
 }
 pub(super) struct Catalog(Handle);
+// SAFETY: read() opens only serialized, thread-capable SQLite connections.
+// Statements never escape a query. Ownership may move, but the handle is not Sync.
+unsafe impl Send for Catalog {}
 struct Statement(Handle);
 impl Drop for Catalog {
     fn drop(&mut self) {
@@ -66,8 +70,11 @@ impl Catalog {
     pub fn read(path: &Path) -> Result<Self> {
         let name = CString::new(path.to_str().ok_or("invalid SQLite path")?)?;
         let mut db = ptr::null_mut();
-        // SQLITE_OPEN_READONLY. No database creation or write access.
-        let status = unsafe { sqlite3_open_v2(name.as_ptr(), &mut db, 1, ptr::null()) };
+        if unsafe { sqlite3_threadsafe() } == 0 {
+            return Err("SQLite lacks thread support".into());
+        }
+        // SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX.
+        let status = unsafe { sqlite3_open_v2(name.as_ptr(), &mut db, 1 | 0x10000, ptr::null()) };
         let catalog = Self(db);
         if status != 0 {
             return Err(format!("cannot open {}", path.display()).into());

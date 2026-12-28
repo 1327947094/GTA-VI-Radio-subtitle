@@ -546,6 +546,7 @@ enum Ctl {
     LingerPlus,
     LyricMinus,
     LyricPlus,
+    EstimatedHighlight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -685,6 +686,7 @@ struct ToolbarGeom {
     linger: StepGeom,
     lyrics_label: R,
     lyrics: StepGeom,
+    highlight: R,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -898,12 +900,12 @@ fn toolbar_geom_for(
         // Music-only "显示歌词条数" group immediately after the linger stepper.
         tw += 9.0 * s + LYRIC_LABEL_W * s + 4.0 * s + LYRIC_W * s;
     }
-    let th = 48.0 * s;
+    let th = if show_lyrics { 84.0 } else { 48.0 } * s;
     let (rx, ry) = (rc.x * s, rc.y * s);
     // Attach above the region when there is room (y >= 104 logical, UX §4.4),
     // otherwise sit inside the card's top-left corner.
     let (mut gx, mut gy) = if rc.y >= 104.0 {
-        (rx, ry - 58.0 * s)
+        (rx, ry - th - 10.0 * s)
     } else {
         (rx + 10.0 * s, ry + 10.0 * s)
     };
@@ -963,6 +965,7 @@ fn toolbar_geom_for(
         linger,
         lyrics_label,
         lyrics,
+        highlight: R::new(gx + 10. * s, gy + 46. * s, 164. * s, 32. * s),
     }
 }
 
@@ -1532,6 +1535,12 @@ fn push_toolbar_hits(ed: &Editor, k: RegionKey, out: &mut Vec<Hit>) {
     if k == RegionKey::Music && ed.selected == RegionKey::Music {
         let lv = lyric_text(rc.lyric_lines);
         out.push(
+            Hit::new(format!("{p}highlight.estimate"), tg.highlight, Act::Toolbar(k, Ctl::EstimatedHighlight), "toggle")
+                .label("逐字高亮（估算）")
+                .region(k)
+                .on(rc.estimated_highlight),
+        );
+        out.push(
             Hit::new(format!("{p}lyrics.minus"), tg.lyrics.minus, Act::Toolbar(k, Ctl::LyricMinus), "stepper")
                 .label("减少显示歌词条数")
                 .region(k)
@@ -1841,6 +1850,12 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
                 Ctl::LingerPlus => {
                     let rc = ed.draft.region_mut(k);
                     rc.linger_ms = linger_stepped(rc.linger_ms, 1);
+                }
+                Ctl::EstimatedHighlight => {
+                    if k == RegionKey::Music {
+                        let rc = ed.draft.region_mut(k);
+                        rc.estimated_highlight = !rc.estimated_highlight;
+                    }
                 }
                 Ctl::LyricMinus => {
                     if k == RegionKey::Music {
@@ -3123,6 +3138,15 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
             col(BAR_LABEL, 1.0),
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
+        let row = tg.highlight;
+        let track = R::new(row.x + 4. * s, row.y + 5. * s, 38. * s, 22. * s);
+        draw_switch(cv, track, rc.estimated_highlight, 1.);
+        let _ = cv.text_in("逐字高亮（估算）",
+            R::new(track.r() + 8. * s, row.y, 114. * s, row.h),
+            12. * s, true, col(AMBER, 1.), DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = cv.text_in("按每句歌词的时长估算字词进度，可能与实际演唱不同步。",
+            R::new(row.r() + 8. * s, row.y, tg.rect.r() - row.r() - 16. * s, row.h),
+            12. * s, false, col(BAR_LABEL, 1.), DWRITE_TEXT_ALIGNMENT_LEADING);
     }
     Ok(())
 }
@@ -4369,6 +4393,29 @@ mod tests {
             hit_by(&build_hits(&ed), "toolbar.music.lyrics.plus").value.as_deref(),
             Some("7 条")
         );
+    }
+
+    #[test]
+    fn estimated_highlight_is_music_only_default_off_and_saved() {
+        let mut ed = test_editor(RegionKey::Music);
+        let id = "toolbar.music.highlight.estimate";
+        let control = hit_by(&build_hits(&ed), id).clone();
+        assert!(!ed.draft.regions.music.estimated_highlight);
+        let tg = toolbar_geom(&ed, RegionKey::Music);
+        assert!(tg.highlight.y > tg.lyrics.rect.b() && tg.highlight.b() <= tg.rect.b());
+        dispatch(&mut ed, &control.act);
+        assert!(ed.draft.regions.music.estimated_highlight);
+        let Some(EditorOutcome::Saved(cfg)) = dispatch(&mut ed, &Act::Bottom(BotCtl::Save)) else { panic!() };
+        let loaded: Config = serde_json::from_value(serde_json::to_value(cfg).unwrap()).unwrap();
+        assert!(loaded.regions.music.estimated_highlight);
+        let mut ed = test_editor(RegionKey::Music);
+        ed.draft = loaded;
+        dispatch(&mut ed, &Act::Bottom(BotCtl::Restore));
+        assert!(!ed.draft.regions.music.estimated_highlight);
+        ed.selected = RegionKey::Police;
+        assert!(!build_hits(&ed).iter().any(|h| h.id == id));
+        let old: Config = serde_json::from_str(r#"{"regions":{"music":{"lyric_lines":5}}}"#).unwrap();
+        assert!(!old.regions.music.estimated_highlight);
     }
 
     #[test]

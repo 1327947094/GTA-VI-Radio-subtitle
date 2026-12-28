@@ -14,6 +14,7 @@ mod error;
 mod events;
 #[cfg_attr(target_os = "macos", path = "mac/font.rs")]
 mod font;
+mod layout_cache;
 mod manifest;
 mod music;
 #[cfg_attr(target_os = "macos", path = "mac/overlay.rs")]
@@ -742,6 +743,7 @@ fn handle_event(
     match event {
         AppEvent::WorkerStarting => {
             let mut status = shared.status.lock().unwrap();
+            status.performance = None;
             status.worker = "启动中…".into();
             status.worker_detail = "正在启动识别引擎…".into();
             status.resources_loaded = 0;
@@ -790,6 +792,7 @@ fn handle_event(
         AppEvent::WorkerExited { detail } => {
             {
                 let mut status = shared.status.lock().unwrap();
+                status.performance = None;
                 status.worker = "已退出，准备重启…".into();
                 status.worker_detail = detail.clone();
                 status.resources_loaded = 0;
@@ -799,6 +802,9 @@ fn handle_event(
             captions.clear();
             music.clear();
             log_line(&format!("识别引擎退出：{detail}"));
+        }
+        AppEvent::Performance(summary) => {
+            shared.status.lock().unwrap().performance = Some(summary);
         }
         AppEvent::WorkerLog(line) => {
             log_line(&format!("[worker] {line}"));
@@ -824,19 +830,17 @@ fn handle_event(
             let linger_ms = cfg.regions.get(RegionKey::Music).linger_ms;
             match snapshot {
                 Some(snapshot) => {
-                    let title = snapshot.title.clone();
-                    let artist = snapshot.artist.clone();
-                    let index = snapshot.current_index;
-                    let cues = snapshot.cues.len();
+                    let revision = music.revision();
                     let valid_until_us = snapshot.valid_until_us;
                     let accepted = music.on_event(Some(snapshot), now_us, now, linger_ms);
-                    if accepted {
-                        log_line(&format!(
-                            "收到音乐歌词快照：{title} · {artist}；current_index={index}，cues={cues}，valid_until_us={valid_until_us}"
-                        ));
-                    } else {
+                    if !accepted {
                         log_line(&format!(
                             "收到已过期的音乐快照（valid_until_us={valid_until_us}，now_us={now_us}），忽略"
+                        ));
+                    } else if let Some(song) = music.active().filter(|_| music.revision() != revision) {
+                        log_line(&format!(
+                            "收到音乐歌词快照：{} · {}；current_index={}，cues={}，valid_until_us={valid_until_us}",
+                            song.title, song.artist, song.current_index, song.cues.len()
                         ));
                     }
                 }
@@ -1093,6 +1097,7 @@ fn demo_music_snapshot(current_index: i64, cues: &[usize], now_us: i64) -> Music
         current_index,
         cues: cues.iter().map(|&index| demo_cue(index)).collect(),
         position_seconds,
+        stopped: false,
         playout_us: now_us,
         valid_until_us: now_us.saturating_add(DEMO_MUSIC_VALID_US),
     }
@@ -1444,7 +1449,7 @@ fn run_app(cli: Cli) -> Result<i32> {
             .map(|info| info.path.clone())
             .unwrap_or_else(|| paths.filtered_manifest.clone());
         let music_only = filtered.as_ref().is_some_and(|m| m.enabled.iter().all(|id| matches!(id.as_str(), "radio" | "music")));
-        manager_handle = Some(native_worker::spawn(manifest_path, music_only, stop.clone(), events_tx.clone(), audio_rx));
+        manager_handle = Some(native_worker::spawn(manifest_path, music_only, cfg.performance, stop.clone(), events_tx.clone(), audio_rx));
     }
 
     let mut captions = CaptionState::new();
@@ -1553,6 +1558,8 @@ fn run_app(cli: Cli) -> Result<i32> {
         if demo {
             demo_finished = demo_state.tick(&events_tx, cli.demo_once);
         }
+        music.set_highlight(cfg.visible && cfg.regions.music.estimated_highlight
+            && cfg.is_region_enabled(RegionKey::Music));
         for _ in 0..1024 {
             match events_rx.try_recv() {
                 Ok(event) => handle_event(event, &shared, &mut captions, &mut music, &cfg, expected),
@@ -1566,6 +1573,7 @@ fn run_app(cli: Cli) -> Result<i32> {
         music.set_visible_lines(cfg.regions.music.lyric_lines, now);
         captions.tick(now_us, &cfg);
         music.tick(now_us, now, cfg.regions.get(RegionKey::Music).linger_ms);
+        music.update_highlight(now_us, now, &cfg);
         let mi = RegionKey::Music.index();
 
         // A cleared music controller (linger elapsed / disabled / reset) hides
@@ -1650,7 +1658,18 @@ fn run_app(cli: Cli) -> Result<i32> {
             if !(needs_draw[i] || alpha_moved) {
                 continue;
             }
-            let result = if i == mi && music_scene {
+            // A pure fade changes only the compositor's global alpha.
+            #[cfg(windows)]
+            let cached = if !needs_draw[i] && region_visible[i] {
+                overlay.present_fade(key, alpha[i])
+            } else {
+                None
+            };
+            #[cfg(not(windows))]
+            let cached: Option<Result<()>> = None;
+            let result = if let Some(result) = cached {
+                result
+            } else if i == mi && music_scene {
                 match music.active() {
                     Some(snapshot) => overlay.render_music(
                         snapshot,
@@ -2202,8 +2221,9 @@ mod tests {
             instrumental: false,
             audio_id: "status-song".into(),
             current_index: -1,
-            cues: Vec::new(),
+            cues: Default::default(),
             position_seconds: 0.0,
+            stopped: false,
             playout_us: now_us,
             valid_until_us: now_us + 5_000_000,
         }

@@ -15,6 +15,10 @@ pub struct Match {
 
 #[derive(Default)]
 pub(super) struct Evidence {
+    // Scheduling hint only. Never used to confirm a match.
+    pub weak_lead: bool,
+    // Below the discovery threshold. Only corroborates a separate NPC dense pass.
+    pub near_hit: Option<(i64, f64)>,
     pub directed: bool,
     pub ambiguous: bool,
     pub split: bool,
@@ -283,6 +287,35 @@ mod tests {
         }
         assert_eq!(t.line.state, Locked);
         (t, c)
+    }
+
+    #[test]
+    fn strong_music_waits_for_late_dispatch_without_renewing_evidence() {
+        for (enabled, only, silent, ambiguous, strong, waits) in [
+            (true, false, false, false, true, true),
+            (false, false, false, false, true, false),
+            (true, true, false, false, true, false),
+            (true, false, true, false, true, false),
+            (true, false, false, true, true, false),
+            (true, false, false, false, false, false),
+        ] {
+            let (mut t, c) = song(only);
+            t.set_dispatch_enabled(enabled);
+            for now in [3., 3.5] {
+                let mut hit = found(1, now);
+                if strong {
+                    hit.discovery.as_mut().unwrap().candidate.votes = c.min_votes * 4;
+                }
+                t.update(hit, now, false, &c);
+            }
+            let e = Evidence { ambiguous, ..Default::default() };
+            let line = t.update(e, 5., silent, &c);
+            assert_eq!(line.state == Locked, waits);
+            if waits {
+                assert_eq!(line.stamp, 3.5);
+                assert_eq!(t.update(Evidence::default(), 6., false, &c).state, Lost);
+            }
+        }
     }
 
     #[test]

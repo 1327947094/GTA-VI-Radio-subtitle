@@ -17,9 +17,17 @@ pub(super) struct Music {
     pub quiet: bool,
     pub stable: u8,
     pub police_at: Option<f64>,
+    pub(super) dispatch_enabled: bool,
+    pub(super) strong: u8,
 }
 
 impl Tracker {
+    pub(in crate::native) fn set_dispatch_enabled(&mut self, enabled: bool) {
+        if let Some(music) = self.music.as_mut() {
+            music.dispatch_enabled = enabled && !music.music_only;
+        }
+    }
+
     pub(in crate::native) fn feed(
         &mut self,
         pcm: &[f32],
@@ -119,6 +127,17 @@ impl Music {
         let id = old.support.as_ref().map(|m| m.candidate.track);
         let elapsed = now - old.stamp;
         let holding = id.is_some() && elapsed < HOLD;
+        // Dispatch verification may finish just after the normal dropout.
+        // Never advance the evidence stamp on a prediction, or the extra
+        // second could renew itself for as long as background audio plays.
+        let wait_for_dispatch = self.dispatch_enabled
+            && self.strong >= 2
+            && self.stable >= 3
+            && !silent
+            && !e.ambiguous
+            && e.raw.is_none()
+            && e.discovery.is_none()
+            && tr.pending.is_none();
         if self.music_only && silent && holding {
             self.quiet = true
         }
@@ -176,6 +195,17 @@ impl Music {
             } else {
                 1
             };
+            if self.stable == 1 {
+                self.strong = 0;
+            }
+            self.strong = if tr.line.support.as_ref().is_some_and(|m| {
+                m.candidate.votes >= 3 * c.min_votes
+                    && m.candidate.votes >= 2 * m.runner_up
+            }) {
+                (self.strong + 1).min(2)
+            } else {
+                0
+            };
             self.checked = None;
             self.stopped = None;
             self.quiet = false;
@@ -183,7 +213,10 @@ impl Music {
             return if recovered { "reanchored" } else { "confirmed" };
         }
         if holding && self.playing {
-            let grace = self.grace(old.stamp, now);
+            let mut grace = self.grace(old.stamp, now);
+            if wait_for_dispatch && grace == DROPOUT {
+                grace += 1.;
+            }
             let pending = tr.pending.as_ref().is_some_and(|p| Some(p.0.track) == id);
             if elapsed >= grace && !(pending && elapsed < MASKED.min(grace + 0.5)) {
                 tr.blank(State::Lost);

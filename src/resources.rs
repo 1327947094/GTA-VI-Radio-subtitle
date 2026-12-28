@@ -1,5 +1,5 @@
 //! Recognition resources: locate a GameSub bundle's raw manifest, validate
-//! every enabled resource's files and import a bundle into the app-managed
+//! every enabled resource's files and install ZIP packages into the app-managed
 //! `<app_dir>/data` directory.
 //!
 //! A bundle can look like either of the upstream layouts:
@@ -24,6 +24,9 @@ use crate::manifest;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+#[path = "resources/archive.rs"]
+pub mod archive;
 
 const MANIFEST_NAME: &str = "resources.json";
 
@@ -245,65 +248,6 @@ pub fn config_value_for_root(app_dir: &Path, root: &Path) -> String {
     }
 }
 
-/// Copy the resource root selected by `source` into `dest_root` and return
-/// the freshly inspected destination.
-///
-/// The source selection is resolved with [`inspect_dir`] first, so passing
-/// the GameSub root, its `.distribution` directory, a manifest file, a `data`
-/// directory or the app directory all copy the same GameSub bundle. The whole
-/// tree (manifest, payload, `recipe.json`, extra directories, ...) is copied
-/// and existing destination files are overwritten; unrelated destination
-/// files are left alone. The app-managed destination is
-/// [`default_resource_root`] (`<app_dir>/data`), so a GameSub bundle lands
-/// directly as `data/.distribution/resources.json` plus `data/radio`, ... .
-/// Selecting the destination itself is a successful no-op; putting the
-/// destination inside the source root is rejected because it would recurse
-/// into the copy.
-pub fn import_dir(source: &Path, dest_root: &Path) -> Result<ResourceInfo, String> {
-    let source_info = inspect_dir(source)?;
-    let source_root = source_info.root.as_path();
-    let dest_abs = std::path::absolute(dest_root)
-        .map_err(|error| format!("无法解析目标资源目录路径：{}：{error}", dest_root.display()))?;
-    if same_path(source_root, &dest_abs) {
-        return Ok(source_info);
-    }
-    if is_strict_descendant(&dest_abs, source_root) {
-        return Err(format!(
-            "目标资源目录位于源资源目录内部，无法导入：{}（源目录 {}）",
-            dest_abs.display(),
-            source_root.display()
-        ));
-    }
-    copy_tree(source_root, &dest_abs)?;
-    inspect_dir(&dest_abs)
-}
-
-/// Recursively copy every entry of `source` into `dest`, creating directories
-/// and overwriting files as needed. Every error names the path involved.
-fn copy_tree(source: &Path, dest: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest)
-        .map_err(|error| format!("无法创建目标资源目录：{}：{error}", dest.display()))?;
-    let entries = fs::read_dir(source)
-        .map_err(|error| format!("无法读取源资源目录：{}：{error}", source.display()))?;
-    for entry in entries {
-        let entry =
-            entry.map_err(|error| format!("无法读取源资源目录：{}：{error}", source.display()))?;
-        let from = entry.path();
-        let to = dest.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .map_err(|error| format!("无法读取源路径类型：{}：{error}", from.display()))?;
-        if file_type.is_dir() {
-            copy_tree(&from, &to)?;
-        } else {
-            fs::copy(&from, &to).map_err(|error| {
-                format!("复制资源文件失败：{} → {}：{error}", from.display(), to.display())
-            })?;
-        }
-    }
-    Ok(())
-}
-
 fn lower_components(path: &Path) -> Vec<String> {
     path.components()
         .map(|component| component.as_os_str().to_string_lossy().to_ascii_lowercase())
@@ -314,14 +258,6 @@ fn lower_components(path: &Path) -> Vec<String> {
 /// trailing separators and `.` components.
 fn same_path(left: &Path, right: &Path) -> bool {
     lower_components(left) == lower_components(right)
-}
-
-/// Whether `candidate` is strictly below `ancestor` (and not equal to it).
-/// Component-wise comparison keeps `.../GameSub2` from matching `.../GameSub`.
-fn is_strict_descendant(candidate: &Path, ancestor: &Path) -> bool {
-    let candidate = lower_components(candidate);
-    let ancestor = lower_components(ancestor);
-    !ancestor.is_empty() && candidate.len() > ancestor.len() && candidate[..ancestor.len()] == ancestor[..]
 }
 
 #[cfg(test)]
@@ -803,146 +739,5 @@ mod tests {
         assert_eq!(info.root, absolute(&app.join("data")));
         assert_eq!(info.manifest, absolute(&new_manifest));
         assert_eq!(inspect_dir(&app).unwrap(), info);
-    }
-
-    #[test]
-    fn import_dir_copies_the_whole_tree_and_inspects_the_result() {
-        let temp = TempDir::new("import");
-        let source = temp.path().join("source").join("GameSub");
-        radio_fixture(&source);
-        write(&source.join("recipe.json"), br#"{"recipe":true}"#);
-        write(&source.join(".distribution").join("notes.txt"), b"distribution extra");
-        write(&source.join("radio").join("extra").join("deep.bin"), &[0u8, 1, 2, 3]);
-
-        let dest = temp.path().join("app").join("data").join("GameSub");
-        let info = import_dir(&source, &dest).unwrap();
-        assert_eq!(info.root, absolute(&dest));
-        assert_eq!(
-            info.manifest,
-            absolute(&dest.join(".distribution").join("resources.json"))
-        );
-        assert_eq!(info.enabled, vec!["radio".to_string()]);
-        assert_eq!(info, inspect_dir(&dest).unwrap());
-
-        for file in [
-            ".distribution/resources.json",
-            ".distribution/notes.txt",
-            "recipe.json",
-            "radio/tracks.sqlite",
-            "radio/postings.index.json",
-            "radio/subtitles.zh-Hans.sqlite",
-            "radio/engine.json",
-            "radio/extra/deep.bin",
-        ] {
-            assert_eq!(
-                fs::read(dest.join(file)).unwrap(),
-                fs::read(source.join(file)).unwrap(),
-                "{file}"
-            );
-        }
-
-        // Re-importing overwrites files changed at the destination.
-        write(&dest.join("radio").join("tracks.sqlite"), b"stale");
-        let again = import_dir(&source, &dest).unwrap();
-        assert_eq!(again, info);
-        assert_eq!(fs::read(dest.join("radio").join("tracks.sqlite")).unwrap(), b"payload".to_vec());
-
-        // Selecting `.distribution` resolves to the same GameSub root.
-        let other_dest = temp.path().join("app2").join("GameSub");
-        let other = import_dir(&source.join(".distribution"), &other_dest).unwrap();
-        assert_eq!(other.root, absolute(&other_dest));
-        assert!(other_dest.join("radio").join("tracks.sqlite").is_file());
-        assert!(other_dest.join(".distribution").join("resources.json").is_file());
-    }
-
-    #[test]
-    fn import_dir_same_directory_returns_existing_inspection_without_copying() {
-        let temp = TempDir::new("import-same");
-        let root = temp.path().join("GameSub");
-        radio_fixture(&root);
-        let before = inspect_dir(&root).unwrap();
-
-        let info = import_dir(&root, &root).unwrap();
-        assert_eq!(info, before);
-        assert!(!root.join("GameSub").exists());
-
-        // Windows paths are case-insensitive: a different spelling is the same dir.
-        #[cfg(windows)]
-        {
-            let other_case = temp.path().join("gamesub");
-            let info = import_dir(&root, &other_case).unwrap();
-            assert_eq!(info, before);
-        }
-    }
-
-    #[test]
-    fn import_dir_rejects_a_destination_inside_the_source() {
-        let temp = TempDir::new("import-nested");
-        let root = temp.path().join("GameSub");
-        radio_fixture(&root);
-
-        for dest in [root.join("copy"), root.join("nested").join("copy")] {
-            let error = import_dir(&root, &dest).unwrap_err();
-            assert!(error.contains("内部"), "{error}");
-            assert!(error.contains(&dest.display().to_string()), "{error}");
-            assert!(!dest.exists(), "the destination must not be created");
-        }
-
-        // A missing source fails with its own path in the message.
-        let missing = temp.path().join("no-such-source");
-        let error = import_dir(&missing, &temp.path().join("dest")).unwrap_err();
-        assert!(error.contains(&missing.display().to_string()), "{error}");
-    }
-
-    #[test]
-    fn import_dir_into_default_data_root_keeps_unrelated_files_and_switches_config() {
-        let temp = TempDir::new("import-data");
-        let app = temp.path().join("app");
-        let dest = default_resource_root(&app);
-        write(&dest.join("notes.txt"), b"keep me");
-        write(&dest.join("other").join("keep.bin"), b"keep other");
-        write(&dest.join("radio").join("tracks.sqlite"), b"stale");
-        write(&dest.join("GameSub").join("legacy-note.txt"), b"old copy");
-
-        let source = temp.path().join("source").join("GameSub");
-        radio_fixture(&source);
-        write(&source.join("recipe.json"), br#"{"recipe":true}"#);
-        write(&source.join("radio").join("extra").join("deep.bin"), &[0u8, 1, 2, 3]);
-
-        let info = import_dir(&source, &dest).unwrap();
-        assert_eq!(info.root, absolute(&dest));
-        assert_eq!(
-            info.manifest,
-            absolute(&dest).join(".distribution").join("resources.json")
-        );
-        assert_eq!(info.enabled, vec!["radio".to_string()]);
-        assert_eq!(inspect_dir(&dest).unwrap(), info);
-        assert_eq!(inspect_dir(&app).unwrap(), info);
-
-        for file in [
-            "notes.txt",
-            "other/keep.bin",
-            "GameSub/legacy-note.txt",
-            ".distribution/resources.json",
-            "recipe.json",
-            "radio/tracks.sqlite",
-            "radio/postings.index.json",
-            "radio/subtitles.zh-Hans.sqlite",
-            "radio/engine.json",
-            "radio/extra/deep.bin",
-        ] {
-            assert!(dest.join(file).is_file(), "{file} must exist after import");
-        }
-        assert_eq!(fs::read(dest.join("notes.txt")).unwrap(), b"keep me");
-        assert_eq!(fs::read(dest.join("other").join("keep.bin")).unwrap(), b"keep other");
-        assert_eq!(fs::read(dest.join("GameSub").join("legacy-note.txt")).unwrap(), b"old copy");
-        assert_eq!(fs::read(dest.join("radio").join("tracks.sqlite")).unwrap(), b"payload");
-        assert_eq!(fs::read(dest.join("recipe.json")).unwrap(), br#"{"recipe":true}"#);
-
-        // The imported bundle resolves as the default data root and persists as "data".
-        assert_eq!(resolve_resource_root(&app, ""), Some(absolute(&dest)));
-        assert_eq!(resolve_resource_root(&app, "data"), Some(absolute(&dest)));
-        assert_eq!(config_value_for_root(&app, &info.root), "data");
-        assert!(!source.join("notes.txt").exists(), "the source must stay untouched");
     }
 }

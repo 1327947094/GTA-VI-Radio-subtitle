@@ -1035,6 +1035,15 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
             col(BAR_LABEL, 1.0),
             Align::Left,
         );
+        let row = tg.highlight;
+        let track = R::new(row.x + 4. * s, row.y + 5. * s, 38. * s, 22. * s);
+        draw_switch(cv, track, rc.estimated_highlight, 1.);
+        let _ = cv.text_in("逐字高亮（估算）",
+            R::new(track.r() + 8. * s, row.y, 114. * s, row.h),
+            12. * s, true, col(AMBER, 1.), Align::Left);
+        let _ = cv.text_in("按每句歌词的时长估算字词进度，可能与实际演唱不同步。",
+            R::new(row.r() + 8. * s, row.y, tg.rect.r() - row.r() - 16. * s, row.h),
+            12. * s, false, col(BAR_LABEL, 1.), Align::Left);
     }
     Ok(())
 }

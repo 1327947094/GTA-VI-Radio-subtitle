@@ -130,6 +130,7 @@ struct AppCtx {
     exit_posted: bool,
     editor_open: bool,
     resource_import: Option<Receiver<Result<resources::ResourceInfo, String>>>,
+    import_progress: Arc<Mutex<String>>,
     /// Last `config.json` stamp this window has synced with.
     config_stamp: Option<FileStamp>,
     /// When the config file was last probed for external edits.
@@ -193,6 +194,7 @@ impl AppCtx {
             exit_posted: false,
             editor_open,
             resource_import: None,
+            import_progress: Arc::default(),
             config_stamp,
             config_checked: Instant::now(),
             tray_installed: false,
@@ -320,6 +322,23 @@ fn preset_from_hit(id: &str) -> Option<config::RecognitionPreset> {
         "main.preset.game" => Some(config::RecognitionPreset::Game),
         _ => None,
     }
+}
+
+const PROFILE_RECT: (f32, f32, f32, f32) = (210., 635., 114., 30.);
+const MONITOR_RECT: (f32, f32, f32, f32) = (332., 635., 106., 30.);
+
+fn performance_buttons(settings: config::PerformanceSettings) -> [(&'static str, (f32, f32, f32, f32), &'static str); 2] {
+    use veyra_dsp::native::Profile;
+    let profile = match settings.profile {
+        Profile::Eco => "性能 · 节能  ↻",
+        Profile::Balanced => "性能 · 均衡  ↻",
+        Profile::Accurate => "性能 · 高精准  ↻",
+        Profile::Adaptive => "性能 · 自适应  ↻",
+    };
+    [
+        ("main.profile", PROFILE_RECT, profile),
+        ("main.monitor", MONITOR_RECT, if settings.monitor { "性能监控 · 开" } else { "性能监控 · 关" }),
+    ]
 }
 
 fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
@@ -997,7 +1016,7 @@ fn hit_at_enabled(hits: &[Hit], x: i32, y: i32) -> Option<&Hit> {
 fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     let s = ctx.scale;
     let snap = &ctx.snapshot;
-    let busy = matches!(snap.status, BackendStatus::Starting | BackendStatus::Stopping);
+    let busy = matches!(snap.status, BackendStatus::Starting | BackendStatus::Stopping) || ctx.resource_import.is_some();
     let running = matches!(snap.status, BackendStatus::Running);
     let device_enabled =
         matches!(snap.status, BackendStatus::Idle | BackendStatus::Error(_)) && !ctx.exiting;
@@ -1114,6 +1133,9 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     // 识别模式预设：与下方类别芯片同一套可编辑门控（仅静止时），始终显示，
     // 不可用时置灰；点击后直接改写 enabled_kinds 并保存，与编辑器里选预设等价。
     let active_preset = ctx.config.recognition_preset();
+    for (id, rect, label) in performance_buttons(ctx.config.performance) {
+        hits.push(scaled_hit(id, rect, s, label, "button", None, None, !resources_editable(ctx)));
+    }
     for preset in [config::RecognitionPreset::Music, config::RecognitionPreset::Game] {
         hits.push(scaled_hit(
             preset_hit_id(preset),
@@ -1140,7 +1162,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         "main.resources.import",
         theme::RESOURCES_IMPORT,
         s,
-        "导入资源",
+        "导入 ZIP",
         "button",
         None,
         None,
@@ -1224,7 +1246,10 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     ctx.local_error.hash(&mut h);
     ctx.config.resource_dir.hash(&mut h);
     ctx.config.enabled_kinds.hash(&mut h);
+    ctx.config.performance.hash(&mut h);
+    snap.performance.hash(&mut h);
     ctx.resource_import.is_some().hash(&mut h);
+    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap().hash(&mut h); }
     ctx.drop_open.hash(&mut h);
     ctx.drop_scroll.hash(&mut h);
     ctx.hover.hash(&mut h);
@@ -1484,7 +1509,7 @@ fn draw_frame(
     let running = matches!(status, BackendStatus::Running);
     let stopping = matches!(status, BackendStatus::Stopping);
     let is_error = matches!(status, BackendStatus::Error(_));
-    let busy = starting || stopping;
+    let busy = starting || stopping || ctx.resource_import.is_some();
     let exiting = ctx.exiting;
     let settings_enabled = !busy && !exiting;
     let exit_enabled = !exiting;
@@ -1927,12 +1952,13 @@ fn draw_frame(
             }
         };
         let df = draw::reg(9.5 * s);
+        let dir_line = if importing { ctx.import_progress.lock().unwrap().clone() } else { dir_line };
         let dir_shown = draw::truncate(dwrite, &dir_line, df, 282.0 * s);
         draw::draw_text(rt, dwrite, &dir_shown, 58.0 * s, 499.0 * s, 286.0 * s, 17.0 * s, df, theme::TEXT3, draw::ALIGN_LEFT, true);
 
         let resource_buttons: [(&str, (f32, f32, f32, f32), &str); 2] = [
             ("main.resources.choose", theme::RESOURCES_CHOOSE, "选择目录"),
-            ("main.resources.import", theme::RESOURCES_IMPORT, if importing { "导入中…" } else { "导入资源" }),
+            ("main.resources.import", theme::RESOURCES_IMPORT, if importing { "导入中…" } else { "导入 ZIP" }),
         ];
         for (id, rect, text) in resource_buttons {
             let (bx, by, bw, bh) = phys(rect, s);
@@ -2057,8 +2083,29 @@ fn draw_frame(
     // ---- footer ------------------------------------------------------------
     draw::fill_rect(rt, 36.0 * s, 628.0 * s, 968.0 * s, 1.0 * s, theme::white(0.065));
     icon_shield(rt, 44.0 * s, 649.5 * s, 16.0 * s, theme::FOOTER, 1.4 * s, stroke);
-    draw::draw_text(rt, dwrite, "本地处理 · 不上传音频", 58.0 * s, 639.0 * s, 300.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_LEFT, true);
-    draw::draw_text(rt, dwrite, &format!("版本 {}", theme::VERSION), 804.0 * s, 639.0 * s, 200.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_RIGHT, true);
+    draw::draw_text(rt, dwrite, "本地处理 · 不上传音频", 58.0 * s, 639.0 * s, 148.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_LEFT, true);
+    for (id, rect, label) in performance_buttons(ctx.config.performance) {
+        let (x, y, bw, bh) = phys(rect, s);
+        let enabled = resources_editable(ctx);
+        let on = id == "main.monitor" && ctx.config.performance.monitor;
+        let color = if on { theme::AMBER_TEXT } else { theme::TEXT1 };
+        let alpha = if enabled && hover(id) { 0.18 } else { 0.08 };
+        draw::fill_rr(rt, x, y, bw, bh, 9. * s, theme::with_a(color, alpha));
+        draw::draw_text(rt, dwrite, label, x, y, bw, bh, draw::reg(12. * s),
+            theme::with_a(color, if enabled { 1. } else { 0.6 }), draw::ALIGN_CENTER, true);
+    }
+    if ctx.config.performance.monitor {
+        let summary = if running {
+            snap.performance.as_deref().unwrap_or("等待音频查询…")
+        } else {
+            "开始识别后显示性能数据"
+        };
+        for (i, line) in summary.lines().take(2).enumerate() {
+            draw::draw_text(rt, dwrite, line, 452. * s, (632. + i as f32 * 17.) * s,
+                460. * s, 17. * s, draw::reg(11.5 * s), theme::TEXT1, draw::ALIGN_LEFT, true);
+        }
+    }
+    draw::draw_text(rt, dwrite, &format!("版本 {}", theme::VERSION), 916.0 * s, 639.0 * s, 88.0 * s, 22.0 * s, draw::reg(11.5 * s), theme::FOOTER, draw::ALIGN_RIGHT, true);
 
     // ---- device dropdown overlay ------------------------------------------
     if ctx.drop_open && device_enabled {
@@ -2214,9 +2261,10 @@ fn on_lbutton_down(hwnd: HWND, lparam: LPARAM) {
                     "main.tray" | "main.hide_tray" => hide_to_tray(hwnd),
                     "main.start_stop" | "main.stop" => primary_click(hwnd),
                     "main.settings" => open_settings(hwnd),
+                    "main.profile" | "main.monitor" => change_performance(hwnd, id == "main.monitor"),
                     "main.device" => toggle_dropdown(hwnd),
                     "main.resources.choose" => choose_resource_dir(hwnd),
-                    "main.resources.import" => import_resource_dir(hwnd),
+                    "main.resources.import" => import_resource_zip(hwnd),
                     "main.device.refresh" => {
                         let b = with_ctx(|ctx| ctx.backend.clone());
                         b.refresh_devices();
@@ -2294,17 +2342,6 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn same_resource_root(left: &Path, right: &Path) -> bool {
-    fn norm(path: &Path) -> String {
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        absolute
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .replace('/', "\\")
-            .to_ascii_lowercase()
-    }
-    norm(left) == norm(right)
-}
 
 fn resources_editable(ctx: &AppCtx) -> bool {
     matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
@@ -2382,9 +2419,32 @@ fn set_preset(hwnd: HWND, preset: config::RecognitionPreset) {
     }
     let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
     cfg.enabled_kinds = next;
+    save_recognition_settings(hwnd, path, cfg);
+}
+
+fn change_performance(hwnd: HWND, monitor: bool) {
+    use veyra_dsp::native::Profile;
+    if !with_ctx(|ctx| resources_editable(ctx)) {
+        return;
+    }
+    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    if monitor {
+        cfg.performance.monitor = !cfg.performance.monitor;
+    } else {
+        cfg.performance.profile = match cfg.performance.profile {
+            Profile::Balanced => Profile::Accurate,
+            Profile::Accurate => Profile::Adaptive,
+            Profile::Adaptive => Profile::Eco,
+            Profile::Eco => Profile::Balanced,
+        };
+    }
+    save_recognition_settings(hwnd, path, cfg);
+}
+
+fn save_recognition_settings(hwnd: HWND, path: PathBuf, cfg: config::Config) {
     if let Err(err) = config::save(&path, &cfg) {
         with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存识别模式失败：{err}"));
+            ctx.local_error = Some(format!("保存识别设置失败：{err}"));
         });
     } else {
         let stamp = file_stamp(&path);
@@ -2419,7 +2479,7 @@ fn choose_resource_dir(hwnd: HWND) {
 
 fn confirm_import_overwrite(hwnd: HWND, dest: &Path) -> bool {
     let message = wide(&format!(
-        "软件数据目录中已经有识别资源：\n{}\n\n继续导入会用所选目录中的同名文件覆盖它们，是否继续？",
+        "将资源导入到：\n{}\n\nZIP 中的同名资源会覆盖已有文件，未选类别将保留。是否继续？",
         dest.display()
     ));
     let title = wide("导入识别资源");
@@ -2433,40 +2493,26 @@ fn confirm_import_overwrite(hwnd: HWND, dest: &Path) -> bool {
     }
 }
 
-fn import_resource_dir(hwnd: HWND) {
+fn import_resource_zip(hwnd: HWND) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
-    let Some(dir) = folder_picker::pick_folder(hwnd, "选择要导入的识别资源目录（GameSub 或包含 resources.json 的位置）") else {
-        return;
-    };
-    let info = match resources::inspect_dir(&dir) {
-        Ok(info) => info,
-        Err(err) => {
-            with_ctx(|ctx| {
-                ctx.local_error = Some(format!("识别资源目录不可用：{err}"));
-            });
-            let _ = with_ctx(sync_ui);
-            invalidate(hwnd);
-            return;
-        }
-    };
+    let Some(paths) = folder_picker::pick_archives(hwnd) else { return };
     let app_dir = with_ctx(|ctx| ctx.app_dir.clone());
     let dest = resources::default_resource_root(&app_dir);
-    if same_resource_root(&info.root, &dest) {
-        apply_resource_dir(hwnd, info.root);
-        return;
-    }
-    if resources::find_manifest(&dest).is_some() && !confirm_import_overwrite(hwnd, &dest) {
+    if dest.exists() && !confirm_import_overwrite(hwnd, &dest) {
         return;
     }
     let (tx, rx) = mpsc::channel();
-    let source_root = info.root.clone();
-    let dest_root = dest.clone();
+    let progress = with_ctx(|ctx| ctx.import_progress.clone());
+    *progress.lock().unwrap() = "正在检查 ZIP…".into();
     let spawned = std::thread::Builder::new()
         .name("resource-import".into())
         .spawn(move || {
-            let _ = tx.send(resources::import_dir(&source_root, &dest_root));
+            let result = resources::archive::import(&paths, &dest, |msg| {
+                *progress.lock().unwrap() = msg.to_owned();
+            });
+            let _ = tx.send(result);
         });
     match spawned {
         Ok(_) => {
@@ -2516,6 +2562,7 @@ fn poll_resource_import(hwnd: HWND) {
 }
 
 fn primary_click(hwnd: HWND) {
+    if with_ctx(|ctx| ctx.resource_import.is_some()) { return; }
     let st = with_ctx(|ctx| ctx.snapshot.status.clone());
     match st {
         BackendStatus::Idle | BackendStatus::Error(_) => {
@@ -3134,6 +3181,16 @@ mod tests {
         // icon slot (16) + gap (8) + five CJK glyphs at 14 px must fit with padding
         let needed = 16.0 + 8.0 + 5.0 * 14.0;
         assert!(needed < tw - 10.0, "label needs {needed} px, button is {tw}");
+    }
+
+    #[test]
+    fn performance_controls_fit_footer_and_leave_room_for_metrics() {
+        let [(_, a, _), (_, b, label)] = performance_buttons(Default::default());
+        assert!(label.contains("关"));
+        assert!(a.0 >= 206. && a.0 + a.2 < b.0 && b.0 + b.2 < 452.);
+        for (_, y, _, h) in [a, b] {
+            assert!(y > theme::FOOTER_LINE_Y && y + h < theme::LOGICAL_H);
+        }
     }
 
     #[test]

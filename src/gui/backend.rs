@@ -125,6 +125,7 @@ pub struct BackendConfig {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackendSnapshot {
+    pub performance: Option<String>,
     pub status: BackendStatus,
     pub backend_url: Option<String>,
     pub backend_pid: Option<u32>,
@@ -149,6 +150,7 @@ impl Default for BackendSnapshot {
     fn default() -> Self {
         Self {
             status: BackendStatus::Idle,
+            performance: None,
             backend_url: None,
             backend_pid: None,
             devices: Vec::new(),
@@ -521,6 +523,7 @@ impl Manager {
         let total = self.manifest_total;
         self.update(|s| {
             s.status = BackendStatus::Starting;
+            s.performance = None;
             s.last_error = None;
             s.shutdown_done = false;
             s.backend_url = None;
@@ -1482,6 +1485,7 @@ fn cleanup_instance_if_pid(app_dir: &Path, pid: u32) {
 /// Fields we take from the `status` object of `GET /api/state`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct StateFields {
+    performance: Option<String>,
     worker: Option<String>,
     worker_detail: Option<String>,
     device: Option<String>,
@@ -1522,6 +1526,7 @@ impl StateFields {
             });
         Ok(Self {
             worker: text("worker"),
+            performance: text("performance"),
             worker_detail: text("worker_detail"),
             device: text("device"),
             capture: text("capture"),
@@ -1534,6 +1539,7 @@ impl StateFields {
 
     /// Apply present fields to the snapshot, leaving missing ones untouched.
     fn apply(&self, snapshot: &mut BackendSnapshot) {
+        snapshot.performance.clone_from(&self.performance);
         if let Some(v) = &self.worker {
             snapshot.worker = v.clone();
         }
@@ -2163,6 +2169,15 @@ mod tests {
         assert_eq!(fields.packets_sent, Some(7));
         let request = String::from_utf8(handle.join().unwrap()).unwrap();
         assert!(request.starts_with("GET /api/state HTTP/1.1\r\n"), "{request}");
+    }
+
+    #[test]
+    fn performance_summary_clears_when_core_restarts() {
+        let mut snap = BackendSnapshot::default();
+        StateFields::from_body(br#"{"status":{"performance":"P95 42 ms"}}"#).unwrap().apply(&mut snap);
+        assert_eq!(snap.performance.as_deref(), Some("P95 42 ms"));
+        StateFields::from_body(br#"{"status":{}}"#).unwrap().apply(&mut snap);
+        assert!(snap.performance.is_none());
     }
 
     #[test]

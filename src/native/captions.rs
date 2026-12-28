@@ -40,6 +40,13 @@ struct Clip {
     acoustic_id: String,
 }
 type Locations = HashMap<String, Vec<Placement>>;
+impl Placement {
+    fn follows(&self, prev: &Self) -> bool {
+        self.topic == prev.topic
+            && self.number == prev.number + 1
+            && (self.role != prev.role || self.voice == prev.voice)
+    }
+}
 fn locations(doc: Document, revision: &str) -> Result<Locations> {
     if doc.version != 1 || doc.resource_id != "npc" || doc.audio_revision != revision {
         return Err("NPC conversation resource mismatch".into());
@@ -134,8 +141,20 @@ impl Captions {
         self.last = None;
         self.cached = None
     }
+    pub(super) fn supports_reply(&self, id: &str, now: f64) -> bool {
+        let Some((_, end, previous)) = &self.last else { return false };
+        let [prev] = previous.as_slice() else { return false };
+        now >= *end && now <= end + 3.
+            && self.placements.get(id).is_some_and(|rows| {
+                rows.iter().filter(|p| p.follows(prev)).take(2).count() == 1
+            })
+    }
     fn associate(&mut self, id: &str, line: &Timeline, now: f64) -> Option<Placement> {
-        let possible = self.placements.get(id)?;
+        let Some(possible) = self.placements.get(id) else {
+            // An intervening confirmed clip breaks the previous conversation.
+            self.last = None;
+            return None;
+        };
         if self
             .last
             .as_ref()
@@ -149,13 +168,7 @@ impl Captions {
             {
                 let next: Vec<_> = choices
                     .iter()
-                    .filter(|p| {
-                        prev.iter().any(|q| {
-                            q.topic == p.topic
-                                && p.number == q.number + 1
-                                && (q.role != p.role || q.voice == p.voice)
-                        })
-                    })
+                    .filter(|p| prev.iter().any(|q| p.follows(q)))
                     .cloned()
                     .collect();
                 if !next.is_empty() {
@@ -222,13 +235,37 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(cap.associate("1", &line, 1.).unwrap().number, 1);
+        assert!(!cap.supports_reply("2", 1.9));
+        assert!(cap.supports_reply("2", 2.1));
+        assert!(!cap.supports_reply("2", 5.1));
+        assert!(!cap.supports_reply("3", 2.1));
         line.revision = 2;
         assert_eq!(cap.associate("2", &line, 3.).unwrap().number, 2);
         cap.reset();
+        assert!(!cap.supports_reply("2", 3.));
         assert!(cap.associate("2", &line, 3.).is_none());
         line.revision = 3;
         cap.associate("1", &line, 1.);
         line.revision = 4;
+        assert!(cap.associate("unknown", &line, 2.1).is_none());
+        assert!(!cap.supports_reply("2", 2.2));
+        cap.associate("1", &line, 1.);
+        line.revision = 5;
         assert!(cap.associate("2", &line, 6.).is_none());
+    }
+
+    #[test]
+    fn npc_reply_rejects_skipped_slots_and_same_role_voice_changes() {
+        let first = Placement {
+            topic: "a".into(), number: 1, role: "A".into(), voice: "v".into(),
+        };
+        let mut next = Placement { number: 2, ..first.clone() };
+        assert!(next.follows(&first));
+        next.voice = "other".into();
+        assert!(!next.follows(&first));
+        next.role = "B".into();
+        assert!(next.follows(&first));
+        next.number = 3;
+        assert!(!next.follows(&first));
     }
 }

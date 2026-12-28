@@ -5,6 +5,7 @@
 //! the WinRT async plumbing of the newer picker.
 
 use std::path::PathBuf;
+use std::os::windows::ffi::OsStringExt;
 use std::ptr::null_mut;
 
 use windows::core::{PCWSTR, PWSTR};
@@ -19,6 +20,37 @@ use windows::Win32::UI::Shell::{
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn pick_archives(owner: HWND) -> Option<Vec<PathBuf>> {
+    use windows::core::w;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{
+        Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog,
+        FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, SIGDN_FILESYSPATH,
+    };
+    unsafe {
+        let owned = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+        let result = (|| -> windows::core::Result<Vec<PathBuf>> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+            dialog.SetTitle(w!("选择 GameSub 资源压缩包（可多选）"))?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("资源压缩包 (*.zip)"), pszSpec: w!("*.zip"),
+            }])?;
+            dialog.Show(Some(owner))?;
+            let items = dialog.GetResults()?;
+            let mut paths = Vec::new();
+            for index in 0..items.GetCount()? {
+                let path = items.GetItemAt(index)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                paths.push(PathBuf::from(std::ffi::OsString::from_wide(path.as_wide())));
+                CoTaskMemFree(Some(path.0.cast()));
+            }
+            Ok(paths)
+        })();
+        if owned { CoUninitialize(); }
+        result.ok()
+    }
 }
 
 /// Show the modal folder chooser. Returns `None` on cancel/error.

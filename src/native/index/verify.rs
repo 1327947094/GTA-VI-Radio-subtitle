@@ -156,6 +156,71 @@ pub(super) fn verify(
     }))
 }
 
+// Sparse fingerprints need two disjoint waveform matches. Fit the first
+// section only, then check the second at exactly the same lag, without refitting.
+pub(super) fn split_rescue(q: &[f64], r: &[f64], position: f64) -> Result<Option<Verified>> {
+    let radius = samples(0.075);
+    let p = samples(position);
+    if p > r.len() || p.min(q.len()) < samples(1.6) {
+        return Ok(None);
+    }
+    let len = p.min(q.len());
+    let x = &q[q.len() - len..];
+    let y = &r[p - len..p];
+    let half = len / 2;
+    let a = &y[radius..half - radius];
+    let k = fit(&x[..half], a)?;
+    let b = &y[half + radius..len - radius];
+    // Require stronger evidence in the recent, independently checked half.
+    let Some(left) = score(&x[k..k + a.len()], a, 0.25, 4.) else {
+        return Ok(None);
+    };
+    let Some(right) = score(&x[half + k..half + k + b.len()], b, 0.45, 4.) else {
+        return Ok(None);
+    };
+    let correlation = (left + right) / 2.;
+    Ok((correlation >= 0.40).then_some(Verified {
+        position: position + (radius as f64 - k as f64) / SR,
+        correlation,
+        opening: true,
+    }))
+}
+
+// Re-estimate the lag on two disjoint intervals. Each interval must agree
+// with the full-window fit to within three samples, including polarity.
+pub(super) fn confirm_tail(q: &[f64], r: &[f64], nominal: f64, fitted: f64) -> Result<bool> {
+    let radius = samples(0.075);
+    let p = samples(nominal);
+    let len = p.min(q.len());
+    if p > r.len() || len < samples(1.6) {
+        return Ok(false);
+    }
+    let x = &q[q.len() - len..];
+    let y = &r[p - len..p];
+    let expected = samples(nominal - fitted + radius as f64 / SR);
+    if expected > 2 * radius {
+        return Ok(false);
+    }
+    let half = len / 2;
+    let mut polarity = None;
+    for (start, end, min) in [(0, half, 0.12), (half, len, 0.35)] {
+        let reference = &y[start + radius..end - radius];
+        let k = fit(&x[start..end], reference)?;
+        if k.abs_diff(expected) > 3 {
+            return Ok(false);
+        }
+        // Evaluate both segments at the same lag even if a nearby sample
+        // has a slightly larger absolute correlation with opposite polarity.
+        let segment = &x[start + expected..start + expected + reference.len()];
+        let sign = dot(segment, reference).is_sign_negative();
+        if polarity.is_some_and(|prev| prev != sign) || score(segment, reference, min, 4.).is_none() {
+            return Ok(false);
+        }
+        polarity = Some(sign);
+    }
+    Ok(true)
+}
+
 // A pending candidate must independently match newly arrived PCM. Never
 // credit its original fingerprint votes to this directed check.
 pub(super) fn fresh(
@@ -234,6 +299,39 @@ mod tests {
                 x as i32 as f64 / 2147483648.
             })
             .collect()
+    }
+    #[test]
+    fn tail_requires_consistent_lag_and_polarity_in_both_halves() {
+        let r = noise(3 * RATE);
+        let mut q = r[RATE - 100..3 * RATE - 100].to_vec();
+        let pos = 3. - 100. / SR;
+        assert!(confirm_tail(&q, &r, 3., pos).unwrap());
+        assert!(!confirm_tail(&q, &r, 3., pos + 10. / SR).unwrap());
+        assert!(!confirm_tail(&q[..RATE], &r, 3., pos).unwrap());
+        q.iter_mut().for_each(|x| *x = -*x);
+        assert!(confirm_tail(&q, &r, 3., pos).unwrap());
+        q[RATE..].iter_mut().for_each(|x| *x = -*x);
+        assert!(!confirm_tail(&q, &r, 3., pos).unwrap());
+        q[RATE..].fill(0.);
+        assert!(!confirm_tail(&q, &r, 3., pos).unwrap());
+        let tone = vec![1.; 2 * RATE];
+        assert!(!confirm_tail(&tone, &tone, 2., 2.).unwrap());
+    }
+
+    #[test]
+    fn split_rescue_requires_consistent_lag_and_new_audio() {
+        let r = noise(3 * RATE);
+        let mut q = r[..2 * RATE].to_vec();
+        let v = split_rescue(&q, &r, 2. + 100. / SR).unwrap().unwrap();
+        assert!(v.opening && (v.position - 2.).abs() < 1e-8);
+        assert!(split_rescue(&q, &r, 1.5).unwrap().is_none());
+        assert!(split_rescue(&q, &r, 3.1).unwrap().is_none());
+        q[RATE..].rotate_left(100);
+        assert!(split_rescue(&q, &r, 2.).unwrap().is_none());
+        q[RATE..].fill(0.);
+        assert!(split_rescue(&q, &r, 2.).unwrap().is_none());
+        let tone = vec![1.; 2 * RATE];
+        assert!(split_rescue(&tone, &tone, 2.).unwrap().is_none());
     }
     #[test]
     fn dense_onset_needs_both_halves_and_double_votes() {

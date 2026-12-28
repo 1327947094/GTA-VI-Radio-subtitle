@@ -8,7 +8,8 @@ use crate::config::{CaptionMode, RegionConfig};
 use crate::music::{focus_slot, LyricFrame};
 use crate::protocol::{MusicCue, MusicState};
 
-use crate::font::{FontBook, Weight};
+use crate::font::Weight;
+use super::OverlayFonts;
 use super::overlay_canvas::{Canvas, TextLayout};
 use super::overlay_layout::{
     card_background_color, color, compose_lyric, lyric_adaptive_scale, lyric_emphasis, lyric_main_alpha,
@@ -73,9 +74,10 @@ fn draw_card_background(canvas: &Canvas, w: f32, h: f32, rc: &RegionConfig) {
 /// 字幕卡片（Talk / Npc / Police）。失败（CoreText 无法创建布局）返回 `None`。
 pub fn draw_caption(
     canvas: &Canvas,
-    fonts: &FontBook,
+    fonts: &OverlayFonts,
     content: &CaptionContent,
     rc: &RegionConfig,
+    stacked: bool,
 ) -> Option<()> {
     let w = canvas.width();
     let h = canvas.height();
@@ -117,7 +119,7 @@ pub fn draw_caption(
             main_size,
             Weight::Bold,
             text_w,
-            main_line_h * main_lines as f32 + 2.0,
+            if stacked { h + main_line_h } else { main_line_h * main_lines as f32 + 2.0 },
             true,
         )?;
         secondary_layout = if allow_sec {
@@ -128,7 +130,7 @@ pub fn draw_caption(
                     sec_size,
                     Weight::Normal,
                     text_w,
-                    sec_line_h * sec_lines as f32 + 2.0,
+                    if stacked { h + sec_line_h } else { sec_line_h * sec_lines as f32 + 2.0 },
                     true,
                 )?),
                 None => None,
@@ -139,6 +141,12 @@ pub fn draw_caption(
         let main_h = main_layout.height();
         let sec_h = secondary_layout.as_ref().map(TextLayout::height);
         let needed = pad_y * 2.0 + pill_h + gap_label + main_h + sec_h.map_or(0.0, |sh| gap_text + sh);
+        if stacked {
+            if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
+                break;
+            }
+            continue;
+        }
         if needed <= h || fit <= 0.56 {
             break;
         }
@@ -192,7 +200,7 @@ impl LyricBlock {
 
 #[allow(clippy::too_many_arguments)]
 fn build_lyric_blocks(
-    fonts: &FontBook,
+    fonts: &OverlayFonts,
     slots: &[Option<MusicCue>],
     mode: CaptionMode,
     main_fs: f32,
@@ -236,6 +244,7 @@ fn draw_lyric_block(
     pad_x: f32,
     text_w: f32,
     block: &LyricBlock,
+    highlight: Option<crate::music::Highlight>,
     rect: LyricBox,
     emphasis: f32,
     exit_fade: f32,
@@ -261,7 +270,12 @@ fn draw_lyric_block(
     let main_tx = col_cx - s * col_cx;
     canvas.translate(main_tx, content_top);
     canvas.scale(s);
-    shadow.draw_with_opacity(canvas, &block.main, pad_x, 0.0, rgb, main_brush_alpha, fade);
+    let main = highlight.and_then(|h| h.main);
+    let dim = if main.is_some() { 0.65 } else { 1. };
+    shadow.draw_with_opacity(canvas, &block.main, pad_x, 0.0, rgb, main_brush_alpha * dim, fade);
+    if let Some(cursor) = main {
+        canvas.highlight(&block.main, pad_x, cursor, main_brush_alpha);
+    }
     canvas.restore();
 
     if let Some((sec, sec_scale, _, gap)) = sec_state {
@@ -271,7 +285,12 @@ fn draw_lyric_block(
             let sec_tx = col_cx - sec_scale * col_cx;
             canvas.translate(sec_tx, content_top + main_h + gap);
             canvas.scale(sec_scale);
-            shadow.draw_with_opacity(canvas, sec, pad_x, 0.0, rgb, sec_alpha, fade);
+            let secondary = highlight.and_then(|h| h.secondary);
+            let dim = if secondary.is_some() { 0.6 } else { 1. };
+            shadow.draw_with_opacity(canvas, sec, pad_x, 0.0, rgb, sec_alpha * dim, fade);
+            if let Some(cursor) = secondary {
+                canvas.highlight(sec, pad_x, cursor, sec_alpha);
+            }
             canvas.restore();
         }
     }
@@ -280,7 +299,7 @@ fn draw_lyric_block(
 /// 音乐卡片：标签胶囊、标题·歌手、歌词滚动列 / 占位文案（Windows `draw_music`）。
 pub fn draw_music(
     canvas: &Canvas,
-    fonts: &FontBook,
+    fonts: &OverlayFonts,
     music: &MusicState,
     frame: &LyricFrame<'_>,
     mode: CaptionMode,
@@ -430,7 +449,7 @@ pub fn draw_music(
         if rect.top >= lyrics_bottom || rect.bottom <= lyrics_top {
             continue;
         }
-        draw_lyric_block(canvas, &shadow, rgb, pad_x, text_w, block, rect, emphasis, exit_fade);
+        draw_lyric_block(canvas, &shadow, rgb, pad_x, text_w, block, frame.highlight_for(slot), rect, emphasis, exit_fade);
     }
     canvas.restore();
     Some(())

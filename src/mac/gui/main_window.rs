@@ -89,6 +89,7 @@ struct AppCtx {
     exit_posted: bool,
     editor_open: bool,
     resource_import: Option<Receiver<Result<resources::ResourceInfo, String>>>,
+    import_progress: Arc<Mutex<String>>,
     /// Last `config.json` stamp this window has synced with.
     config_stamp: Option<FileStamp>,
     /// When the config file was last probed for external edits.
@@ -153,6 +154,7 @@ impl AppCtx {
             exit_posted: false,
             editor_open,
             resource_import: None,
+            import_progress: Arc::default(),
             config_stamp,
             config_checked: Instant::now(),
             tray_installed: false,
@@ -759,7 +761,7 @@ fn hit_at_enabled(hits: &[Hit], x: f32, y: f32) -> Option<&Hit> {
 fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     let s = ctx.scale;
     let snap = &ctx.snapshot;
-    let busy = matches!(snap.status, BackendStatus::Starting | BackendStatus::Stopping);
+    let busy = matches!(snap.status, BackendStatus::Starting | BackendStatus::Stopping) || ctx.resource_import.is_some();
     let running = matches!(snap.status, BackendStatus::Running);
     let device_enabled =
         matches!(snap.status, BackendStatus::Idle | BackendStatus::Error(_)) && !ctx.exiting;
@@ -902,7 +904,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         "main.resources.import",
         theme::RESOURCES_IMPORT,
         s,
-        "导入资源",
+        "导入 ZIP",
         "button",
         None,
         None,
@@ -987,6 +989,7 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     ctx.config.resource_dir.hash(&mut h);
     ctx.config.enabled_kinds.hash(&mut h);
     ctx.resource_import.is_some().hash(&mut h);
+    if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap().hash(&mut h); }
     ctx.drop_open.hash(&mut h);
     ctx.drop_scroll.hash(&mut h);
     ctx.hover.hash(&mut h);
@@ -1242,7 +1245,7 @@ fn on_lbutton_down(win: &MacWindow, x: f32, y: f32) {
                     "main.settings" => open_settings(win),
                     "main.device" => toggle_dropdown(win),
                     "main.resources.choose" => choose_resource_dir(win),
-                    "main.resources.import" => import_resource_dir(win),
+                    "main.resources.import" => import_resource_zip(win),
                     "main.device.refresh" => {
                         let b = with_ctx(|ctx| ctx.backend.clone());
                         b.refresh_devices();
@@ -1328,18 +1331,6 @@ fn choose_device_option(win: &MacWindow, idx: usize) {
     redraw(win);
 }
 
-fn same_resource_root(left: &Path, right: &Path) -> bool {
-    fn norm(path: &Path) -> String {
-        let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        absolute
-            .to_string_lossy()
-            .trim_end_matches(['/', '\\'])
-            .to_ascii_lowercase()
-    }
-    // macOS volumes are case-insensitive by default (and `resources::import_dir`
-    // compares paths the same way).
-    norm(left) == norm(right)
-}
 
 fn resources_editable(ctx: &AppCtx) -> bool {
     matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
@@ -1459,7 +1450,7 @@ fn confirm_import_overwrite(dest: &Path) -> bool {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("导入识别资源"));
     alert.setInformativeText(&NSString::from_str(&format!(
-        "软件数据目录中已经有识别资源：\n{}\n\n继续导入会用所选目录中的同名文件覆盖它们，是否继续？",
+        "将资源导入到：\n{}\n\nZIP 中的同名资源会覆盖已有文件，未选类别将保留。是否继续？",
         dest.display()
     )));
     alert.addButtonWithTitle(&NSString::from_str("继续导入"));
@@ -1467,42 +1458,26 @@ fn confirm_import_overwrite(dest: &Path) -> bool {
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
-fn import_resource_dir(win: &MacWindow) {
+fn import_resource_zip(win: &MacWindow) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
-    let Some(dir) = folder_picker::pick_folder(
-        win,
-        "选择要导入的识别资源目录（GameSub 或包含 resources.json 的位置）",
-    ) else {
-        return;
-    };
-    let info = match resources::inspect_dir(&dir) {
-        Ok(info) => info,
-        Err(err) => {
-            with_ctx(|ctx| {
-                ctx.local_error = Some(format!("识别资源目录不可用：{err}"));
-            });
-            redraw(win);
-            return;
-        }
-    };
+    let Some(paths) = folder_picker::pick_archives(win) else { return };
     let app_dir = with_ctx(|ctx| ctx.app_dir.clone());
     let dest = resources::default_resource_root(&app_dir);
-    if same_resource_root(&info.root, &dest) {
-        apply_resource_dir(win, info.root);
-        return;
-    }
-    if resources::find_manifest(&dest).is_some() && !confirm_import_overwrite(&dest) {
+    if dest.exists() && !confirm_import_overwrite(&dest) {
         return;
     }
     let (tx, rx) = mpsc::channel();
-    let source_root = info.root.clone();
-    let dest_root = dest.clone();
+    let progress = with_ctx(|ctx| ctx.import_progress.clone());
+    *progress.lock().unwrap() = "正在检查 ZIP…".into();
     let spawned = std::thread::Builder::new()
         .name("resource-import".into())
         .spawn(move || {
-            let _ = tx.send(resources::import_dir(&source_root, &dest_root));
+            let result = resources::archive::import(&paths, &dest, |msg| {
+                *progress.lock().unwrap() = msg.to_owned();
+            });
+            let _ = tx.send(result);
         });
     match spawned {
         Ok(_) => {
@@ -1550,6 +1525,7 @@ fn poll_resource_import(win: &MacWindow) {
 }
 
 fn primary_click(win: &MacWindow) {
+    if with_ctx(|ctx| ctx.resource_import.is_some()) { return; }
     let st = with_ctx(|ctx| ctx.snapshot.status.clone());
     match st {
         BackendStatus::Idle | BackendStatus::Error(_) => {

@@ -4,6 +4,8 @@ pub use captions::{Cue, Placement};
 mod bands;
 mod tracker;
 mod views;
+mod parallel;
+use parallel::PoliceWorker;
 use tracker::{Evidence, Tracker};
 pub use tracker::{State, Timeline};
 mod catalog;
@@ -24,17 +26,83 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires four-channel manifest and 10 s stereo 1.20 police mix"]
+    fn weak_dispatch_survives_budget_rotation() {
+        let manifest = std::env::var_os("VEYRA_TEST_MANIFEST").unwrap();
+        let bytes = std::fs::read(std::env::var_os("VEYRA_TEST_MIX").unwrap()).unwrap();
+        assert_eq!(bytes.len(), 10 * RATE * 2 * 4);
+        let pcm: Vec<_> = bytes.chunks_exact(4)
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        let mut engine = Engine::open(Path::new(&manifest), false).unwrap();
+        for (ticks, lag) in [(0, 0), (1, 0), (2, 0), (3, 0), (1, 150_000), (3, 300_000)] {
+            engine.reset();
+            let pad = (ticks * RATE + 2) / 4;
+            engine.push_stereo(&vec![0.; pad * 2]).unwrap();
+            let mut stats = QueryStats::default();
+            let rows = engine.push_stereo_live(&pcm, lag, &mut stats).unwrap();
+            for (text, deadline) in [("预计到场时间", 4.55), ("空中支援", 7.5)] {
+                assert!(rows.iter().any(|row| {
+                    row.channel == "police_unified"
+                        && (row.end_sample as usize - pad) as f64 / RATE as f64 <= deadline
+                        && row.cues.iter().any(|cue| cue.translation.contains(text))
+                }), "missing {text} with {ticks} ticks padding and {lag} us backlog");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires VEYRA_TEST_MANIFEST with all four game channels"]
+    fn parallel_search_matches_serial_after_reset() {
+        let manifest = std::env::var_os("VEYRA_TEST_MANIFEST").unwrap();
+        let mut engine = Engine::open(Path::new(&manifest), false).unwrap();
+        let police = engine.channels.iter().position(|c| c.id == "police_unified").unwrap();
+        engine.channels.swap(1, police);
+        let pcm: Vec<_> = (0..RATE * 4)
+            .flat_map(|i| {
+                let t = i as f64 / RATE as f64;
+                [(t * t * 1700.).sin() as f32, (t * t * 3100.).cos() as f32]
+            })
+            .collect();
+        let run = |engine: &mut Engine| {
+            engine.reset();
+            let mut stats = QueryStats::default();
+            let mut output = Vec::new();
+            for (i, chunk) in pcm.chunks(RATE * 2).enumerate() {
+                let lag = if i >= 2 { 300_000 } else { 0 };
+                output.extend(engine.push_stereo_live(chunk, lag, &mut stats).unwrap());
+            }
+            assert!(stats.police_probes > 0 && stats.rescues > 0);
+            assert!(output.windows(2).any(|pair| {
+                pair[0].end_sample == pair[1].end_sample && pair[1].channel == "police_unified"
+            }));
+            let stereo = serde_json::to_string(&output).unwrap();
+            engine.reset();
+            let mono = serde_json::to_string(&engine.push(&pcm[..RATE * 3]).unwrap()).unwrap();
+            (stereo, mono, stats.police_probes, stats.rescues, stats.skipped)
+        };
+        engine.parallel = None;
+        let reference = run(&mut engine);
+        engine.parallel = Some(PoliceWorker::start().unwrap());
+        assert_eq!(reference, run(&mut engine));
+        assert_eq!(reference, run(&mut engine));
+        let music = Engine::open(Path::new(&manifest), true).unwrap();
+        assert!(music.parallel.is_none());
+    }
+
+    #[test]
     fn normalized_cache_matches_independent_passes() {
         let pcm: Vec<_> = (0..25909)
             .map(|i| ((i as f64 * 0.002).powi(2)).sin() as f32)
             .collect();
         let mut spectra = Spectra::default();
+        let mut scratch = Scratch::default();
         for (density, enhanced) in [(70., false), (70., true), (140., false), (70., false)] {
             let direct = extract(&pcm, density, [0, 128], enhanced).unwrap();
             assert!(!direct.is_empty());
             assert_eq!(
                 direct,
-                extract_cached(&pcm, density, [0, 128], enhanced, Some(&mut spectra)).unwrap()
+                extract_cached(&pcm, density, [0, 128], enhanced, Some(&mut spectra), &mut scratch).unwrap()
             );
         }
     }
@@ -201,27 +269,45 @@ pub struct Observation {
 fn marks(pcm: &[f32], density: f64) -> Result<Vec<[u32; 2]>> {
     phases(pcm, density, [0, 128])
 }
+#[cfg(test)]
 fn phases(pcm: &[f32], density: f64, shifts: [usize; 2]) -> Result<Vec<[u32; 2]>> {
     extract(pcm, density, shifts, false)
 }
+#[cfg(test)]
 fn extract(pcm: &[f32], density: f64, shifts: [usize; 2], enhanced: bool) -> Result<Vec<[u32; 2]>> {
-    extract_cached(pcm, density, shifts, enhanced, None)
+    extract_cached(pcm, density, shifts, enhanced, None, &mut Scratch::default())
 }
-type Spectra = [Option<Vec<f64>>; 2];
+#[derive(Default)]
+struct Scratch {
+    input: Vec<f64>,
+    spectrum: Vec<f64>,
+    regular: Vec<[i64; 2]>,
+    enhanced_points: Vec<[i64; 2]>,
+    filtered: Vec<f64>,
+    seen: HashSet<[u32; 2]>,
+    pairs: Vec<[i64; 4]>,
+}
+type Spectra = [Vec<f64>; 2];
 fn extract_cached(
     pcm: &[f32],
     density: f64,
     shifts: [usize; 2],
     enhanced: bool,
     mut cache: Option<&mut Spectra>,
+    scratch: &mut Scratch,
 ) -> Result<Vec<[u32; 2]>> {
-    let window: [f64; 512] =
-        std::array::from_fn(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i + 1) as f64 / 513.).cos());
-    let gaussian: [f64; 513] =
-        std::array::from_fn(|i| (-0.5 * ((i as f64 - 256.) / 30.).powi(2)).exp());
+    use std::sync::LazyLock;
+    static WINDOW: LazyLock<[f64; 512]> = LazyLock::new(|| {
+        std::array::from_fn(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i + 1) as f64 / 513.).cos())
+    });
+    static GAUSSIAN: LazyLock<[f64; 513]> = LazyLock::new(|| {
+        std::array::from_fn(|i| (-0.5 * ((i as f64 - 256.) / 30.).powi(2)).exp())
+    });
+    let Scratch { input, spectrum: s, regular, enhanced_points, filtered, seen, pairs } = scratch;
+    let mut converted = false;
     let decay = 1. - 0.01 * density * (256_f64 / 352.8).sqrt() / 35.;
     let mut result = Vec::new();
-    let mut seen = HashSet::new();
+    seen.clear();
     for (slot, shift) in shifts.into_iter().enumerate() {
         if pcm.len() < 512 + shift {
             continue;
@@ -229,17 +315,22 @@ fn extract_cached(
         let cols = (pcm.len() - shift) / 256 + 1;
         // Peak extraction mutates the matrix. Share only normalized spectra
         // for the same view, window and sample offset within this tick.
-        let mut s = if let Some(saved) = cache.as_ref().and_then(|pair| pair[slot].as_ref()) {
-            saved.clone()
+        if let Some(saved) = cache.as_ref().map(|pair| &pair[slot]).filter(|v| !v.is_empty()) {
+            s.clone_from(saved);
         } else {
-            let x: Vec<f64> = pcm[shift..].iter().map(|&x| x as f64).collect();
-            let mut s = vec![0.; 257 * cols];
+            if !converted {
+                input.clear();
+                input.extend(pcm.iter().map(|&x| x as f64));
+                converted = true;
+            }
+            let x = &input[shift..];
+            s.resize(257 * cols, 0.);
             // Same disjoint slices and dimensions as the shared DSP interface.
             if unsafe {
                 veyra_spectrum_v1(
                     x.as_ptr(),
                     x.len(),
-                    window.as_ptr(),
+                    WINDOW.as_ptr(),
                     256,
                     s.as_mut_ptr(),
                     s.len(),
@@ -252,24 +343,24 @@ fn extract_cached(
             if peak == 0. {
                 continue;
             }
-            for v in &mut s {
+            for v in s.iter_mut() {
                 *v = v.max(peak / 1e6).ln()
             }
             let mean = s.iter().sum::<f64>() / s.len() as f64;
-            for v in &mut s {
+            for v in s.iter_mut() {
                 *v -= mean
             }
             if let Some(pair) = cache.as_mut() {
-                pair[slot] = Some(s.clone())
+                pair[slot].clone_from(s);
             }
-            s
-        };
-        let mut points;
+        }
+        regular.resize(5 * cols, [0; 2]);
+        let points;
         let count = if enhanced {
-            points = bands::peaks(&mut s, cols, decay, &gaussian)?;
+            bands::peaks(s, cols, decay, &GAUSSIAN, filtered, regular, enhanced_points)?;
+            points = &*enhanced_points;
             points.len() as i64
         } else {
-            points = vec![[0i64; 2]; 5 * cols];
             // The last frequency bin is excluded after log normalization.
             let count = unsafe {
                 if veyra_onset_v1(s.as_mut_ptr(), 256, cols) != 0 {
@@ -279,19 +370,20 @@ fn extract_cached(
                     256,
                     cols as u32,
                     s.as_ptr(),
-                    gaussian.as_ptr(),
+                    GAUSSIAN.as_ptr(),
                     decay,
                     5,
-                    points.as_mut_ptr().cast(),
-                    points.len(),
+                    regular.as_mut_ptr().cast(),
+                    regular.len(),
                 )
             };
+            points = &*regular;
             count
         };
         if count < 0 {
             return Err("peak pruning failed".into());
         }
-        let mut pairs = vec![[0i64; 4]; 3 * count as usize];
+        pairs.resize(3 * count as usize, [0; 4]);
         let n = unsafe {
             gs_peak_pair(
                 points.as_ptr(),
@@ -318,7 +410,18 @@ fn extract_cached(
     Ok(result)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    Eco,
+    #[default]
+    Balanced,
+    Accurate,
+    Adaptive,
+}
+
 struct Channel {
+    profile: Profile,
     captions: captions::Captions,
     tracker: Tracker,
     id: String,
@@ -356,6 +459,7 @@ impl Channel {
         let captions = captions::Captions::open(root, &r.id, r.subtitles, r.conversations, &index)?;
         Ok(Self {
             captions,
+            profile: Profile::Balanced,
             id: r.id,
             tracker,
             cfg,
@@ -369,6 +473,47 @@ impl Channel {
         self.next = ((self.cfg.warmup + tick as f64 * self.cfg.interval) * RATE as f64)
             .round_ties_even() as u64;
     }
+
+    fn search_window(&mut self, window: Window<'_>, cache: &mut views::Cache) -> Result<views::Outcome> {
+        let count = (self.cfg.window * RATE as f64).round_ties_even() as usize;
+        let pcm = &window.samples[window.samples.len().saturating_sub(count)..];
+        let parts = window.sides.map(|s| s.map(|p| &p[p.len() - pcm.len()..]));
+        self.search(pcm, parts, window.end as f64 / RATE as f64, cache)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Window<'a> {
+    samples: &'a [f32],
+    sides: Option<[&'a [f32]; 2]>,
+    end: u64,
+}
+
+fn search_due(
+    channels: &mut Vec<Box<Channel>>,
+    window: Window<'_>,
+    cache: &mut views::Cache,
+    parallel: Option<&mut PoliceWorker>,
+    lag_us: u64,
+) -> Result<Vec<views::Outcome>> {
+    if let Some(worker) = parallel
+        && let Some(i) = channels.iter().position(|c| c.next == window.end && c.id == "police_unified")
+        && channels.iter().any(|c| c.next == window.end && c.id != "police_unified")
+    {
+        return worker.search(channels, i, window, cache, lag_us);
+    }
+    search_local(channels, window, cache)
+}
+
+fn search_local(
+    channels: &mut [Box<Channel>],
+    window: Window<'_>,
+    cache: &mut views::Cache,
+) -> Result<Vec<views::Outcome>> {
+    channels.iter_mut()
+        .filter(|c| c.next == window.end)
+        .map(|c| c.search_window(window, cache))
+        .collect()
 }
 
 #[derive(Default)]
@@ -386,12 +531,29 @@ impl AudioWindow {
         self.end += block.len() as u64;
     }
 }
+#[derive(Default)]
+pub struct QueryStats {
+    pub police_probes: u64,
+    pub rescues: u64,
+    pub skipped: u64,
+}
+
 pub struct Engine {
+    parallel: Option<PoliceWorker>,
     stereo: Option<[AudioWindow; 2]>,
-    channels: Vec<Channel>,
+    // Transfer ownership of a single channel without moving its index and tracker buffers.
+    channels: Vec<Box<Channel>>,
+    scratch: Scratch,
+    spectra: Spectra,
+    mix_block: Vec<f32>,
     window: AudioWindow,
 }
 impl Engine {
+    pub fn set_profile(&mut self, profile: Profile) {
+        for channel in &mut self.channels {
+            channel.profile = profile;
+        }
+    }
     pub fn channel_ids(&self) -> Vec<String> {
         self.channels.iter().map(|c| c.id.clone()).collect()
     }
@@ -438,10 +600,10 @@ impl Engine {
             {
                 continue;
             }
-            channels.push(
+            channels.push(Box::new(
                 Channel::open(root, serde_json::from_value(row)?, music_only)
                     .map_err(|e| format!("{id}: {e}"))?,
-            );
+            ));
         }
         let limit = channels
             .iter()
@@ -449,8 +611,19 @@ impl Engine {
             .max()
             .ok_or("no enabled resources")?;
         let mut engine = Self {
+            parallel: if !music_only && channels.len() > 1
+                && channels.iter().any(|c| c.id == "police_unified")
+                && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
+            {
+                PoliceWorker::start().ok()
+            } else {
+                None
+            },
             stereo: None,
             channels,
+            scratch: Scratch::default(),
+            spectra: Spectra::default(),
+            mix_block: Vec::new(),
             window: AudioWindow {
                 limit,
                 ..Default::default()
@@ -475,8 +648,10 @@ impl Engine {
         self.stereo = None;
         self.window.samples.clear();
         self.window.end = 0;
+        let dispatch_enabled = self.channels.iter().any(|c| c.id == "police_unified");
         for c in &mut self.channels {
             c.tracker.reset();
+            c.tracker.set_dispatch_enabled(dispatch_enabled);
             c.captions.reset();
             c.schedule(0)
         }
@@ -484,13 +659,16 @@ impl Engine {
     /// Feed contiguous mono samples at RATE. Reset after a discontinuity or
     /// failed read so that subsequent windows cannot span missing audio.
     pub fn push(&mut self, audio: &[f32]) -> Result<Vec<Observation>> {
-        self.process(audio, false)
+        self.process(audio, false, 0, &mut QueryStats::default())
     }
     /// Feed complete interleaved left/right frames. Reset before changing format.
     pub fn push_stereo(&mut self, audio: &[f32]) -> Result<Vec<Observation>> {
-        self.process(audio, true)
+        self.push_stereo_live(audio, 0, &mut QueryStats::default())
     }
-    fn process(&mut self, mut audio: &[f32], stereo: bool) -> Result<Vec<Observation>> {
+    pub fn push_stereo_live(&mut self, audio: &[f32], lag_us: u64, stats: &mut QueryStats) -> Result<Vec<Observation>> {
+        self.process(audio, true, lag_us, stats)
+    }
+    fn process(&mut self, mut audio: &[f32], stereo: bool, lag_us: u64, stats: &mut QueryStats) -> Result<Vec<Observation>> {
         if stereo && audio.len() % 2 != 0 {
             return Err("incomplete stereo frame".into());
         }
@@ -513,15 +691,15 @@ impl Engine {
                     })
                 });
                 let frames = &audio[..2 * n];
-                let mut block = Vec::with_capacity(n);
+                let block = &mut self.mix_block;
                 for (i, ch) in channels.iter_mut().enumerate() {
                     block.clear();
                     block.extend(frames.chunks_exact(2).map(|f| f[i]));
-                    ch.append(&block)
+                    ch.append(block)
                 }
                 block.clear();
                 block.extend(frames.chunks_exact(2).map(|f| 0.5 * f[0] + 0.5 * f[1]));
-                self.window.append(&block)
+                self.window.append(block)
             } else {
                 self.window.append(&audio[..n]);
             }
@@ -534,20 +712,19 @@ impl Engine {
                 .stereo
                 .as_mut()
                 .map(|[l, r]| [&*l.samples.make_contiguous(), &*r.samples.make_contiguous()]);
-            let mut shared = views::Cache::default();
+            let mut shared = views::Cache::new(lag_us, stats, &mut self.scratch, &mut self.spectra);
             let mut dispatch = false;
-            for c in self.channels.iter_mut().filter(|c| c.next == next) {
-                let count = (c.cfg.window * RATE as f64).round_ties_even() as usize;
-                let pcm = &samples[samples.len().saturating_sub(count)..];
+            let window = Window { samples, sides, end: next };
+            let outcomes = search_due(&mut self.channels, window, &mut shared, self.parallel.as_mut(), lag_us)?;
+            for (c, outcome) in self.channels.iter_mut().filter(|c| c.next == next).zip(outcomes) {
                 let now = next as f64 / RATE as f64;
-                let parts = sides.map(|s| s.map(|p| &p[p.len() - pcm.len()..]));
                 let views::Outcome {
                     view,
                     stage,
                     num,
                     mut evidence,
                     silent,
-                } = c.search(pcm, parts, now, &mut shared)?;
+                } = outcome;
                 let candidate = evidence.raw.take();
                 let discovery = evidence.discovery.is_some();
                 let line = c.tracker.update(evidence, now, silent, &c.cfg);

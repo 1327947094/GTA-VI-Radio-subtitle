@@ -1,4 +1,4 @@
-//! Three independent layered subtitle windows (talk / music / npc) drawn with
+//! Four independent layered subtitle windows (talk / music / npc / police) drawn with
 //! Direct2D + DirectWrite. Windows are click-through, topmost, no-activate and
 //! absent from the taskbar. Each region has its own logical rectangle, font
 //! size and text colour; the music region renders a scrolling lyrics view.
@@ -13,7 +13,8 @@ use crate::error::{Context, Result};
 use crate::font::load_font_collection;
 use crate::music::{focus_slot, LyricFrame};
 use crate::protocol::{CaptionEvent, MusicCue, MusicState};
-use std::ffi::c_void;
+mod surface;
+use surface::{Surface, SurfaceCache};
 use std::mem::size_of;
 use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -42,9 +43,9 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
     GetMonitorInfoW, HGDIOBJ, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-    ReleaseDC, SelectObject,
+    SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
@@ -281,7 +282,7 @@ pub fn shadow_samples(rc: &RegionConfig) -> Vec<ShadowSample> {
     samples
 }
 
-/// Soft shadow for one card draw: pre-built brush + samples shared by every
+/// Soft shadow for one card draw: cached brush + samples shared by every
 /// text layout of that card (caption label/main/secondary, music lyric lines,
 /// neighbours, placeholder and title).
 struct TextShadow {
@@ -292,17 +293,11 @@ struct TextShadow {
 }
 
 impl TextShadow {
-    fn for_region(rt: &ID2D1DCRenderTarget, rc: &RegionConfig, scale: f32) -> Result<Self> {
+    fn for_region(rt: &Surface, rc: &RegionConfig, scale: f32) -> Self {
         let rgb = shadow_rgb(rc);
         let samples = shadow_samples(rc);
-        let brush = if samples.is_empty() {
-            None
-        } else {
-            Some(unsafe {
-                rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: rgb.0, g: rgb.1, b: rgb.2, a: 1.0 }, None)?
-            })
-        };
-        Ok(Self { rgb, samples, scale, brush })
+        let brush = (!samples.is_empty()).then(|| rt.shadow.clone());
+        Self { rgb, samples, scale, brush }
     }
 
     /// Draw the shadow samples first, then the text itself at `(x, y)`.
@@ -358,11 +353,13 @@ impl TextShadow {
 }
 
 struct RegionWindow {
+    surface: SurfaceCache,
     hwnd: HWND,
     shown: bool,
     last_rect: (i32, i32, i32, i32),
 }
 
+#[derive(Clone)]
 struct BuiltLayout {
     layout: IDWriteTextLayout,
     width: f32,
@@ -617,6 +614,7 @@ pub fn lyric_adaptive_scale(
 pub struct Overlay {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
+    layouts: crate::layout_cache::LayoutCache<BuiltLayout>,
     font_collection: Option<IDWriteFontCollection>,
     font_family: String,
     font_is_bundled: bool,
@@ -668,7 +666,7 @@ impl Overlay {
                     None,
                 )
                 .with_context(|| format!("CreateWindowExW 创建字幕窗口失败（{}）", key.key()))?;
-                windows.push(RegionWindow { hwnd, shown: false, last_rect: (0, 0, 0, 0) });
+                windows.push(RegionWindow { surface: SurfaceCache::default(), hwnd, shown: false, last_rect: (0, 0, 0, 0) });
             }
 
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
@@ -704,6 +702,7 @@ impl Overlay {
             Ok(Self {
                 d2d,
                 dwrite,
+                layouts: Default::default(),
                 font_collection,
                 font_family,
                 font_is_bundled,
@@ -776,6 +775,7 @@ impl Overlay {
                 let _ = ShowWindow(win.hwnd, SW_HIDE);
             }
             win.shown = false;
+            win.surface.clear();
         }
     }
 
@@ -790,7 +790,8 @@ impl Overlay {
         let index = region.index();
         self.prepare_window(index, rect)?;
         let win = &self.windows[index];
-        self.paint_surface(win, alpha, |rt, w, h| self.draw_caption(rt, w, h, content, &rc))
+        let stacked = region == RegionKey::Police && content.main.contains('\n');
+        self.paint_surface(win, alpha, |rt, w, h| self.draw_caption(rt, w, h, content, &rc, stacked))
     }
 
     /// Render the rolling lyrics view into the music region. The queue and
@@ -864,6 +865,10 @@ impl Overlay {
         max_height: f32,
         centered: bool,
     ) -> Result<BuiltLayout> {
+        let style = (size, max_width, max_height, weight.0, centered);
+        if let Some(layout) = self.layouts.get(text, style) {
+            return Ok(layout);
+        }
         unsafe {
             let fmt = self.make_format(
                 size,
@@ -883,109 +888,28 @@ impl Overlay {
             layout.SetTrimming(&trimming, &ellipsis)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
-            Ok(BuiltLayout { layout, width: metrics.width, height: metrics.height.min(max_height) })
+            let built = BuiltLayout { layout, width: metrics.width, height: metrics.height.min(max_height) };
+            self.layouts.insert(text, style, built.clone());
+            Ok(built)
         }
     }
 
-    /// Common Direct2D surface plumbing: create a 32-bit premultiplied DIB,
-    /// bind a DC render target, let the caller draw, then present the bitmap
-    /// through UpdateLayeredWindow with the global fade alpha.
+    pub fn present_fade(&self, region: RegionKey, alpha: f32) -> Option<Result<()>> {
+        let win = &self.windows[region.index()];
+        win.surface.fade((win.last_rect.2, win.last_rect.3), |s| s.present(win, alpha))
+    }
+
     fn paint_surface<F>(&self, win: &RegionWindow, alpha: f32, draw: F) -> Result<()>
     where
-        F: FnOnce(&ID2D1DCRenderTarget, f32, f32) -> Result<()>,
+        F: FnOnce(&Surface, f32, f32) -> Result<()>,
     {
-        let (dst_x, dst_y, width, height) = win.last_rect;
-        let w = width.max(1);
-        let h = height.max(1);
-        let hwnd = win.hwnd;
-        unsafe {
-            let memdc = CreateCompatibleDC(None);
-            if memdc.is_invalid() {
-                return Err(anyhow!("CreateCompatibleDC 失败"));
-            }
-            let mut bmi = BITMAPINFO::default();
-            bmi.bmiHeader = BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            };
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let hbmp = match CreateDIBSection(Some(memdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(b) => b,
-                Err(e) => {
-                    let _ = DeleteDC(memdc);
-                    return Err(anyhow!("CreateDIBSection 失败：{e}"));
-                }
-            };
-            let old = SelectObject(memdc, HGDIOBJ(hbmp.0));
-            let drawn: Result<()> = (|| {
-                let props = D2D1_RENDER_TARGET_PROPERTIES {
-                    r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                    minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-                };
-                let rt: ID2D1DCRenderTarget = self.d2d.CreateDCRenderTarget(&props)?;
-                let bind_rect = RECT { left: 0, top: 0, right: w, bottom: h };
-                rt.BindDC(memdc, &bind_rect)?;
-                let _ = rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                rt.BeginDraw();
-                let transparent = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
-                let _ = rt.Clear(Some(&transparent));
-                draw(&rt, w as f32, h as f32)?;
-                rt.EndDraw(None, None).map_err(|e| anyhow!("Direct2D EndDraw 失败：{e}"))?;
-                Ok(())
-            })();
-            let result = match drawn {
-                Err(err) => Err(err),
-                Ok(()) => {
-                    let screen_dc = GetDC(None);
-                    let dst = POINT { x: dst_x, y: dst_y };
-                    let size = SIZE { cx: w, cy: h };
-                    let src = POINT { x: 0, y: 0 };
-                    let blend = BLENDFUNCTION {
-                        BlendOp: AC_SRC_OVER as u8,
-                        BlendFlags: 0,
-                        SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-                        AlphaFormat: AC_SRC_ALPHA as u8,
-                    };
-                    let update = UpdateLayeredWindow(
-                        hwnd,
-                        Some(screen_dc),
-                        Some(&dst),
-                        Some(&size),
-                        Some(memdc),
-                        Some(&src),
-                        COLORREF(0),
-                        Some(&blend),
-                        ULW_ALPHA,
-                    );
-                    let _ = ReleaseDC(None, screen_dc);
-                    match update {
-                        Ok(()) => Ok(()),
-                        Err(e) => Err(anyhow!("UpdateLayeredWindow 失败：{e}")),
-                    }
-                }
-            };
-            let _ = SelectObject(memdc, old);
-            let _ = DeleteObject(HGDIOBJ(hbmp.0));
-            let _ = DeleteDC(memdc);
-            result
-        }
+        let (_, _, width, height) = win.last_rect;
+        win.surface.paint(&self.d2d, (width.max(1), height.max(1)), draw, |s| s.present(win, alpha))
     }
 
     fn draw_card_background(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &Surface,
         w: f32,
         h: f32,
         scale: f32,
@@ -1000,27 +924,28 @@ impl Overlay {
         };
         // Region style: background_color + background_opacity (was a fixed
         // near-black 0.76 before 0.3.0). The faint white border is unchanged.
-        let bg = rt.CreateSolidColorBrush(&card_background_color(rc), None)?;
-        rt.FillRoundedRectangle(&card, &bg);
-        let border = rt.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 }, None)?;
-        rt.DrawRoundedRectangle(&card, &border, 1.0 * scale, None);
+        let bg = rt.ink(card_background_color(rc));
+        rt.FillRoundedRectangle(&card, bg);
+        let border = rt.ink(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 });
+        rt.DrawRoundedRectangle(&card, border, 1.0 * scale, None);
         Ok(())
         }
     }
 
     fn draw_caption(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &Surface,
         w: f32,
         h: f32,
         content: &CaptionContent,
         rc: &RegionConfig,
+        stacked: bool,
     ) -> Result<()> {
         unsafe {
         let scale = self.dpi_scale;
         let rgb = region_rgb(rc);
         self.draw_card_background(rt, w, h, scale, rc)?;
-        let shadow = TextShadow::for_region(rt, rc, scale)?;
+        let shadow = TextShadow::for_region(rt, rc, scale);
 
         let pad_x = (30.0 * scale).min(w * 0.10).max(4.0);
         let pad_y = (17.0 * scale).min(h * 0.09).max(3.0);
@@ -1044,10 +969,10 @@ impl Overlay {
                 radiusX: pill_h / 2.0,
                 radiusY: pill_h / 2.0,
             };
-            let pill_brush = rt.CreateSolidColorBrush(&color(rgb, 0.17), None)?;
-            rt.FillRoundedRectangle(&pill, &pill_brush);
-            let accent_brush = rt.CreateSolidColorBrush(&color(rgb, 1.0), None)?;
-            shadow.draw(rt, &label_layout.layout, pad_x + 9.0 * scale, pad_y + 1.0 * scale, &accent_brush);
+            let pill_brush = rt.ink(color(rgb, 0.17));
+            rt.FillRoundedRectangle(&pill, pill_brush);
+            let accent_brush = rt.ink(color(rgb, 1.0));
+            shadow.draw(rt, &label_layout.layout, pad_x + 9.0 * scale, pad_y + 1.0 * scale, accent_brush);
             width
         };
         let _ = pill_w;
@@ -1073,7 +998,7 @@ impl Overlay {
                 main_size,
                 DWRITE_FONT_WEIGHT_BOLD,
                 text_w,
-                main_line_h * main_lines as f32 + 2.0,
+                if stacked { h + main_line_h } else { main_line_h * main_lines as f32 + 2.0 },
                 true,
             )?;
             secondary_layout = if allow_sec {
@@ -1083,7 +1008,7 @@ impl Overlay {
                         sec_size,
                         DWRITE_FONT_WEIGHT_NORMAL,
                         text_w,
-                        sec_line_h * sec_lines as f32 + 2.0,
+                        if stacked { h + sec_line_h } else { sec_line_h * sec_lines as f32 + 2.0 },
                         true,
                     )?),
                     None => None,
@@ -1098,6 +1023,12 @@ impl Overlay {
                 + gap_label
                 + main_h
                 + sec_h.map_or(0.0, |sh| gap_text + sh);
+            if stacked {
+                if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
+                    break;
+                }
+                continue;
+            }
             if needed <= h || fit <= 0.56 {
                 break;
             }
@@ -1120,13 +1051,13 @@ impl Overlay {
         }
 
         let main_h = main_layout.height;
-        let main_brush = rt.CreateSolidColorBrush(&color(rgb, 0.98), None)?;
-        let sec_brush = rt.CreateSolidColorBrush(&color(rgb, 0.80), None)?;
+        let main_brush = rt.ink(color(rgb, 0.98));
         let text_y = pad_y + pill_h + gap_label;
-        shadow.draw(rt, &main_layout.layout, pad_x, text_y, &main_brush);
+        shadow.draw(rt, &main_layout.layout, pad_x, text_y, main_brush);
         if let Some(sec) = &secondary_layout {
             let sec_y = text_y + main_h + gap_text;
-            shadow.draw(rt, &sec.layout, pad_x, sec_y, &sec_brush);
+            let sec_brush = rt.ink(color(rgb, 0.80));
+            shadow.draw(rt, &sec.layout, pad_x, sec_y, sec_brush);
         }
         Ok(())
         }
@@ -1189,12 +1120,13 @@ impl Overlay {
     #[allow(clippy::too_many_arguments)]
     fn draw_lyric_block(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &Surface,
         shadow: &TextShadow,
         rgb: (f32, f32, f32),
         pad_x: f32,
         text_w: f32,
         block: &LyricBlock,
+        highlight: Option<crate::music::Highlight>,
         rect: LyricBox,
         emphasis: f32,
         exit_fade: f32,
@@ -1218,7 +1150,9 @@ impl Overlay {
         let content_top = rect.center_y() - content_h / 2.0;
         let col_cx = pad_x + text_w / 2.0;
         unsafe {
-            let main_brush = rt.CreateSolidColorBrush(&color(rgb, lyric_main_alpha(e) * fade), None)?;
+            let main = highlight.and_then(|h| h.main);
+            let opacity = lyric_main_alpha(e) * fade;
+            let main_brush = rt.ink(color(rgb, opacity * if main.is_some() { 0.65 } else { 1. }));
             let main_tx = col_cx - s * col_cx;
             rt.SetTransform(&Matrix3x2 {
                 M11: s,
@@ -1228,11 +1162,15 @@ impl Overlay {
                 M31: main_tx,
                 M32: content_top,
             });
-            shadow.draw_with_opacity(rt, &block.main.layout, pad_x, 0.0, &main_brush, fade);
+            shadow.draw_with_opacity(rt, &block.main.layout, pad_x, 0.0, main_brush, fade);
+            if let Some(cursor) = main {
+                rt.highlight(&block.main.layout, pad_x, text_w, cursor, opacity);
+            }
             if let Some((sec, sec_scale, _, gap)) = sec_state {
                 let sec_alpha = FOCUS_SECONDARY_ALPHA * e * fade;
                 if sec_alpha > 0.001 {
-                    let sec_brush = rt.CreateSolidColorBrush(&color(rgb, sec_alpha), None)?;
+                    let secondary = highlight.and_then(|h| h.secondary);
+                    let sec_brush = rt.ink(color(rgb, sec_alpha * if secondary.is_some() { 0.6 } else { 1. }));
                     let sec_tx = col_cx - sec_scale * col_cx;
                     rt.SetTransform(&Matrix3x2 {
                         M11: sec_scale,
@@ -1242,7 +1180,10 @@ impl Overlay {
                         M31: sec_tx,
                         M32: content_top + main_h + gap,
                     });
-                    shadow.draw_with_opacity(rt, &sec.layout, pad_x, 0.0, &sec_brush, fade);
+                    shadow.draw_with_opacity(rt, &sec.layout, pad_x, 0.0, sec_brush, fade);
+                    if let Some(cursor) = secondary {
+                        rt.highlight(&sec.layout, pad_x, text_w, cursor, sec_alpha);
+                    }
                 }
             }
             // Never leak a row transform into later cards or clips.
@@ -1261,7 +1202,7 @@ impl Overlay {
     #[allow(clippy::too_many_arguments)]
     fn draw_music(
         &self,
-        rt: &ID2D1DCRenderTarget,
+        rt: &Surface,
         w: f32,
         h: f32,
         music: &MusicState,
@@ -1273,7 +1214,7 @@ impl Overlay {
         let scale = self.dpi_scale;
         let rgb = region_rgb(rc);
         self.draw_card_background(rt, w, h, scale, rc)?;
-        let shadow = TextShadow::for_region(rt, rc, scale)?;
+        let shadow = TextShadow::for_region(rt, rc, scale);
 
         let pad_x = (30.0 * scale).min(w * 0.08).max(6.0);
         let pad_y = (17.0 * scale).min(h * 0.08).max(4.0);
@@ -1288,10 +1229,10 @@ impl Overlay {
             radiusX: pill_h / 2.0,
             radiusY: pill_h / 2.0,
         };
-        let pill_brush = rt.CreateSolidColorBrush(&color(rgb, 0.17), None)?;
-        rt.FillRoundedRectangle(&pill, &pill_brush);
-        let accent_brush = rt.CreateSolidColorBrush(&color(rgb, 1.0), None)?;
-        shadow.draw(rt, &label_layout.layout, pad_x + 9.0 * scale, pad_y + 1.0 * scale, &accent_brush);
+        let pill_brush = rt.ink(color(rgb, 0.17));
+        rt.FillRoundedRectangle(&pill, pill_brush);
+        let accent_brush = rt.ink(color(rgb, 1.0));
+        shadow.draw(rt, &label_layout.layout, pad_x + 9.0 * scale, pad_y + 1.0 * scale, accent_brush);
 
         // Minor title · artist line beside the pill.
         let title = match (music.title.trim(), music.artist.trim()) {
@@ -1304,8 +1245,8 @@ impl Overlay {
             let title_x = pad_x + pill_w + 10.0 * scale;
             let title_w = (w - pad_x - title_x).max(10.0);
             let title_layout = self.build_layout(&title, label_size, DWRITE_FONT_WEIGHT_NORMAL, title_w, label_line + 2.0, false)?;
-            let title_brush = rt.CreateSolidColorBrush(&color(rgb, 0.62), None)?;
-            shadow.draw(rt, &title_layout.layout, title_x, pad_y + 1.0 * scale, &title_brush);
+            let title_brush = rt.ink(color(rgb, 0.62));
+            shadow.draw(rt, &title_layout.layout, title_x, pad_y + 1.0 * scale, title_brush);
         }
 
         let main_fs = rc.font_size * scale;
@@ -1320,9 +1261,9 @@ impl Overlay {
         if let Some(message) = music_placeholder(music, mode) {
             let size = (main_fs * 0.82).max(12.0);
             let layout = self.build_layout(message, size, DWRITE_FONT_WEIGHT_NORMAL, text_w, size * 1.34 * 1.3, true)?;
-            let brush = rt.CreateSolidColorBrush(&color(rgb, 0.52), None)?;
+            let brush = rt.ink(color(rgb, 0.52));
             let y = lyrics_center - layout.height / 2.0;
-            shadow.draw(rt, &layout.layout, pad_x, y, &brush);
+            shadow.draw(rt, &layout.layout, pad_x, y, brush);
             return Ok(());
         }
 
@@ -1456,6 +1397,7 @@ impl Overlay {
                 pad_x,
                 text_w,
                 block,
+                frame.highlight_for(slot),
                 rect,
                 emphasis,
                 exit_fade,
@@ -1520,11 +1462,57 @@ mod tests {
             instrumental,
             audio_id: "id".into(),
             current_index: -1,
-            cues,
+            cues: cues.into(),
             position_seconds: 0.0,
+            stopped: false,
             playout_us: 0,
             valid_until_us: 0,
         }
+    }
+
+    #[test]
+    #[ignore = "requires a Windows desktop for hidden layered windows"]
+    fn hidden_layered_surface_redraw_and_fade() -> Result<()> {
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindowVisible};
+        let font = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSansSC-VF.ttf");
+        let mut overlay = Overlay::create(&font)?;
+        let mut cfg = Config::default();
+        let content = CaptionContent {
+            label: "警察", main: "第一句\n第二句".into(), secondary: Some("Dispatch".into()),
+        };
+        let slots = (0..4).map(|i| Some(cue(i, "Original", "滚动歌词"))).collect::<Vec<_>>();
+        let music = snapshot(false, slots.iter().flatten().cloned().collect());
+        for scale in [1., 1.5] {
+            overlay.dpi_scale = scale;
+            for key in [RegionKey::Police, RegionKey::Music] {
+                let idx = key.index();
+                overlay.windows[idx].last_rect = (0, 0, (640. * scale) as i32, (220. * scale) as i32);
+                for progress in [0., 0.5, 1.] {
+                    let win = &overlay.windows[idx];
+                    let rc = cfg.region(key);
+                    overlay.paint_surface(win, 1., |s, w, h| {
+                        if key == RegionKey::Music {
+                            let cursor = crate::music::Cursor { start: 2, end: 3, fraction: progress };
+                            let highlight = (progress > 0.).then_some(crate::music::Highlight {
+                                index: 2, main: Some(cursor), secondary: Some(cursor),
+                            });
+                            let frame = LyricFrame { slots: &slots, progress, rolling: true, highlight };
+                            overlay.draw_music(s, w, h, &music, &frame, cfg.mode, rc)
+                        } else {
+                            overlay.draw_caption(s, w, h, &content, rc, true)
+                        }
+                    })?;
+                    overlay.present_fade(key, 0.5).expect("cached frame")?;
+                    assert!(!unsafe { IsWindowVisible(win.hwnd) }.as_bool());
+                    cfg.regions.music.shadow_enabled = false;
+                    cfg.regions.police.font_size += 1.;
+                }
+            }
+        }
+        for win in &overlay.windows {
+            unsafe { DestroyWindow(win.hwnd)?; }
+        }
+        Ok(())
     }
 
     #[test]

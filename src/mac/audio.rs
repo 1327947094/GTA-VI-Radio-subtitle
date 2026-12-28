@@ -18,7 +18,7 @@
 //! - `playout_us` 是该包首帧的采集时刻；优先用宿主时间，缺失时回退到上一包末尾，
 //!   再没有就用 `now - duration`；
 //! - 与上一包不连续 / 相对当前时钟跳变超过 ±500ms / 宿主时间回退，都会把 `epoch` +1；
-//! - 队列满（worker 背压）丢弃该块并切换 `epoch`；接收端消失则停止上报。
+//! - 队列满时累计丢失帧数，由下一包交给识别线程处理。接收端消失则停止上报。
 
 use crate::error::Result;
 use crate::protocol::AudioFormat;
@@ -54,6 +54,7 @@ pub struct DeviceInfo {
 
 #[derive(Clone, Debug)]
 pub struct AudioPacket {
+    pub dropped_frames: u64,
     pub epoch: u64,
     pub playout_us: i64,
     pub format: AudioFormat,
@@ -555,6 +556,7 @@ struct CallbackCtx {
     chunk_samples: usize,
     audio_tx: SyncSender<AudioPacket>,
     epoch: AtomicU64,
+    dropped_frames: AtomicU64,
     last_end_us: AtomicI64,
     last_qpc_us: AtomicI64,
     fault: AtomicBool,
@@ -571,6 +573,7 @@ impl CallbackCtx {
             chunk_samples: chunk_frames * channels,
             audio_tx: audio_tx.clone(),
             epoch: AtomicU64::new(1),
+            dropped_frames: AtomicU64::new(0),
             last_end_us: AtomicI64::new(0),
             last_qpc_us: AtomicI64::new(0),
             fault: AtomicBool::new(false),
@@ -698,6 +701,7 @@ impl CallbackCtx {
         let mut epoch = self.epoch.load(Ordering::Relaxed).max(1);
         if discontinuity || clock_jump || regression {
             epoch = next_epoch(epoch);
+            self.dropped_frames.store(0, Ordering::Relaxed);
         }
         self.epoch.store(epoch, Ordering::Relaxed);
 
@@ -713,6 +717,7 @@ impl CallbackCtx {
             }
             let chunk_dur_us = (chunk_frames as i64).saturating_mul(1_000_000) / rate;
             let packet = AudioPacket {
+                dropped_frames: self.dropped_frames.load(Ordering::Relaxed),
                 epoch,
                 playout_us: chunk_base_us,
                 format: self.format,
@@ -720,6 +725,7 @@ impl CallbackCtx {
             };
             match self.audio_tx.try_send(packet) {
                 Ok(()) => {
+                    self.dropped_frames.store(0, Ordering::Relaxed);
                     self.last_end_us
                         .store(chunk_base_us.saturating_add(chunk_dur_us), Ordering::Relaxed);
                     if ts_valid {
@@ -728,12 +734,14 @@ impl CallbackCtx {
                         self.last_qpc_us.store(group_start_us, Ordering::Relaxed);
                     }
                 }
-                Err(TrySendError::Full(_)) => {
-                    // 有界队列已满：worker 暂时处理不过来，丢弃该块；后续块使用新 epoch。
-                    epoch = next_epoch(epoch);
-                    self.epoch.store(epoch, Ordering::Relaxed);
-                    self.last_end_us.store(0, Ordering::Relaxed);
-                    self.last_qpc_us.store(0, Ordering::Relaxed);
+                Err(TrySendError::Full(packet)) => {
+                    self.dropped_frames.store(
+                        packet.dropped_frames.saturating_add(chunk_frames as u64), Ordering::Relaxed,
+                    );
+                    self.last_end_us.store(chunk_base_us.saturating_add(chunk_dur_us), Ordering::Relaxed);
+                    if ts_valid {
+                        self.last_qpc_us.store(group_start_us, Ordering::Relaxed);
+                    }
                     group_start_us = chunk_base_us.saturating_add(chunk_dur_us);
                 }
                 Err(TrySendError::Disconnected(_)) => {

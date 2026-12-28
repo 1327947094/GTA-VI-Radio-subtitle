@@ -24,7 +24,7 @@ use objc2_core_graphics::{
 use objc2_core_text::{kCTFontAttributeName, CTFont, CTLine, CTLineTruncationType, CTTypesetter};
 
 use super::overlay_layout::Rgba;
-use crate::font::{FontBook, Weight};
+use crate::font::Weight;
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> CGRect {
     CGRect::new(CGPoint::new(x as CGFloat, y as CGFloat), CGSize::new(w as CGFloat, h as CGFloat))
@@ -162,6 +162,43 @@ impl Canvas {
 
     /// 绘制一个文本布局块：`(x, y)` 是布局框左上角（顶左坐标），
     /// `rgb` 为文字颜色，`alpha` 为文字自身的不透明度（未乘整窗淡入系数）。
+    pub fn highlight(&self, layout: &TextLayout, x: f32, cursor: crate::music::Cursor, alpha: f32) {
+        use objc2_core_graphics::{CGGradient, CGGradientDrawingOptions, CGTextDrawingMode};
+        let Some(space) = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })) else { return };
+        let opacity = (alpha * self.alpha).clamp(0., 1.) as CGFloat;
+        let colors = [1., 209./255., 102./255., opacity, 1., 209./255., 102./255., 0.];
+        let Some(gradient) = (unsafe {
+            CGGradient::with_color_components(Some(&space), colors.as_ptr(), ptr::null(), 2)
+        }) else { return };
+        let ctx = Some(&*self.ctx);
+        self.save();
+        CGContext::set_text_matrix(ctx, CGAffineTransform { a: 1., b: 0., c: 0., d: -1., tx: 0., ty: 0. });
+        CGContext::set_rgb_fill_color(ctx, 1., 209./255., 102./255., opacity);
+        for (i, row) in layout.lines.iter().enumerate() {
+            let range = unsafe { row.line.string_range() };
+            let start = cursor.start as isize;
+            if start < range.location { break; }
+            let base = (x + row.x) as CGFloat;
+            let y = (layout.baseline + i as f32 * layout.line_height) as CGFloat;
+            CGContext::set_text_position(ctx, base, y);
+            if start >= range.location + range.length {
+                unsafe { row.line.draw(&self.ctx) };
+                continue;
+            }
+            let offset = |idx| unsafe { row.line.offset_for_string_index(idx, ptr::null_mut()) };
+            let a = offset(start);
+            let b = offset(cursor.end as isize);
+            let edge = base + a + (b - a) * cursor.fraction as CGFloat;
+            let radius = layout.line_height as CGFloat * 0.21 * if b < a { -1. } else { 1. };
+            CGContext::set_text_drawing_mode(ctx, CGTextDrawingMode::Clip);
+            unsafe { row.line.draw(&self.ctx) };
+            CGContext::draw_linear_gradient(ctx, Some(&gradient), CGPoint::new(edge - radius, y),
+                CGPoint::new(edge + radius, y), CGGradientDrawingOptions::DrawsBeforeStartLocation);
+            break;
+        }
+        self.restore();
+    }
+
     pub fn draw_layout(&self, layout: &TextLayout, x: f32, y: f32, rgb: (f32, f32, f32), alpha: f32) {
         let alpha = (if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 0.0 }) * self.alpha;
         if alpha <= 0.0 || layout.lines.is_empty() {
@@ -189,6 +226,7 @@ impl Canvas {
 }
 
 /// 文本布局中的一行，已按对齐方式算好列内横向偏移。
+#[derive(Clone)]
 pub struct TextLine {
     line: CFRetained<CTLine>,
     /// 该行排版宽度（逻辑点）。
@@ -198,6 +236,7 @@ pub struct TextLine {
 }
 
 /// 一个已排好的多行文本块。
+#[derive(Clone)]
 pub struct TextLayout {
     lines: Vec<TextLine>,
     /// 最宽一行的宽度（对应 DirectWrite `metrics.width`，标签/标题胶囊用它）。
@@ -248,7 +287,7 @@ impl TextLayout {
     /// 空文本返回 0 行、宽 0、高 0 的布局；不会返回 `None`（除非 CoreText 创建
     /// 属性字符串失败）。
     pub fn build(
-        fonts: &FontBook,
+        fonts: &super::OverlayFonts,
         text: &str,
         size: f32,
         weight: Weight,
@@ -267,7 +306,11 @@ impl TextLayout {
         let max_height = if max_height.is_finite() { max_height.max(line_height) } else { line_height };
         let max_lines = (((max_height + 0.01) / line_height).floor() as usize).max(1);
 
-        let font = fonts.font(size, weight);
+        let style = (size, column_width, max_height, weight as i32, centered);
+        if let Some(layout) = fonts.layouts.get(text, style) {
+            return Some(layout);
+        }
+        let font = fonts.book.font(size, weight);
         let attr_text = attributed(text, &font)?;
         let ellipsis_attr = attributed("\u{2026}", &font)?;
         let ellipsis_line = unsafe { CTLine::with_attributed_string(&ellipsis_attr) };
@@ -326,7 +369,9 @@ impl TextLayout {
             }
         }
         let height = lines.len() as f32 * line_height;
-        Some(Self { lines, width, height, line_height, baseline })
+        let layout = Self { lines, width, height, line_height, baseline };
+        fonts.layouts.insert(text, style, layout.clone());
+        Some(layout)
     }
 
     /// 最宽一行的宽度。

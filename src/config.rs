@@ -165,6 +165,7 @@ pub struct RegionConfig {
     /// Visible lyric entries for the music region (`1..=7`, default 3).
     /// The other regions ignore this value.
     pub lyric_lines: u32,
+    pub estimated_highlight: bool,
 }
 
 impl RegionConfig {
@@ -187,6 +188,7 @@ impl RegionConfig {
             shadow_offset_x: DEFAULT_SHADOW_OFFSET_X,
             shadow_offset_y: DEFAULT_SHADOW_OFFSET_Y,
             lyric_lines: DEFAULT_LYRIC_LINES,
+            estimated_highlight: false,
         }
     }
 
@@ -368,6 +370,8 @@ struct RawRegion {
     shadow_offset_y: Option<f32>,
     #[serde(default)]
     lyric_lines: Option<u32>,
+    #[serde(default)]
+    estimated_highlight: Option<bool>,
 }
 
 impl RawRegion {
@@ -389,6 +393,7 @@ impl RawRegion {
             shadow_offset_x: self.shadow_offset_x.unwrap_or(defaults.shadow_offset_x),
             shadow_offset_y: self.shadow_offset_y.unwrap_or(defaults.shadow_offset_y),
             lyric_lines: self.lyric_lines.unwrap_or(defaults.lyric_lines),
+            estimated_highlight: self.estimated_highlight.unwrap_or(false),
         }
     }
 }
@@ -449,8 +454,16 @@ impl RecognitionPreset {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Hash)]
+#[serde(default)]
+pub struct PerformanceSettings {
+    pub profile: veyra_dsp::native::Profile,
+    pub monitor: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Config {
+    pub performance: PerformanceSettings,
     /// Overall card/text opacity from 0.20 to 1.0 (0.3.0 editor contract).
     pub opacity: f32,
     pub mode: CaptionMode,
@@ -477,6 +490,7 @@ impl Default for Config {
             visible: true,
             regions: RegionsConfig::default(),
             resource_dir: String::new(),
+            performance: PerformanceSettings::default(),
             enabled_kinds: DEFAULT_ENABLED_KINDS.iter().map(|kind| (*kind).to_string()).collect(),
         }
     }
@@ -520,6 +534,9 @@ pub fn validate_wire(value: &serde_json::Value) -> std::result::Result<(), Strin
         if !v.is_string() {
             return Err("resource_dir 必须是字符串".into());
         }
+    }
+    if obj.get("performance").is_some_and(|v| !v.is_object()) {
+        return Err("performance 必须是对象".into());
     }
     if let Some(v) = obj.get("enabled_kinds") {
         let Some(items) = v.as_array() else {
@@ -581,6 +598,9 @@ pub fn validate_wire(value: &serde_json::Value) -> std::result::Result<(), Strin
                     return Err(format!("regions.{key}.linger_ms 必须是非负整数"));
                 }
             }
+            if rmap.get("estimated_highlight").is_some_and(|v| !v.is_boolean()) {
+                return Err(format!("regions.{key}.estimated_highlight 必须是布尔值"));
+            }
             if let Some(v) = rmap.get("lyric_lines") {
                 if v.as_u64().is_none_or(|value| value > u64::from(u32::MAX)) {
                     return Err(format!("regions.{key}.lyric_lines 必须是非负整数"));
@@ -601,6 +621,8 @@ impl<'de> Deserialize<'de> for Config {
         #[derive(Deserialize)]
         struct Fields {
             #[serde(default)]
+            performance: PerformanceSettings,
+            #[serde(default)]
             opacity: Option<f32>,
             #[serde(default)]
             mode: Option<CaptionMode>,
@@ -618,6 +640,7 @@ impl<'de> Deserialize<'de> for Config {
         let fields: Fields = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
         let defaults = Config::default();
         Ok(Config {
+            performance: fields.performance,
             opacity: fields.opacity.unwrap_or(defaults.opacity),
             mode: fields.mode.unwrap_or(defaults.mode),
             delay_ms: fields.delay_ms.unwrap_or(defaults.delay_ms),
@@ -1014,6 +1037,19 @@ mod tests {
     }
 
     #[test]
+    fn performance_defaults_and_roundtrip() {
+        let mut cfg: Config = serde_json::from_str("{}").unwrap();
+        assert!(!cfg.performance.monitor);
+        assert_eq!(cfg.performance.profile, veyra_dsp::native::Profile::Balanced);
+        cfg.performance.monitor = true;
+        cfg.performance.profile = veyra_dsp::native::Profile::Adaptive;
+        let saved = serde_json::to_string(&cfg).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&saved).unwrap(), cfg);
+        assert!(serde_json::from_str::<Config>(r#"{"performance":{"profile":"bad"}}"#).is_err());
+        assert!(serde_json::from_str::<Config>(r#"{"performance":[]}"#).is_err());
+    }
+
+    #[test]
     fn extreme_finite_values_clamp_to_bounds() {
         let mut cfg = Config {
             opacity: 9.0,
@@ -1023,6 +1059,7 @@ mod tests {
             regions: RegionsConfig::default(),
             resource_dir: "  ".into(),
             enabled_kinds: Vec::new(),
+            performance: PerformanceSettings::default(),
         };
         cfg.regions.talk.x = -10.0;
         cfg.regions.talk.y = 99_999.0;

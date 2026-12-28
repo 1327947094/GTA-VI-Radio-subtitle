@@ -164,6 +164,14 @@ impl Query<'_> {
         }
         let mut e = Evidence::default();
         let second = ranked.get(1).map_or(0, |r| r.0);
+        if expected.is_none()
+            && let Some((votes, _, m)) = ranked.first()
+            && *votes < c.min_votes
+            && *votes >= c.track_votes.max(c.min_votes.saturating_sub(2))
+            && *votes as f64 >= c.margin * second.max(1) as f64
+        {
+            e.near_hit = Some((m.candidate.track, m.candidate.position));
+        }
         if let Some((votes, _, m)) = ranked.first_mut()
             && *votes >= c.min_votes
         {

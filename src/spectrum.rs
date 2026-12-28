@@ -193,6 +193,113 @@ pub unsafe extern "C" fn gs_peak_prune(
     0
 }
 
+// The recognizer keeps at most five peaks per frame, with 256 bins or fewer.
+// Store them in forward strength order until the reverse pass is complete.
+#[derive(Clone, Copy, Default)]
+struct Peaks {
+    bins: [u8; 5],
+    len: u8,
+}
+
+impl Peaks {
+    fn remove(&mut self, f: u8) {
+        let n = self.len as usize;
+        if let Some(i) = self.bins[..n].iter().position(|&bin| bin == f) {
+            self.bins.copy_within(i + 1..n, i);
+            self.len -= 1;
+        }
+    }
+}
+
+fn sparse_mask(
+    s: &[f64],
+    g: &[f64],
+    threshold: &mut [f64],
+    decay: f64,
+    peaks: &mut [Peaks],
+    reverse: bool,
+) {
+    let rows = threshold.len();
+    let cols = peaks.len();
+    let mut candidates = [0u8; 256];
+    for step in 0..cols {
+        let col = if reverse { cols - 1 - step } else { step };
+        if !reverse {
+            let mut n = 0;
+            for (f, &t) in threshold.iter().enumerate() {
+                let i = f * cols + col;
+                if s[i] > t && (f == 0 || s[i] >= s[i - cols])
+                    && (f + 1 == rows || s[i] > s[i + cols])
+                {
+                    candidates[n] = f as u8;
+                    n += 1;
+                }
+            }
+            candidates[..n].sort_unstable_by(|&a, &b| {
+                let (left, right) = (s[b as usize * cols + col], s[a as usize * cols + col]);
+                if left == right { b.cmp(&a) } else { left.total_cmp(&right) }
+            });
+            let keep = n.min(5);
+            peaks[col].bins[..keep].copy_from_slice(&candidates[..keep]);
+            peaks[col].len = keep as u8;
+        }
+        // A reverse pass can only suppress the current or following frame,
+        // so each incoming frame still has its original sorted candidates.
+        let frame = peaks[col];
+        for &bin in &frame.bins[..frame.len as usize] {
+            let f = bin as usize;
+            let value = s[f * cols + col];
+            if reverse && value < threshold[f] {
+                peaks[col].remove(bin);
+                continue;
+            }
+            for (v, &factor) in threshold.iter_mut().zip(&g[rows - f..]) {
+                *v = v.max(value * factor);
+            }
+            if reverse && col + 1 < cols {
+                peaks[col + 1].remove(bin);
+            }
+        }
+        for v in threshold.iter_mut() {
+            *v *= decay;
+        }
+    }
+}
+
+#[test]
+fn sparse_mask_matches_dense_with_ties_and_boundary_bins() {
+    for (rows, cols) in [(1usize, 1usize), (6, 8), (23, 57), (256, 103)] {
+        let mut x = 17u32;
+        let mut s: Vec<_> = (0..rows * cols).map(|_| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((x >> 27) as f64 - 10.) / 4.
+        }).collect();
+        s[rows * cols - 1] = 20.;
+        let g: Vec<_> = (0..=2 * rows)
+            .map(|i| (-0.04 * (i.abs_diff(rows) as f64).powi(2)).exp())
+            .collect();
+        let mut dense = vec![0.; s.len()];
+        let mut sparse = vec![Peaks::default(); cols];
+        for reverse in [false, true] {
+            let mut initial = vec![if reverse { 0.75 } else { 0. }; rows];
+            let status = unsafe {
+                gs_peak_prune(
+                    rows as u32, cols as u32, s.as_ptr(), initial.as_ptr(), g.as_ptr(),
+                    0.94, 5, reverse as u32, dense.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            sparse_mask(&s, &g, &mut initial, 0.94, &mut sparse, reverse);
+            for (t, frame) in sparse.iter().enumerate() {
+                let bins = &frame.bins[..frame.len as usize];
+                for f in 0..rows {
+                    assert_eq!(bins.contains(&(f as u8)), dense[f * cols + t] != 0.);
+                }
+            }
+        }
+    }
+}
+
 /// Compute both masking envelopes and emit time-major peak coordinates.
 /// # Safety
 /// Input and basis contain rows*cols and 2*rows+1 aligned doubles.
@@ -222,7 +329,8 @@ pub unsafe extern "C" fn veyra_peak_points_v1(
     }
     let s = unsafe { slice::from_raw_parts(input, len) };
     let g = unsafe { slice::from_raw_parts(basis, 2 * r + 1) };
-    let mut peaks = vec![0.; len];
+    let mut sparse = if quota == 5 { vec![Peaks::default(); c] } else { Vec::new() };
+    let mut peaks = if sparse.is_empty() { vec![0.; len] } else { Vec::new() };
     let mut values = vec![0.; r];
     let mut initial = vec![0_f64; r];
     for reverse in 0..=1 {
@@ -244,7 +352,9 @@ pub unsafe extern "C" fn veyra_peak_points_v1(
                 }
             }
         }
-        if unsafe {
+        if !sparse.is_empty() {
+            sparse_mask(s, g, &mut initial, decay, &mut sparse, reverse != 0);
+        } else if unsafe {
             gs_peak_prune(
                 rows,
                 cols,
@@ -263,6 +373,21 @@ pub unsafe extern "C" fn veyra_peak_points_v1(
     }
     let out = unsafe { slice::from_raw_parts_mut(output, capacity * 2) };
     let mut n = 0;
+    if !sparse.is_empty() {
+        for (t, frame) in sparse.iter_mut().enumerate() {
+            let bins = &mut frame.bins[..frame.len as usize];
+            bins.sort_unstable();
+            for &f in bins.iter() {
+                if n == capacity {
+                    return -1;
+                }
+                out[2 * n] = t as i64;
+                out[2 * n + 1] = f as i64;
+                n += 1;
+            }
+        }
+        return n as i64;
+    }
     for t in 0..c {
         for f in 0..r {
             if peaks[f * c + t] != 0. {

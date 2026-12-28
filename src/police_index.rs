@@ -18,6 +18,27 @@ pub struct Reader {
     words: usize,
     support: Vec<u8>,
     rows: Vec<u32>,
+    ends: Vec<i64>,
+    times: Vec<i64>,
+}
+
+#[test]
+fn police_gather_skips_large_and_omitted_runs_and_resets() {
+    // Supply the only eligible posting from the reader's in-memory cache.
+    let mut reader = Reader::new(File::open("Cargo.toml").unwrap(), 0, 9);
+    reader.runs.insert((6, 3), Box::new([128, 129, 130]));
+    let offsets = [0u32, 6, 6, 9];
+    let lookup = |h: usize| Ok((offsets[h] as u64, (offsets[h + 1] - offsets[h]) as usize));
+    let mut sizes = [99; 3];
+    reader.gather(lookup, &[[0, 1], [1, 2], [2, 3]], 3, 6, 3, &mut sizes).unwrap();
+    assert_eq!(sizes, [0, 0, 3]);
+    assert_eq!(reader.ends, [0, 0, 3]);
+    assert_eq!(reader.times, [1, 2, 3]);
+    assert_eq!(reader.rows, [128, 129, 130]);
+    reader.gather(lookup, &[[1, 7]], 3, 6, 3, &mut sizes[..1]).unwrap();
+    assert_eq!(reader.ends, [0]);
+    assert_eq!(reader.times, [7]);
+    assert!(reader.rows.is_empty());
 }
 
 impl Reader {
@@ -31,6 +52,8 @@ impl Reader {
             words: 0,
             support: Vec::new(),
             rows: Vec::new(),
+            ends: Vec::new(),
+            times: Vec::new(),
         }
     }
 
@@ -73,36 +96,33 @@ impl Reader {
         Ok(())
     }
 
-    fn gather(
+    pub(crate) fn gather(
         &mut self,
-        counts: &[u32],
-        offsets: &[u64],
+        mut lookup: impl FnMut(usize) -> Result<(u64, usize), i32>,
         pairs: &[[u32; 2]],
         cap: usize,
         bits: u32,
         minimum: usize,
         sizes: &mut [u32],
-    ) -> Result<(Vec<i64>, Vec<i64>), i32> {
+    ) -> Result<(), i32> {
         self.rows.clear();
-        let mut ends = Vec::with_capacity(pairs.len());
-        let mut times = Vec::with_capacity(pairs.len());
+        self.ends.clear();
+        self.times.clear();
+        if sizes.len() != pairs.len() || !(2..=30).contains(&bits) || !(1..=65536).contains(&cap)
+            || !(3..=255).contains(&minimum) || pairs.len() > 1_000_000 {
+            return Err(-1);
+        }
         for (&[hash, t], size) in pairs.iter().zip(sizes) {
             let h = hash as usize;
-            if h >= counts.len() || t >= i32::MAX as u32 {
+            if t >= i32::MAX as u32 {
                 return Err(-1);
             }
-            let n = if counts[h] as usize > cap {
-                0
-            } else {
-                offsets[h + 1].checked_sub(offsets[h]).ok_or(-3)?
-            };
-            if n > cap as u64 {
-                return Err(-3);
-            }
-            self.append(offsets[h], n as usize)?;
+            let (start, count) = lookup(h)?;
+            let n = if count > cap { 0 } else { count };
+            self.append(start, n)?;
             *size = n as u32;
-            ends.push(self.rows.len() as i64);
-            times.push(i64::from(t));
+            self.ends.push(self.rows.len() as i64);
+            self.times.push(i64::from(t));
         }
         // Bucket collisions can only overestimate support. A track with fewer
         // total votes than the floor cannot qualify at any time offset.
@@ -116,7 +136,7 @@ impl Reader {
             }
             let mut read = 0;
             let mut write = 0;
-            for end in &mut ends {
+            for end in &mut self.ends {
                 while read < *end as usize {
                     let row = self.rows[read];
                     if self.support[bucket(row)] as usize >= minimum {
@@ -129,7 +149,26 @@ impl Reader {
             }
             self.rows.truncate(write);
         }
-        Ok((ends, times))
+        Ok(())
+    }
+
+    pub(crate) fn rank_hits(
+        &self,
+        bits: u32,
+        minimum: usize,
+        centers: &mut [i64],
+        hits: &mut [u64],
+        used: &mut usize,
+    ) -> i32 {
+        // Gather appends one time and cumulative end per input mark.
+        assert_eq!(self.ends.len(), self.times.len());
+        unsafe {
+            super::veyra_rank_v1(
+                self.rows.as_ptr(), self.rows.len(), self.ends.as_ptr(), self.times.as_ptr(),
+                self.ends.len(), bits, minimum, centers.len(), centers.as_mut_ptr(),
+                hits.as_mut_ptr(), hits.len(), used,
+            )
+        }
     }
 }
 
@@ -203,10 +242,21 @@ pub unsafe extern "C" fn veyra_police_probe_v1(
         return -1;
     }
     let r = unsafe { &mut *reader };
+    let counts = unsafe { slice::from_raw_parts(counts, slots) };
+    let offsets = unsafe { slice::from_raw_parts(offsets, slots + 1) };
     let result = unsafe {
         r.gather(
-            slice::from_raw_parts(counts, slots),
-            slice::from_raw_parts(offsets, slots + 1),
+            |h| {
+                let n = if *counts.get(h).ok_or(-1)? as usize > cap {
+                    0
+                } else {
+                    offsets[h + 1].checked_sub(offsets[h]).ok_or(-3)?
+                };
+                if n > cap as u64 {
+                    return Err(-3);
+                }
+                Ok((offsets[h], n as usize))
+            },
             slice::from_raw_parts(pairs, n),
             cap,
             bits,
@@ -214,16 +264,15 @@ pub unsafe extern "C" fn veyra_police_probe_v1(
             slice::from_raw_parts_mut(sizes, n),
         )
     };
-    let (ends, times) = match result {
-        Ok(v) => v,
-        Err(status) => return status,
-    };
+    if let Err(status) = result {
+        return status;
+    }
     unsafe {
         super::veyra_rank_v1(
             r.rows.as_ptr(),
             r.rows.len(),
-            ends.as_ptr(),
-            times.as_ptr(),
+            r.ends.as_ptr(),
+            r.times.as_ptr(),
             n,
             bits,
             minimum,

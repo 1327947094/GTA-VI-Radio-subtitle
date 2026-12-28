@@ -42,6 +42,7 @@ pub struct DeviceInfo {
 
 #[derive(Clone, Debug)]
 pub struct AudioPacket {
+    pub dropped_frames: u64,
     pub epoch: u64,
     pub playout_us: i64,
     pub format: AudioFormat,
@@ -295,6 +296,7 @@ pub fn spawn_capture(
                         device_label: device_label.clone(),
                     });
                     let mut epoch: u64 = 1;
+                    let mut dropped_frames = 0u64;
                     let mut last_end_us: Option<i64> = None;
                     let mut last_qpc_us: Option<i64> = None;
                     let mut failure: Option<crate::error::Error> = None;
@@ -371,20 +373,19 @@ pub fn spawn_capture(
                             let ts_regression = ts_valid && last_qpc_us.is_some_and(|last| base_us < last);
                             if discontinuity || clock_jump || ts_regression {
                                 epoch = epoch.wrapping_add(1).max(1);
+                                dropped_frames = 0;
                             }
                             let end_us = base_us + duration_us;
                             last_end_us = Some(end_us);
                             if ts_valid {
                                 last_qpc_us = Some(base_us);
                             }
-                            let packet = AudioPacket { epoch, playout_us: base_us, format: fmt.format, samples };
+                            let packet = AudioPacket { dropped_frames, epoch, playout_us: base_us, format: fmt.format, samples };
                             match audio_tx.try_send(packet) {
-                                Ok(()) => {}
+                                Ok(()) => dropped_frames = 0,
                                 Err(std::sync::mpsc::TrySendError::Full(_)) => {
-                                    // The worker is behind. Bump epoch so the next
-                                    // accepted packet starts with a clean reset window.
-                                    epoch = epoch.wrapping_add(1).max(1);
-                                    last_end_us = None;
+                                    // Keep the capture clock running, including fallback timestamps.
+                                    dropped_frames = dropped_frames.saturating_add(u64::from(frames));
                                 }
                                 Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break 'capture,
                             }
