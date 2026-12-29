@@ -70,7 +70,7 @@ jobs:
           version="${TAG#v}"
           test "$(target/aarch64-apple-darwin/release/veyrasub-core --version)" = "veyrasub $version"
           python scripts/release_check.py "$TAG" "dist/VeyraSub-$version-macos-arm64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.os }}
           path: |
