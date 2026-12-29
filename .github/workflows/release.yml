@@ -18,7 +18,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -34,8 +34,12 @@ jobs:
           python scripts/release_check.py "$tag"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  build:
+  quality:
     needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [validate, quality]
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +50,7 @@ jobs:
       TAG: ${{ needs.validate.outputs.tag }}
       PYTHONUTF8: '1'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -85,7 +89,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
