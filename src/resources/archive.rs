@@ -190,7 +190,8 @@ fn install(paths: &[PathBuf], dest: &Path, status: impl Fn(&str)) -> Result<Reso
             if file.is_symlink() || file.enclosed_name().is_none() {
                 return Err("拒绝导入链接或越界路径".into());
             }
-            let Some((category, name)) = allowed(file.name())? else {
+            let entry_name = file.name()?;
+            let Some((category, name)) = allowed(&entry_name)? else {
                 continue;
             };
             if file.is_dir() {

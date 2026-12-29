@@ -2479,7 +2479,7 @@ mod tests {
             Duration::from_millis(1000),
             None,
         );
-        assert_eq!(result.unwrap_err(), "HTTP 400");
+        assert_eq!(result.unwrap_err(), "bad cfg");
         let _ = handle.join().unwrap();
 
         let (port, handle) = spawn_fake_server(response);
@@ -2499,6 +2499,21 @@ mod tests {
             Some("bad cfg")
         );
         let _ = handle.join().unwrap();
+    }
+
+    #[test]
+    fn http_post_falls_back_to_status_without_json_error() {
+        let (port, server) =
+            spawn_fake_server(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\n\r\n{}");
+        let result = http_post_json(
+            &format!("http://127.0.0.1:{port}/api/config"),
+            b"{}",
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            None,
+        );
+        assert_eq!(result.unwrap_err(), "HTTP 400");
+        server.join().unwrap();
     }
 
     #[test]
