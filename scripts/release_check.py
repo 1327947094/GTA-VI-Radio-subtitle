@@ -37,6 +37,8 @@ def check(tag, archive=None):
             names = set(z.namelist())
             require(len(names) == len(z.infolist()), "Duplicate archive entries")
             for name in names:
+                require(not name.lower().endswith((".ttf", ".otf", ".ttc", ".woff", ".woff2")),
+                        "Unexpected font file: " + name)
                 parts = set(name.lower().replace("\\", "/").split("/"))
                 require(not parts.intersection({"gamesub", "data", "runtime", "..", "resources.json"}),
                         "Unexpected archive entry: " + name)

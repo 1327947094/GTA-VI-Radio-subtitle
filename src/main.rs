@@ -12,7 +12,8 @@ mod caption;
 mod config;
 mod error;
 mod events;
-#[cfg_attr(target_os = "macos", path = "mac/font.rs")]
+#[cfg(target_os = "macos")]
+#[path = "mac/font.rs"]
 mod font;
 mod layout_cache;
 #[cfg(target_os = "macos")]
@@ -365,44 +366,6 @@ fn resolve_paths(cli: &Cli) -> AppPaths {
         filtered_manifest,
         instance,
     }
-}
-
-fn default_install_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        mac_sys::install_root()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        config::default_app_dir()
-    }
-}
-
-fn locate_bundled_font(app_dir: &Path) -> Option<PathBuf> {
-    let rel = Path::new("assets").join("fonts").join("NotoSansSC-VF.ttf");
-    // The explicit app dir wins over the install dir / exe location: a
-    // portable layout (or a test fixture) must not be shadowed by a font
-    // that happens to sit next to the binary.
-    let mut roots: Vec<PathBuf> = vec![app_dir.to_path_buf()];
-    if let Some(parent) = app_dir.parent() {
-        roots.push(parent.to_path_buf());
-    }
-    roots.push(default_install_dir());
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        roots.push(dir.to_path_buf());
-        if let Some(parent) = dir.parent() {
-            roots.push(parent.to_path_buf());
-            if let Some(grandparent) = parent.parent() {
-                roots.push(grandparent.to_path_buf());
-            }
-        }
-    }
-    roots
-        .into_iter()
-        .map(|root| root.join(&rel))
-        .find(|candidate| candidate.is_file())
 }
 
 fn resolve_device_label(cli: &Cli) -> String {
@@ -1351,21 +1314,7 @@ fn run_app(cli: Cli) -> Result<i32> {
 
     let shared = settings::Shared::new(paths.config.clone(), cfg.clone())?;
 
-    let font_arg = match locate_bundled_font(&paths.app_dir) {
-        Some(path) => {
-            log_line(&format!("内置字体文件：{}", path.display()));
-            path
-        }
-        None => {
-            log_line("警告：未找到内置字体文件 NotoSansSC-VF.ttf，将使用系统字体");
-            paths
-                .app_dir
-                .join("assets")
-                .join("fonts")
-                .join("NotoSansSC-VF.ttf")
-        }
-    };
-    let mut overlay = Overlay::create(&font_arg).context("创建字幕叠加窗口失败")?;
+    let mut overlay = Overlay::create().context("创建字幕叠加窗口失败")?;
     let font_desc = overlay.font_description();
     log_line(&format!("字幕字体：{font_desc}"));
     let work_area = overlay.work_area_logical();
@@ -2356,21 +2305,6 @@ mod tests {
         let _ = fs::remove_file(&foreign_pid);
         let _ = fs::remove_file(&foreign_url);
         let _ = fs::remove_file(&corrupt);
-    }
-
-    #[test]
-    fn bundled_font_lookup_prefers_app_dir_assets() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("veyrasub-font-{}-{nanos}", std::process::id()));
-        let font = dir.join("assets").join("fonts").join("NotoSansSC-VF.ttf");
-        fs::create_dir_all(font.parent().unwrap()).unwrap();
-        fs::write(&font, b"fake font").unwrap();
-        assert_eq!(locate_bundled_font(&dir), Some(font.clone()));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     fn test_shared(cfg: &Config) -> Arc<settings::Shared> {

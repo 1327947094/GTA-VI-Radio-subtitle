@@ -102,6 +102,15 @@ mod tests {
         engine.parallel = Some(ChannelWorker::start().unwrap());
         assert_eq!(reference, run(&mut engine));
         assert_eq!(reference, run(&mut engine));
+        engine.set_profile(Profile::Accurate);
+        let helper = engine.channels[1].side.take();
+        let serial_sides = run(&mut engine);
+        engine.channels[1].side =
+            Some(helper.unwrap_or_else(|| {
+                views::SideWorker::start(engine.channels[1].cfg.clone()).unwrap()
+            }));
+        assert_eq!(serial_sides, run(&mut engine));
+        assert_eq!(serial_sides, run(&mut engine));
         // Exercise the other worker path with radio and NPC due together.
         engine.channels.retain(|c| c.id != "police_unified");
         engine.set_profile(Profile::Accurate);
@@ -206,7 +215,7 @@ struct Resource {
     templates: Option<PathBuf>,
     spectral_templates: Option<PathBuf>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default)]
 struct Config {
     rate: usize,
@@ -322,6 +331,7 @@ fn extract(pcm: &[f32], density: f64, shifts: [usize; 2], enhanced: bool) -> Res
 }
 #[derive(Default)]
 struct Scratch {
+    frames: FrameCache,
     input: Vec<f64>,
     spectrum: Vec<f64>,
     regular: Vec<[i64; 2]>,
@@ -346,6 +356,7 @@ fn extract_cached(
     static GAUSSIAN: LazyLock<[f64; 513]> =
         LazyLock::new(|| std::array::from_fn(|i| (-0.5 * ((i as f64 - 256.) / 30.).powi(2)).exp()));
     let Scratch {
+        frames,
         input,
         spectrum: s,
         regular,
@@ -379,20 +390,10 @@ fn extract_cached(
             }
             let x = &input[shift..];
             s.resize(257 * cols, 0.);
-            // Same disjoint slices and dimensions as the shared DSP interface.
-            if unsafe {
-                veyra_spectrum_v1(
-                    x.as_ptr(),
-                    x.len(),
-                    WINDOW.as_ptr(),
-                    256,
-                    s.as_mut_ptr(),
-                    s.len(),
-                )
-            } != 0
-            {
-                return Err("spectrum failed".into());
+            if x.len() > 16_000_000 {
+                return Err("spectrum too long".into());
             }
+            landmark_magnitude(&pcm[shift..], x, &WINDOW, s, frames);
             let peak = s.iter().copied().fold(0., f64::max);
             if peak == 0. {
                 continue;
@@ -483,6 +484,7 @@ pub enum Profile {
 }
 
 struct Channel {
+    side: Option<views::SideWorker>,
     profile: Profile,
     captions: captions::Captions,
     tracker: Tracker,
@@ -522,6 +524,7 @@ impl Channel {
         Ok(Self {
             captions,
             profile: Profile::Balanced,
+            side: None,
             id: r.id,
             tracker,
             cfg,
@@ -757,6 +760,15 @@ impl Engine {
         }
         for channel in &mut self.channels {
             channel.profile = profile;
+            if channel.id == "police_unified"
+                && profile == Profile::Accurate
+                && channel.side.is_none()
+                && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 8)
+            {
+                channel.side = views::SideWorker::start(channel.cfg.clone()).ok();
+            } else if profile != Profile::Accurate {
+                channel.side = None;
+            }
         }
     }
     pub fn channel_ids(&self) -> Vec<String> {
@@ -889,7 +901,7 @@ impl Engine {
         lag_us: u64,
         stats: &mut QueryStats,
     ) -> Result<Vec<Observation>> {
-        if stereo && audio.len() % 2 != 0 {
+        if stereo && !audio.len().is_multiple_of(2) {
             return Err("incomplete stereo frame".into());
         }
         if self.window.end > 0 && stereo != self.stereo.is_some() {

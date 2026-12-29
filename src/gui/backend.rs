@@ -181,16 +181,51 @@ struct Shared {
     snapshot: Mutex<BackendSnapshot>,
 }
 
+pub type ConfigReply = Result<(Config, bool), String>;
+struct Edit {
+    base: Config,
+    draft: Config,
+    reply: Sender<ConfigReply>,
+}
+
+fn config_ack(body: &[u8]) -> Result<(Config, Option<u64>), String> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    if v["ok"] != true {
+        return Err("核心未接受配置".into());
+    }
+    let pending = match v["applied"].as_bool() {
+        Some(true) => None,
+        Some(false) => Some(
+            v["config_rev"]
+                .as_u64()
+                .filter(|r| *r > 0)
+                .ok_or("缺少配置版本")?,
+        ),
+        None => return Err("缺少应用结果".into()),
+    };
+    let cfg = serde_json::from_value(v["config"].clone()).map_err(|e| e.to_string())?;
+    Ok((cfg, pending))
+}
+
+#[test]
+fn config_ack_requires_explicit_application() {
+    let mut v = json!({"ok":true,"config":Config::default()});
+    assert!(config_ack(v.to_string().as_bytes()).is_err());
+    v["applied"] = json!(false);
+    v["config_rev"] = json!(42);
+    assert_eq!(config_ack(v.to_string().as_bytes()).unwrap().1, Some(42));
+    v["applied"] = json!(true);
+    assert_eq!(config_ack(v.to_string().as_bytes()).unwrap().1, None);
+}
+
 /// Commands handled by the manager thread. `DevicesListed` is internal: it is
 /// sent by the short-lived device-enumeration threads.
-// ApplyConfig carries a whole Config by value once per save; boxing it
-// would churn every send site for a cold path.
 #[allow(clippy::large_enum_variant)]
 enum Cmd {
     Start,
     Stop,
     ToggleVisible,
-    ApplyConfig(Config),
+    ApplyConfig(Box<Edit>),
     SetResourceDir(Option<PathBuf>),
     RefreshDevices,
     SelectDevice {
@@ -244,9 +279,12 @@ impl BackendControl {
         let _ = self.tx.send(Cmd::ToggleVisible);
     }
 
-    /// Push a new config to the running core via `POST /api/config`.
-    pub fn apply_config(&self, cfg: Config) {
-        let _ = self.tx.send(Cmd::ApplyConfig(cfg));
+    pub fn apply_config(&self, base: Config, draft: Config) -> Receiver<ConfigReply> {
+        let (reply, rx) = mpsc::channel();
+        let _ = self
+            .tx
+            .send(Cmd::ApplyConfig(Box::new(Edit { base, draft, reply })));
+        rx
     }
 
     /// Point the manager at a resource root before (re)starting the core.
@@ -370,10 +408,6 @@ impl BackendHandle {
         self.control.toggle_visible()
     }
 
-    pub fn apply_config(&self, cfg: Config) {
-        self.control.apply_config(cfg)
-    }
-
     pub fn refresh_devices(&self) {
         self.control.refresh_devices()
     }
@@ -473,6 +507,7 @@ impl Manager {
         // Initial device enumeration, off the manager thread.
         self.begin_device_refresh();
         let mut inbox_open = true;
+        let mut waiting = std::collections::VecDeque::new();
         loop {
             if inbox_open {
                 // Only Starting/Stopping have deadlines to tick against;
@@ -483,6 +518,14 @@ impl Manager {
                     _ => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 match received {
+                    Ok(cmd @ Cmd::ApplyConfig(_))
+                        if matches!(
+                            self.status(),
+                            BackendStatus::Starting | BackendStatus::Stopping
+                        ) =>
+                    {
+                        waiting.push_back(cmd)
+                    }
                     Ok(cmd) => self.handle_cmd(cmd),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
@@ -499,6 +542,14 @@ impl Manager {
                 break;
             }
             self.tick(Instant::now());
+            if !matches!(
+                self.status(),
+                BackendStatus::Starting | BackendStatus::Stopping
+            ) {
+                for cmd in waiting.drain(..) {
+                    self.handle_cmd(cmd);
+                }
+            }
             if self.exit {
                 break;
             }
@@ -510,7 +561,9 @@ impl Manager {
             Cmd::Start => self.cmd_start(),
             Cmd::Stop => self.cmd_stop(),
             Cmd::ToggleVisible => self.cmd_toggle_visible(),
-            Cmd::ApplyConfig(cfg) => self.cmd_apply_config(&cfg),
+            Cmd::ApplyConfig(edit) => {
+                let _ = edit.reply.send(self.cmd_apply_config(&edit));
+            }
             Cmd::SetResourceDir(dir) => self.cmd_set_resource_dir(dir),
             Cmd::RefreshDevices => self.begin_device_refresh(),
             Cmd::SelectDevice { id, name } => self.cmd_select_device(id, name),
@@ -1032,51 +1085,44 @@ impl Manager {
         );
     }
 
-    fn cmd_apply_config(&mut self, cfg: &Config) {
+    fn cmd_apply_config(&self, edit: &Edit) -> ConfigReply {
         if self.status() != BackendStatus::Running {
-            return;
+            let path = &self.cfg.config_path;
+            let current = if path.exists() {
+                crate::config::load(path).map_err(|e| e.to_string())?
+            } else {
+                edit.base.clone()
+            };
+            let cfg = crate::config::merge_edit(&current, &edit.base, &edit.draft)
+                .map_err(|e| e.to_string())?;
+            crate::config::save(path, &cfg).map_err(|e| e.to_string())?;
+            return Ok((cfg, true));
         }
-        let Some(base) = self.backend_url.clone() else {
-            return;
-        };
-        let body = match serde_json::to_vec(cfg) {
-            Ok(b) => b,
-            Err(err) => {
-                self.update(|s| s.last_error = Some(format!("应用配置失败：{err}")));
-                return;
-            }
-        };
-        match http_exchange(
-            &endpoint(&base, "api/config"),
-            "POST",
-            Some(&body),
+        let base = self.backend_url.as_deref().ok_or("核心未就绪")?;
+        let token = self.backend_token.as_deref();
+        let body = serde_json::to_vec(&json!({"base": edit.base, "draft": edit.draft}))
+            .map_err(|e| e.to_string())?;
+        let response = http_post_json(
+            &endpoint(base, "api/config/edit"),
+            &body,
             CONFIG_CONNECT_TIMEOUT,
             CONFIG_IO_TIMEOUT,
-            self.backend_token.as_deref(),
-        ) {
-            Ok(resp) if (200..300).contains(&resp.status) => {
-                // Only a previous "apply config" error is cleared; other errors
-                // (e.g. device enumeration) are left alone.
-                self.update(|s| {
-                    if s.last_error
-                        .as_deref()
-                        .is_some_and(|e| e.starts_with("应用配置失败"))
-                    {
-                        s.last_error = None;
-                    }
-                });
-            }
-            Ok(resp) => {
-                let detail = error_message_from_body(&resp.body)
-                    .unwrap_or_else(|| format!("HTTP {}", resp.status));
-                let msg = format!("应用配置失败：{}", clip(&detail, 400));
-                self.update(|s| s.last_error = Some(msg));
-            }
-            Err(err) => {
-                let msg = format!("应用配置失败：{}", clip(&err, 400));
-                self.update(|s| s.last_error = Some(msg));
-            }
-        }
+            token,
+        )?;
+        let (cfg, pending) = config_ack(&response)?;
+        let applied = match pending {
+            None => true,
+            Some(rev) => http_get(
+                &endpoint(base, &format!("api/config/applied?rev={rev}")),
+                CONFIG_CONNECT_TIMEOUT,
+                CONFIG_IO_TIMEOUT,
+                token,
+            )
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            .is_some_and(|v| v["ok"] == true && v["applied"] == true),
+        };
+        Ok((cfg, applied))
     }
 
     // -- device selection ---------------------------------------------------
@@ -2047,7 +2093,8 @@ fn http_post_json(
     if (200..300).contains(&response.status) {
         Ok(response.body)
     } else {
-        Err(format!("HTTP {}", response.status))
+        Err(error_message_from_body(&response.body)
+            .unwrap_or_else(|| format!("HTTP {}", response.status)))
     }
 }
 
@@ -2832,7 +2879,12 @@ mod tests {
         // Commands that need a running core are harmless no-ops while Idle.
         h.toggle_visible();
         h.stop();
-        h.apply_config(Config::default());
+        let base = Config::default();
+        let mut draft = base.clone();
+        draft.regions.music.estimated_highlight = true;
+        let reply = h.apply_config(base, draft);
+        let (saved, applied) = reply.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        assert!(applied && saved.regions.music.estimated_highlight);
 
         h.shutdown();
         assert!(

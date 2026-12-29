@@ -66,7 +66,7 @@ VeyraSub 给**已有本地声纹库收录的游戏音频**显示字幕，不是�
 
 解压后直接运行根目录的 `VeyraSub.exe`（旧 `bin\veyrasub.exe` 不是 0.6.1 的入口）。在未提供资源前，主窗口“识别资源”卡显示 `0 / 0`“未配置资源”，这是正常的。
 
-识别资源（GameSub 四库）可从 [Veyra LocalizationPlus 2.2.x · v2 发布页](https://github.com/liusihang/Veyra-LocalizationPlus/releases#release-v2.2.x-LocalizationPlus-v2) 按需下载，然后通过软件导入。
+识别资源（GameSub 四库）可从 [Veyra LocalizationPlus 资源发布页](https://github.com/liusihang/Veyra-LocalizationPlus/releases#release-localizationplus-db-2026.12.7) 按需下载，然后通过软件导入。
 
 | 操作 | 做什么 |
 | --- | --- |

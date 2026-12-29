@@ -233,7 +233,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         BackendStatus::Running => "停止字幕",
         _ => "启动字幕",
     };
-    let main_disabled = busy || exiting;
+    let main_disabled = busy || exiting || (!running && ctx.pending_edit.is_some());
     hits.push(scaled_hit(
         "main.start_stop",
         theme::BTN_MAIN,
@@ -266,11 +266,11 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         "button",
         None,
         None,
-        busy || exiting,
+        busy || exiting || ctx.pending_edit.is_some(),
     ));
     // 逐字亮起开关 + 亮起颜色：运行中也可改（apply_config 实时生效），
-    // 仅退出中/编辑器打开时不可用（编辑器拥有配置草稿）。
-    let highlight_disabled = exiting || ctx.editor_open;
+    // 编辑器、导入任务和待确认的修改独占配置。
+    let highlight_disabled = !highlight_editable(ctx);
     hits.push(scaled_hit(
         "main.highlight",
         theme::BTN_HIGHLIGHT,
@@ -325,7 +325,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     ));
     let resources_enabled = matches!(snap.status, BackendStatus::Idle | BackendStatus::Error(_))
         && !exiting
-        && !ctx.editor_open
+        && !ctx.editor_open && ctx.pending_edit.is_none()
         && ctx.resource_import.is_none();
     // 识别模式预设：与下方类别芯片同一套可编辑门控（仅静止时），始终显示，
     // 不可用时置灰；点击后直接改写 enabled_kinds 并保存，与编辑器里选预设等价。
@@ -440,6 +440,7 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     snap.worker.hash(&mut h);
     snap.worker_detail.hash(&mut h);
     snap.generation.hash(&mut h);
+    ctx.pending_edit.is_some().hash(&mut h);
     ctx.local_error.hash(&mut h);
     ctx.config.resource_dir.hash(&mut h);
     ctx.config.enabled_kinds.hash(&mut h);
@@ -543,33 +544,17 @@ fn dropdown_geom(ctx: &AppCtx) -> DropdownGeom {
 fn resources_editable(ctx: &AppCtx) -> bool {
     matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
         && !ctx.exiting
-        && !ctx.editor_open
+        && !ctx.editor_open && ctx.pending_edit.is_none()
         && ctx.resource_import.is_none()
 }
 
 fn apply_resource_dir(window: MainWindow<'_>, root: PathBuf) {
-    let (path, mut cfg, app_dir) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone(), ctx.app_dir.clone()));
+    let (mut cfg, app_dir) = with_ctx(|ctx| (ctx.config.clone(), ctx.app_dir.clone()));
     // 0.6.0: the default root (app_dir\data) is stored as the relative value
     // "data", so moving the whole app folder keeps resolving to its own data.
     // A user-chosen external directory is still stored as its absolute path.
     cfg.resource_dir = resources::config_value_for_root(&app_dir, &root);
-    if let Err(err) = config::save(&path, &cfg) {
-        with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存资源目录失败：{err}"));
-        });
-        refresh_settings(window);
-        return;
-    }
-    let stamp = file_stamp(&path);
-    let backend = with_ctx(|ctx| {
-        ctx.config = cfg;
-        ctx.local_error = None;
-        ctx.config_stamp = stamp;
-        ctx.drop_open = false;
-        ctx.backend.clone()
-    });
-    backend.set_resource_dir(Some(root));
-    refresh_settings(window);
+    submit_edit(window, cfg, EditSource::Resource(root));
 }
 
 /// Flip one recognition category in `Config.enabled_kinds` and persist it.
@@ -584,9 +569,9 @@ fn toggle_kind(window: MainWindow<'_>, key: config::RegionKey) {
     let Some(next) = with_ctx(|ctx| toggled_kinds(&ctx.config, key)) else {
         return;
     };
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    let mut cfg = with_ctx(|ctx| ctx.config.clone());
     cfg.enabled_kinds = next;
-    save_recognition_settings(window, path, cfg);
+    submit_edit(window, cfg, EditSource::Main);
 }
 
 /// 主窗口直接切换识别模式预设（音乐模式 / 游戏模式）：只改 enabled_kinds
@@ -599,83 +584,111 @@ fn set_preset(window: MainWindow<'_>, preset: config::RecognitionPreset) {
     if with_ctx(|ctx| ctx.config.enabled_kinds == next) {
         return;
     }
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    let mut cfg = with_ctx(|ctx| ctx.config.clone());
     cfg.enabled_kinds = next;
-    save_recognition_settings(window, path, cfg);
+    submit_edit(window, cfg, EditSource::Main);
 }
 
 fn change_performance(window: MainWindow<'_>, monitor: bool) {
     if !with_ctx(|ctx| resources_editable(ctx)) {
         return;
     }
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    let mut cfg = with_ctx(|ctx| ctx.config.clone());
     toggle_performance(&mut cfg, monitor);
-    save_recognition_settings(window, path, cfg);
+    submit_edit(window, cfg, EditSource::Main);
 }
 
-fn save_recognition_settings(window: MainWindow<'_>, path: PathBuf, cfg: config::Config) {
-    if let Err(err) = config::save(&path, &cfg) {
-        with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存识别设置失败：{err}"));
-        });
-    } else {
-        let stamp = file_stamp(&path);
-        with_ctx(|ctx| {
-            ctx.config = cfg;
-            ctx.local_error = None;
-            ctx.config_stamp = stamp;
-        });
-    }
-    refresh_settings(window);
+fn highlight_editable(ctx: &AppCtx) -> bool {
+    !ctx.exiting && !ctx.editor_open && ctx.pending_edit.is_none() && ctx.resource_import.is_none()
 }
 
 /// 主窗口逐字亮起开关：翻转 music 区域的 estimated_highlight 并保存；
 /// 运行中通过 apply_config 实时生效，不重启核心。
 fn toggle_highlight(window: MainWindow<'_>) {
-    if with_ctx(|ctx| ctx.exiting || ctx.editor_open) {
+    if with_ctx(|ctx| !highlight_editable(ctx)) {
         return;
     }
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    let mut cfg = with_ctx(|ctx| ctx.config.clone());
     cfg.regions.music.estimated_highlight = !cfg.regions.music.estimated_highlight;
-    save_highlight_settings(window, path, cfg);
+    submit_edit(window, cfg, EditSource::Main);
 }
 
 /// 主窗口亮起颜色色块：在调色板中切到下一个颜色并保存，运行中实时生效。
 fn cycle_highlight_color(window: MainWindow<'_>) {
-    if with_ctx(|ctx| ctx.exiting || ctx.editor_open) {
+    if with_ctx(|ctx| !highlight_editable(ctx)) {
         return;
     }
-    let (path, mut cfg) = with_ctx(|ctx| (ctx.config_path.clone(), ctx.config.clone()));
+    let mut cfg = with_ctx(|ctx| ctx.config.clone());
     cfg.regions.music.highlight_color =
         next_highlight_color(&cfg.regions.music.highlight_color).to_string();
-    save_highlight_settings(window, path, cfg);
+    submit_edit(window, cfg, EditSource::Main);
 }
 
-fn save_highlight_settings(window: MainWindow<'_>, path: PathBuf, cfg: config::Config) {
-    if let Err(err) = config::save(&path, &cfg) {
-        with_ctx(|ctx| {
-            ctx.local_error = Some(format!("保存逐字亮起设置失败：{err}"));
+enum EditSource {
+    Main,
+    Editor,
+    Resource(PathBuf),
+}
+
+struct PendingEdit {
+    source: EditSource,
+    reply: std::sync::mpsc::Receiver<super::backend::ConfigReply>,
+    retry: Option<config::Config>,
+}
+
+fn submit_edit(window: MainWindow<'_>, draft: config::Config, source: EditSource) {
+    with_ctx(|ctx| {
+        if ctx.pending_edit.is_some() { return; }
+        let reply = ctx.backend.apply_config(ctx.config.clone(), draft.clone());
+        ctx.pending_edit = Some(PendingEdit {
+            reply,
+            retry: matches!(source, EditSource::Editor).then_some(draft),
+            source,
         });
-    } else {
-        let stamp = file_stamp(&path);
-        let running = with_ctx(|ctx| {
-            ctx.config = cfg.clone();
-            ctx.local_error = None;
-            ctx.config_stamp = stamp;
-            matches!(ctx.snapshot.status, BackendStatus::Running)
-        });
-        if running {
-            let backend = with_ctx(|ctx| ctx.backend.clone());
-            backend.apply_config(cfg);
-        }
-    }
+        ctx.local_error = None;
+    });
     refresh_settings(window);
 }
 
-/// Pick up `config.json` edits made outside this window (the settings editor
-/// saves the same file). Polled from the UI timer at ~2.5 Hz: only metadata is
-/// read until the file changes; a changed file is loaded and sanitized once.
-/// Skipped while the editor owns the draft, during an import and while exiting.
+fn finish_edit(window: MainWindow<'_>) {
+    use std::sync::mpsc::TryRecvError;
+    let retry = with_ctx(|ctx| {
+        let pending = ctx.pending_edit.as_ref()?;
+        let result = match pending.reply.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("后台已停止".into()),
+        };
+        let pending = ctx.pending_edit.take()?;
+        match result {
+            Ok((cfg, applied)) => {
+                if let EditSource::Resource(root) = pending.source {
+                    ctx.drop_open = false;
+                    ctx.backend.set_resource_dir(Some(root));
+                } else if ctx.config.resource_dir != cfg.resource_dir {
+                    let dir = cfg.resource_dir.trim();
+                    ctx.backend.set_resource_dir((!dir.is_empty()).then(|| PathBuf::from(dir)));
+                }
+                ctx.config = cfg;
+                ctx.config_stamp = None; // Reconcile any subsequent hotkey write.
+                ctx.local_error = (!applied).then(|| "配置已保存，核心尚未确认应用".to_owned());
+                None
+            }
+            Err(err) => {
+                ctx.local_error = Some(format!("保存配置失败：{err}"));
+                pending.retry.filter(|_| !ctx.exiting)
+            }
+        }
+    });
+    if let Some(cfg) = retry {
+        let locked = with_ctx(|ctx| !matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_)));
+        match reopen_editor(window, cfg, locked) {
+            Ok(()) => editor::focus(),
+            Err(err) => with_ctx(|ctx| ctx.local_error = Some(format!("保存失败，无法重新打开设置：{err}"))),
+        }
+    }
+}
+
 fn poll_external_config() -> bool {
     let due = with_ctx(|ctx| ctx.config_checked.elapsed() >= Duration::from_millis(350));
     if !due {
@@ -686,7 +699,7 @@ fn poll_external_config() -> bool {
         (
             ctx.config_path.clone(),
             ctx.config_stamp,
-            ctx.editor_open || ctx.exiting || ctx.resource_import.is_some(),
+            ctx.editor_open || ctx.exiting || ctx.pending_edit.is_some() || ctx.resource_import.is_some(),
         )
     });
     if skip {
@@ -731,20 +744,17 @@ fn poll_external_config() -> bool {
 
 // Keep transitional states responsive. Idle snapshots need fewer redraw checks.
 fn update_window(window: MainWindow<'_>) -> (bool, bool, bool, bool) {
-    let (snap, editor_open, outcome) = {
-        let backend = with_ctx(|ctx| ctx.backend.clone());
-        (backend.snapshot(), editor::is_open(), editor::take_outcome())
-    };
-    if let Some(outcome) = outcome {
+    let snap = with_ctx(|ctx| ctx.backend.clone()).snapshot();
+    with_ctx(|ctx| { if ctx.snapshot != snap { ctx.snapshot = snap; } });
+    if let Some(outcome) = editor::take_outcome() {
         handle_editor_outcome(window, outcome);
     }
+    finish_edit(window);
+    let editor_open = editor::is_open();
     let mut animating = false;
     let mut post_destroy = false;
     let mut need_focus = false;
     with_ctx(|ctx| {
-        if ctx.snapshot != snap {
-            ctx.snapshot = snap;
-        }
         if ctx.editor_open != editor_open {
             ctx.editor_open = editor_open;
             if !editor_open {
@@ -769,7 +779,7 @@ fn update_window(window: MainWindow<'_>) -> (bool, bool, bool, bool) {
         }
     });
     let relaxed = !animating && with_ctx(|ctx| !ctx.exiting && !ctx.editor_open
-        && ctx.resource_import.is_none() && !ctx.drop_open);
+        && ctx.pending_edit.is_none() && ctx.resource_import.is_none() && !ctx.drop_open);
     (animating, post_destroy, need_focus, relaxed)
 }
 
@@ -972,37 +982,8 @@ fn handle_editor_outcome(win: MainWindow<'_>, outcome: EditorOutcome) {
             editor::close();
         }
         EditorOutcome::Saved(cfg) => {
-            let path = with_ctx(|ctx| ctx.config_path.clone());
-            if let Err(err) = config::save(&path, &cfg) {
-                with_ctx(|ctx| {
-                    ctx.local_error = Some(format!("保存配置失败：{err}"));
-                });
-                editor::close();
-                // Let the user retry from the same working copy.
-                let categories_locked = with_ctx(|ctx| {
-                    matches!(
-                        ctx.snapshot.status,
-                        BackendStatus::Starting | BackendStatus::Running | BackendStatus::Stopping
-                    )
-                });
-                reopen_editor(win, cfg, categories_locked);
-                with_ctx(|ctx| {
-                    ctx.editor_open = editor::is_open();
-                });
-            } else {
-                let stamp = file_stamp(&path);
-                let running = with_ctx(|ctx| {
-                    ctx.config = cfg.clone();
-                    ctx.local_error = None;
-                    ctx.config_stamp = stamp;
-                    matches!(ctx.snapshot.status, BackendStatus::Running)
-                });
-                if running {
-                    let backend = with_ctx(|ctx| ctx.backend.clone());
-                    backend.apply_config(cfg.clone());
-                }
-                editor::close();
-            }
+            editor::close();
+            submit_edit(win, cfg, EditSource::Editor);
         }
     }
     // The editor just closed: give the main window the foreground back.

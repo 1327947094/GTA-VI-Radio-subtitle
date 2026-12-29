@@ -824,10 +824,67 @@ pub fn save(path: &Path, cfg: &Config) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(cfg)? + "\n")?;
-    fs::rename(&tmp, path).with_context(|| format!("保存配置失败：{}", path.display()))?;
-    Ok(())
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let text = serde_json::to_string_pretty(cfg)?;
+    let (tmp, mut file) = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{id}.tmp", std::process::id()));
+        match fs::File::create_new(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let result = writeln!(file, "{text}");
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("保存配置失败：{}", path.display()))
+}
+
+/// Apply only fields edited since the GUI snapshot. Preserve unrelated
+/// changes (notably the visibility hotkey) made while the draft was open.
+pub fn merge_edit(current: &Config, base: &Config, draft: &Config) -> Result<Config> {
+    use serde_json::Value;
+    fn merge(out: &mut Value, before: &Value, after: &Value) {
+        if before == after {
+            return;
+        }
+        if let (Value::Object(a), Value::Object(b)) = (before, after) {
+            for (key, value) in b {
+                merge(&mut out[key], &a[key], value);
+            }
+        } else {
+            out.clone_from(after);
+        }
+    }
+    let mut value = serde_json::to_value(current)?;
+    merge(
+        &mut value,
+        &serde_json::to_value(base)?,
+        &serde_json::to_value(draft)?,
+    );
+    let mut cfg: Config = serde_json::from_value(value)?;
+    cfg.sanitize();
+    Ok(cfg)
+}
+
+#[test]
+fn config_edit_preserves_concurrent_hotkey_and_color() {
+    let base = Config::default();
+    let mut current = base.clone();
+    current.visible = false;
+    current.regions.music.highlight_color = "#123456".into();
+    let mut draft = base.clone();
+    draft.regions.music.estimated_highlight = true;
+    let merged = merge_edit(&current, &base, &draft).unwrap();
+    assert!(!merged.visible);
+    assert_eq!(merged.regions.music.highlight_color, "#123456");
+    assert!(merged.regions.music.estimated_highlight);
 }
 
 #[cfg(test)]

@@ -10,12 +10,10 @@ use crate::config::{
     RegionConfig, RegionKey,
 };
 use crate::error::{Context, Result};
-use crate::font::load_font_collection;
 use crate::music::{LyricFrame, focus_slot};
 use crate::protocol::{CaptionEvent, MusicCue, MusicState};
 mod surface;
 use std::mem::size_of;
-use std::path::Path;
 use surface::{Surface, SurfaceCache};
 use windows::Win32::Foundation::{
     COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
@@ -37,7 +35,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat, IDWriteTextLayout,
+    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -705,16 +703,14 @@ pub struct Overlay {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
     layouts: crate::layout_cache::LayoutCache<BuiltLayout>,
-    font_collection: Option<IDWriteFontCollection>,
     font_family: String,
-    font_is_bundled: bool,
     dpi_scale: f32,
     work_area: RECT,
     windows: Vec<RegionWindow>,
 }
 
 impl Overlay {
-    pub fn create(font_path: &Path) -> Result<Self> {
+    pub fn create() -> Result<Self> {
         unsafe {
             let instance = GetModuleHandleW(None).context("GetModuleHandleW")?;
             let hinstance = HINSTANCE(instance.0);
@@ -773,42 +769,29 @@ impl Overlay {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .context("创建 DirectWrite 工厂失败")?;
 
-            let mut font_collection = None;
-            let mut font_family = "Microsoft YaHei UI".to_string();
-            let mut font_is_bundled = false;
-            if font_path.is_file() {
-                match load_font_collection(&dwrite, font_path) {
-                    Ok(collection) => {
-                        let mut index = 0u32;
-                        let mut exists = windows::core::BOOL(0);
-                        let family_w = wide("Noto Sans SC");
-                        if collection
-                            .FindFamilyName(PCWSTR(family_w.as_ptr()), &mut index, &mut exists)
+            let mut collection = None;
+            dwrite.GetSystemFontCollection(&mut collection, false)?;
+            let font_family = ["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI"]
+                .into_iter()
+                .find(|name| {
+                    let mut index = 0;
+                    let mut exists = windows::core::BOOL(0);
+                    collection.as_ref().is_some_and(|fonts| {
+                        fonts
+                            .FindFamilyName(PCWSTR(wide(name).as_ptr()), &mut index, &mut exists)
                             .is_ok()
                             && exists.as_bool()
-                        {
-                            font_family = "Noto Sans SC".to_string();
-                            font_collection = Some(collection);
-                            font_is_bundled = true;
-                        }
-                    }
-                    Err(err) => {
-                        crate::log_line(&format!(
-                            "bundled font collection failed, using system font: {err}"
-                        ));
-                    }
-                }
-            }
-
+                    })
+                })
+                .unwrap_or("Segoe UI")
+                .to_owned();
             let dpi = GetDpiForSystem();
             let work_area = primary_work_area();
             Ok(Self {
                 d2d,
                 dwrite,
                 layouts: Default::default(),
-                font_collection,
                 font_family,
-                font_is_bundled,
                 dpi_scale: dpi as f32 / 96.0,
                 work_area,
                 windows,
@@ -817,15 +800,7 @@ impl Overlay {
     }
 
     pub fn font_description(&self) -> String {
-        format!(
-            "{}（{}）",
-            self.font_family,
-            if self.font_is_bundled {
-                "内置字体"
-            } else {
-                "系统回退"
-            }
-        )
+        format!("{}（系统字体）", self.font_family)
     }
 
     /// Logical (96-DPI) size of the primary monitor work area, exposed to the
@@ -974,7 +949,7 @@ impl Overlay {
             let family = wide(&self.font_family);
             let fmt = self.dwrite.CreateTextFormat(
                 PCWSTR(family.as_ptr()),
-                self.font_collection.as_ref(),
+                None,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -1727,8 +1702,7 @@ mod tests {
     #[ignore = "requires a Windows desktop for hidden layered windows"]
     fn hidden_layered_surface_redraw_and_fade() -> Result<()> {
         use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindowVisible};
-        let font = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSansSC-VF.ttf");
-        let mut overlay = Overlay::create(&font)?;
+        let mut overlay = Overlay::create()?;
         let mut cfg = Config::default();
         let content = CaptionContent {
             label: "警察",

@@ -432,46 +432,73 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
                 payload.to_string().as_bytes(),
             );
         }
-        ("POST", "/api/config") => match parse_config_body(&body) {
-            Ok(mut cfg) => {
-                cfg.sanitize();
-                let mut current = shared.config.lock().unwrap_or_else(|e| e.into_inner());
-                match config::save(&shared.config_path, &cfg) {
-                    Ok(()) => {
-                        *current = cfg.clone();
-                        let target_rev = shared.config_rev.fetch_add(1, Ordering::SeqCst) + 1;
-                        drop(current);
-                        shared.overlay.unpark();
-                        let applied = shared.wait_applied(target_rev, Duration::from_millis(250));
-                        let payload = json!({"ok": true, "applied": applied, "config": cfg});
-                        respond(
-                            &mut stream,
-                            200,
-                            "application/json; charset=utf-8",
-                            payload.to_string().as_bytes(),
-                        );
-                    }
-                    Err(err) => {
-                        let payload = json!({"ok": false, "error": format!("{err:#}")});
-                        respond(
-                            &mut stream,
-                            500,
-                            "application/json; charset=utf-8",
-                            payload.to_string().as_bytes(),
-                        );
+        ("GET", "/api/config/applied") => {
+            let rev = query
+                .strip_prefix("rev=")
+                .and_then(|v| v.parse::<u64>().ok());
+            let applied = rev.is_some_and(|r| {
+                r > 0
+                    && r <= shared.config_rev.load(Ordering::SeqCst)
+                    && shared.wait_applied(r, Duration::from_millis(750))
+            });
+            let payload = json!({"ok":true, "applied":applied});
+            respond(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                payload.to_string().as_bytes(),
+            );
+        }
+        ("POST", "/api/config" | "/api/config/edit") => {
+            let mut current = shared.config.lock().unwrap_or_else(|e| e.into_inner());
+            let parsed = if path == "/api/config/edit" {
+                parse_edit_body(&body, &current)
+            } else {
+                parse_config_body(&body)
+            };
+            match parsed {
+                Ok(mut cfg) => {
+                    cfg.sanitize();
+                    match config::save(&shared.config_path, &cfg) {
+                        Ok(()) => {
+                            *current = cfg.clone();
+                            let target_rev = shared.config_rev.fetch_add(1, Ordering::SeqCst) + 1;
+                            drop(current);
+                            shared.overlay.unpark();
+                            let applied =
+                                shared.wait_applied(target_rev, Duration::from_millis(250));
+                            let payload = json!({"ok": true, "applied": applied, "config_rev":target_rev, "config": cfg});
+                            respond(
+                                &mut stream,
+                                200,
+                                "application/json; charset=utf-8",
+                                payload.to_string().as_bytes(),
+                            );
+                        }
+                        Err(err) => {
+                            drop(current);
+                            let payload = json!({"ok": false, "error": format!("{err:#}")});
+                            respond(
+                                &mut stream,
+                                500,
+                                "application/json; charset=utf-8",
+                                payload.to_string().as_bytes(),
+                            );
+                        }
                     }
                 }
+                Err(err) => {
+                    drop(current);
+                    let payload = json!({"ok": false, "error": format!("配置无效：{err}")});
+                    respond(
+                        &mut stream,
+                        400,
+                        "application/json; charset=utf-8",
+                        payload.to_string().as_bytes(),
+                    );
+                }
             }
-            Err(err) => {
-                let payload = json!({"ok": false, "error": format!("配置无效：{err}")});
-                respond(
-                    &mut stream,
-                    400,
-                    "application/json; charset=utf-8",
-                    payload.to_string().as_bytes(),
-                );
-            }
-        },
+        }
         ("POST", "/api/action") => {
             let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let action = value.get("action").and_then(Value::as_str).unwrap_or("");
@@ -537,6 +564,12 @@ pub fn write_instance_file(path: &PathBuf, url: &str, font: &str, token: &str) -
     Ok(())
 }
 
+fn parse_edit_body(body: &[u8], current: &Config) -> std::result::Result<Config, String> {
+    let edit: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    let parse = |field: &str| parse_config_body(edit[field].to_string().as_bytes());
+    config::merge_edit(current, &parse("base")?, &parse("draft")?).map_err(|e| e.to_string())
+}
+
 /// Parse and strictly validate a `POST /api/config` body. A JSON array is not
 /// a config object even though serde-derived structs would accept it field by
 /// field, so JSON types are checked before deserialising into `Config`.
@@ -553,6 +586,20 @@ mod tests {
 
     fn parse(value: serde_json::Value) -> std::result::Result<Config, String> {
         parse_config_body(value.to_string().as_bytes())
+    }
+
+    #[test]
+    fn config_edit_body_merges_only_draft_changes() {
+        let base = Config::default();
+        let mut draft = base.clone();
+        draft.regions.music.highlight_color = "#123456".into();
+        let mut current = base.clone();
+        current.visible = false;
+        let body = json!({"base": base,"draft": draft}).to_string();
+        let cfg = parse_edit_body(body.as_bytes(), &current).unwrap();
+        assert!(!cfg.visible);
+        assert_eq!(cfg.regions.music.highlight_color, "#123456");
+        assert!(parse_edit_body(b"{}", &current).is_err());
     }
 
     #[test]

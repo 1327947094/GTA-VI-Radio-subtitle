@@ -721,7 +721,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
     // 逐字亮起开关 + 亮起颜色色块：开关仿预设 segment，active 时 tint 用
     // 当前亮起颜色；色块直接填充该颜色。运行中可改，退出/编辑器打开时变暗。
     {
-        let enabled = !exiting && !ctx.editor_open;
+        let enabled = super::highlight_editable(ctx);
         let dim = if enabled { 1.0 } else { 0.42 };
         let hl = parse_highlight_color(&ctx.config.regions.music.highlight_color);
         let active = ctx.config.regions.music.estimated_highlight;

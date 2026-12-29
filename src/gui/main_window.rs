@@ -144,6 +144,7 @@ struct AppCtx {
     /// Last `config.json` stamp this window has synced with.
     config_stamp: Option<FileStamp>,
     /// When the config file was last probed for external edits.
+    pending_edit: Option<PendingEdit>,
     config_checked: Instant,
     /// 0.6.0: Shell_NotifyIconW(NIM_ADD) succeeded and the tray icon is ours.
     tray_installed: bool,
@@ -206,6 +207,7 @@ impl AppCtx {
             resource_import: None,
             import_progress: Arc::default(),
             config_stamp,
+            pending_edit: None,
             config_checked: Instant::now(),
             tray_installed: false,
             tray_last_try: None,
@@ -1663,7 +1665,7 @@ fn draw_frame(
     // 逐字亮起开关 + 亮起颜色色块：开关仿预设 segment，active 时 tint 用
     // 当前亮起颜色；色块直接填充该颜色。运行中可改，退出/编辑器打开时变暗。
     {
-        let enabled = !exiting && !ctx.editor_open;
+        let enabled = highlight_editable(ctx);
         let dim = if enabled { 1.0 } else { 0.42 };
         let hl = parse_highlight_color(&ctx.config.regions.music.highlight_color);
         let active = ctx.config.regions.music.estimated_highlight;
@@ -3010,6 +3012,7 @@ pub(crate) fn request_exit(hwnd: HWND) {
 fn open_settings(hwnd: HWND) {
     let allowed = with_ctx(|ctx| {
         !ctx.exiting
+            && ctx.pending_edit.is_none()
             && !matches!(
                 ctx.snapshot.status,
                 BackendStatus::Starting | BackendStatus::Stopping
@@ -3696,6 +3699,6 @@ fn focus_main_window(hwnd: HWND) {
     }
 }
 
-fn reopen_editor(hwnd: HWND, cfg: config::Config, locked: bool) {
-    let _ = editor::open(hwnd, cfg, work_area(hwnd), system_scale(), locked);
+fn reopen_editor(hwnd: HWND, cfg: config::Config, locked: bool) -> std::result::Result<(), String> {
+    editor::open(hwnd, cfg, work_area(hwnd), system_scale(), locked)
 }

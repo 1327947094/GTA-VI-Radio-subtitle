@@ -130,7 +130,7 @@ fn rebuild(delta: &Path, root: &Path, specs: &Value, status: &impl Fn(&str)) -> 
         .collect::<io::Result<Vec<_>>>()?;
     let mut block = Vec::new();
     for first in (0..tracks).step_by(256) {
-        if first % 16384 == 0 {
+        if first.is_multiple_of(16384) {
             status(&format!("还原警频声纹 {}%", first * 100 / tracks));
         }
         let last = tracks.min(first + 256);

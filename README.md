@@ -2,7 +2,7 @@
 
 VeyraSub 是一款用 Rust 编写的本地游戏字幕工具。它从你选定的音频输出设备采集声音，用音频指纹匹配 GameSub 资源库，在游戏画面上叠加电台、音乐歌词、NPC 对话和警察无线电字幕。
 
-**使用前请准备好 GameSub 识别资源。** 识别资源可从 [Veyra LocalizationPlus 2.2.x · v2 发布页](https://github.com/liusihang/Veyra-LocalizationPlus/releases#release-v2.2.x-LocalizationPlus-v2) 按需下载，然后通过软件导入。程序包不含声纹库、字幕库或资源清单，也不会自动下载。只有资源库收录且匹配成功的片段才能显示字幕。程序不会将任意语音转写或在线翻译。
+**使用前请准备好 GameSub 识别资源。** 识别资源可从 [Veyra LocalizationPlus 资源发布页](https://github.com/liusihang/Veyra-LocalizationPlus/releases#release-localizationplus-db-2026.12.7) 按需下载，然后通过软件导入。程序包不含声纹库、字幕库或资源清单，也不会自动下载。只有资源库收录且匹配成功的片段才能显示字幕。程序不会将任意语音转写或在线翻译。
 
 [快速开始](#快速开始) · [识别模式](#识别模式) · [字幕布局与快捷键](#字幕布局与快捷键) · [常见问题](#常见问题) · [从源码构建](#从源码构建)
 
@@ -142,4 +142,4 @@ bash scripts/build_macos.sh --dist dist-macos
 
 - VeyraSub 采用 [GPL-3.0-or-later](LICENSE) 许可。
 - 项目沿用 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 的资源格式与识别工作，相关许可见[上游许可](licenses/Veyra-LocalizationPlus-GPL-3.0.txt)、[第三方声明](licenses/THIRD_PARTY_NOTICES.md)和 [audfprint 许可](licenses/LICENSE-audfprint)。
-- 界面字体 Noto Sans SC 采用 SIL Open Font License 1.1，详见[字体许可](licenses/NotoSansSC-OFL.txt)和[来源说明](licenses/FONT_SOURCE.md)。
+- 字幕使用系统字体，Windows 优先使用微软雅黑 UI，macOS 优先使用苹方。

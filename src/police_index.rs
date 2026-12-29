@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::{ptr, slice};
 
+#[cfg(windows)]
+mod mapping;
 const CACHE_WORDS: usize = 4 * 1024 * 1024 / 4;
 const MAX_RUNS: usize = 4096;
 const BUCKETS: usize = 1 << 19;
@@ -11,6 +13,8 @@ type Run = (u64, usize);
 
 pub struct Reader {
     file: File,
+    #[cfg(windows)]
+    mapped: Option<mapping::View>,
     base: u64,
     length: u64,
     runs: HashMap<Run, Box<[u32]>>,
@@ -49,6 +53,8 @@ impl Reader {
     pub(crate) fn new(file: File, base: u64, length: u64) -> Self {
         Self {
             file,
+            #[cfg(windows)]
+            mapped: None,
             base,
             length,
             runs: HashMap::new(),
@@ -58,6 +64,22 @@ impl Reader {
             rows: Vec::new(),
             ends: Vec::new(),
             times: Vec::new(),
+        }
+    }
+
+    pub(crate) fn enable_mapping(&mut self, _path: &std::path::Path) {
+        #[cfg(windows)]
+        {
+            if mapping::fixed_disk(_path) {
+                self.mapped = mapping::View::open(&self.file);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn release_view(&mut self) {
+        if let Some(view) = &mut self.mapped {
+            view.release();
         }
     }
 
@@ -83,6 +105,16 @@ impl Reader {
             return Ok(());
         }
         let offset = self.base + start * 4;
+        #[cfg(windows)]
+        if let Some(view) = &mut self.mapped {
+            let old = self.rows.len();
+            self.rows.resize(old + size, 0);
+            if view.copy(offset, &mut self.rows[old..]) {
+                return Ok(());
+            }
+            self.rows.truncate(old);
+            self.mapped = None;
+        }
         self.file.seek(SeekFrom::Start(offset)).map_err(|_| -3)?;
         let mut data = vec![0u32; size].into_boxed_slice();
         // A uint32 slice has no padding and all bit patterns are valid.
@@ -300,4 +332,38 @@ pub unsafe extern "C" fn veyra_police_probe_v1(
             used,
         )
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn mapped_runs_match_streaming_across_page_and_view_boundaries() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let open = || {
+        File::options()
+            .read(true)
+            .share_mode(1)
+            .open("src/police_index.rs")
+            .unwrap()
+    };
+    let words = (open().metadata().unwrap().len() - 3) / 4;
+    let mut mapped = Reader::new(open(), 3, words);
+    let mut stream = Reader::new(open(), 3, words);
+    mapped.mapped = mapping::View::open(&mapped.file);
+    assert!(mapped.mapped.is_some());
+    for i in 0..1600 {
+        if i == 1100 {
+            mapped.release_view();
+            mapped.release_view();
+        }
+        let n = 1 + (i % 100) as usize;
+        let start = i * 701 % (words - n as u64);
+        assert_eq!(mapped.run(start, n).unwrap(), stream.run(start, n).unwrap());
+    }
+    assert!(mapped.mapped.is_some());
+    assert_eq!(
+        mapped.run(words - 1, 1).unwrap(),
+        stream.run(words - 1, 1).unwrap()
+    );
+    assert!(mapped.run(words, 1).is_err());
+    assert!(mapped.run(0, 0).unwrap().is_empty());
 }

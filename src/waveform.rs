@@ -61,7 +61,7 @@ pub unsafe extern "C" fn veyra_resample_v1(
         || !(1..=16_000_000).contains(&frames)
         || count > 16_000_000
         || !(1..=2_000_001).contains(&ntaps)
-        || ntaps % 2 == 0
+        || ntaps.is_multiple_of(2)
         || count != (frames * up).div_ceil(down)
     {
         return -1;

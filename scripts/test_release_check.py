@@ -57,6 +57,8 @@ class ReleaseCheck(unittest.TestCase):
             gate.check(self.tag, path)
         with self.assertRaisesRegex(SystemExit, "Unexpected"):
             gate.check(self.tag, self.archive(extra="data/GameSub/resources.json"))
+        with self.assertRaisesRegex(SystemExit, "Unexpected font"):
+            gate.check(self.tag, self.archive(extra="assets/fonts/font.ttf"))
         with self.assertRaisesRegex(SystemExit, "macOS version"):
             gate.check(self.tag, self.archive(version="wrong"))
         with self.assertRaisesRegex(SystemExit, "changelog"):

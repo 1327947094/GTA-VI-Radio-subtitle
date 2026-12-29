@@ -26,7 +26,60 @@ fn stage<const WIDTH: usize>(a: &mut [Complex; N], plan: &Plan) {
     }
 }
 
-fn magnitude(x: &[f64], window: &[f64], hop: usize, out: &mut [f64]) {
+// Only the fixed landmark window may use this cache. A short signature is an
+// admission hint, never an identity: compare every PCM bit before reusing bins.
+// Disjoint/unaligned ticks only update the small tag table. Repeated frames
+// get storage on second sight, capped at ~2 MiB per recognition worker.
+#[derive(Default)]
+pub(crate) struct FrameCache {
+    tags: Vec<u64>,
+    slots: Vec<Option<Box<RawFrame>>>,
+    #[cfg(test)]
+    pub hits: usize,
+}
+
+struct RawFrame {
+    samples: [u32; N],
+    bins: [f64; BINS],
+}
+
+impl FrameCache {
+    fn slot(&mut self, samples: &[f32]) -> Option<&mut Option<Box<RawFrame>>> {
+        let mut key = 1u64;
+        for offset in [0, 127, 255, 383, 511] {
+            key = (key ^ samples[offset].to_bits() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        }
+        if self.tags.is_empty() {
+            self.tags.resize(4096, 0);
+            self.slots.resize_with(512, || None);
+        }
+        let tag = &mut self.tags[(key >> 52) as usize];
+        if std::mem::replace(tag, key) != key {
+            return None;
+        }
+        Some(&mut self.slots[(key >> 32) as usize & 511])
+    }
+}
+
+pub(crate) fn landmark_magnitude(
+    pcm: &[f32],
+    x: &[f64],
+    window: &[f64; N],
+    out: &mut [f64],
+    cache: &mut FrameCache,
+) {
+    debug_assert_eq!(pcm.len(), x.len());
+    debug_assert_eq!(out.len(), (x.len() / 256 + 1) * BINS);
+    magnitude(x, window, 256, out, Some((pcm, cache)));
+}
+
+fn magnitude(
+    x: &[f64],
+    window: &[f64],
+    hop: usize,
+    out: &mut [f64],
+    mut reuse: Option<(&[f32], &mut FrameCache)>,
+) {
     static PLAN: OnceLock<Plan> = OnceLock::new();
     let plan = PLAN.get_or_init(|| Plan {
         roots: std::array::from_fn(|i| {
@@ -38,17 +91,58 @@ fn magnitude(x: &[f64], window: &[f64], hop: usize, out: &mut [f64]) {
     let mut a = [(0., 0.); N];
     let frames = out.len() / BINS;
     for frame in 0..frames {
-        // Reflect without duplicating endpoints, including the final centered frame.
-        for i in 0..N {
-            let j = (frame * hop + i).abs_diff(N / 2);
-            let k = if j < x.len() {
-                j
-            } else {
-                2 * (x.len() - 1) - j
-            };
-            a[plan.reversed[i]] = (x[k] * window[i], 0.);
+        // Reflection depends on both window edges. Recompute both margins.
+        let mut store = None;
+        let center = frame * hop;
+        if center >= N / 2
+            && center + N / 2 <= x.len()
+            && let Some((pcm, cache)) = reuse.as_mut()
+        {
+            let samples = &pcm[center - N / 2..center + N / 2];
+            if let Some(slot) = cache.slot(samples) {
+                if let Some(previous) = slot.as_ref()
+                    && previous
+                        .samples
+                        .iter()
+                        .zip(samples)
+                        .all(|(&a, b)| a == b.to_bits())
+                {
+                    for (bin, &value) in previous.bins.iter().enumerate() {
+                        out[bin * frames + frame] = value;
+                    }
+                    #[cfg(test)]
+                    {
+                        cache.hits += 1;
+                    }
+                    continue;
+                }
+                store = Some((slot, samples));
+            }
         }
-        stage::<2>(&mut a, plan);
+        // Bit reversal puts samples half a window apart in adjacent slots.
+        // Fuse the real-input first butterfly with windowing on interior frames.
+        if center >= N / 2 && center + N / 2 <= x.len() {
+            let samples = &x[center - N / 2..center + N / 2];
+            for i in 0..N / 2 {
+                let left = samples[i] * window[i];
+                let right = samples[i + N / 2] * window[i + N / 2];
+                let k = plan.reversed[i];
+                a[k] = (left + right, 0.);
+                a[k + 1] = (left - right, 0.);
+            }
+        } else {
+            // Reflect without duplicating endpoints, including the final centered frame.
+            for i in 0..N {
+                let j = (frame * hop + i).abs_diff(N / 2);
+                let k = if j < x.len() {
+                    j
+                } else {
+                    2 * (x.len() - 1) - j
+                };
+                a[plan.reversed[i]] = (x[k] * window[i], 0.);
+            }
+            stage::<2>(&mut a, plan);
+        }
         stage::<4>(&mut a, plan);
         stage::<8>(&mut a, plan);
         stage::<16>(&mut a, plan);
@@ -56,9 +150,26 @@ fn magnitude(x: &[f64], window: &[f64], hop: usize, out: &mut [f64]) {
         stage::<64>(&mut a, plan);
         stage::<128>(&mut a, plan);
         stage::<256>(&mut a, plan);
-        stage::<512>(&mut a, plan);
+        // Only DC's butterfly contributes both outputs (DC and Nyquist).
+        let (lo, hi) = a.split_at_mut(N / 2);
+        let nyquist = (lo[0].0 - hi[0].0, lo[0].1 - hi[0].1);
+        for ((p, q), &(c, s)) in lo.iter_mut().zip(hi.iter()).zip(&plan.roots) {
+            p.0 += q.0 * c - q.1 * s;
+            p.1 += q.0 * s + q.1 * c;
+        }
+        hi[0] = nyquist;
         for (bin, &(re, im)) in a[..BINS].iter().enumerate() {
             out[bin * frames + frame] = (re * re + im * im).sqrt();
+        }
+        if let Some((slot, samples)) = store {
+            let entry = slot.get_or_insert_with(|| {
+                Box::new(RawFrame {
+                    samples: [0; N],
+                    bins: [0.; BINS],
+                })
+            });
+            entry.samples = std::array::from_fn(|i| samples[i].to_bits());
+            entry.bins = std::array::from_fn(|i| out[i * frames + frame]);
         }
     }
 }
@@ -90,6 +201,7 @@ pub unsafe extern "C" fn veyra_spectrum_v1(
             slice::from_raw_parts(window, N),
             hop,
             slice::from_raw_parts_mut(out, capacity),
+            None,
         );
     }
     0
@@ -468,4 +580,93 @@ pub unsafe extern "C" fn gs_peak_pair(
         }
     }
     used as i64
+}
+
+#[test]
+fn cross_tick_magnitude_is_bit_exact_for_shifts_edges_and_tag_collisions() {
+    let mut cache = FrameCache::default();
+    let window =
+        std::array::from_fn(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i + 1) as f64 / 513.).cos());
+    let mut audio: Vec<f32> = (0..30000)
+        .map(|i| ((i as f64 * 0.002).powi(2)).sin() as f32)
+        .collect();
+    for start in [0, 256, 512, 768, 2756, 5512, 64, 128, 192, 512, 512, 512] {
+        let pcm = &audio[start..start + 20001];
+        let x: Vec<f64> = pcm.iter().copied().map(f64::from).collect();
+        let mut expected = vec![0.; (x.len() / 256 + 1) * BINS];
+        let mut actual = expected.clone();
+        magnitude(&x, &window, 256, &mut expected, None);
+        landmark_magnitude(pcm, &x, &window, &mut actual, &mut cache);
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        // Same signature, different interior samples must never give a hit.
+        audio[2409] *= -1.;
+    }
+    assert!(cache.hits > 50);
+}
+
+#[test]
+fn real_input_fft_matches_full_complex_stages_bit_for_bit() {
+    let plan = Plan {
+        roots: std::array::from_fn(|i| {
+            let (s, c) = (-std::f64::consts::TAU * i as f64 / N as f64).sin_cos();
+            (c, s)
+        }),
+        reversed: std::array::from_fn(|i: usize| i.reverse_bits() >> (usize::BITS - N.ilog2())),
+    };
+
+    let window: [f64; N] =
+        std::array::from_fn(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i + 1) as f64 / 513.).cos());
+    let mut seed = 17u32;
+    for signal in 0..4 {
+        let x: [f64; N] = std::array::from_fn(|i| match signal {
+            0 => 1.,
+            1 => {
+                if i % 2 == 0 {
+                    1.
+                } else {
+                    -1.
+                }
+            }
+            2 => {
+                if i == N / 2 {
+                    1.
+                } else {
+                    0.
+                }
+            }
+            _ => {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                f64::from(seed as i32) / 2147483648.
+            }
+        });
+        let mut actual = [0.; 3 * BINS];
+        magnitude(&x, &window, N / 2, &mut actual, None);
+        let mut a = [(0., 0.); N];
+        for i in 0..N {
+            a[plan.reversed[i]] = (x[i] * window[i], 0.);
+        }
+        stage::<2>(&mut a, &plan);
+        stage::<4>(&mut a, &plan);
+        stage::<8>(&mut a, &plan);
+        stage::<16>(&mut a, &plan);
+        stage::<32>(&mut a, &plan);
+        stage::<64>(&mut a, &plan);
+        stage::<128>(&mut a, &plan);
+        stage::<256>(&mut a, &plan);
+        stage::<512>(&mut a, &plan);
+
+        for (bin, &(re, im)) in a[..BINS].iter().enumerate() {
+            let expected = (re * re + im * im).sqrt();
+            assert_eq!(
+                actual[3 * bin + 1].to_bits(),
+                expected.to_bits(),
+                "signal {signal}, bin {bin}"
+            );
+        }
+    }
 }

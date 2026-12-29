@@ -3,7 +3,7 @@
 //! 公开契约（`src/main.rs` / `src/caption.rs` 依赖）：
 //! - `CaptionContent { label: &'static str, main: String, secondary: Option<String> }`
 //! - `compose_caption(event: &CaptionEvent, mode: CaptionMode) -> Option<CaptionContent>`
-//! - `Overlay::create(font_path: &Path) -> Result<Overlay>`
+//! - `Overlay::create() -> Result<Overlay>`
 //! - `font_description(&self) -> String`、`work_area_logical(&self) -> (u32, u32)`
 //! - `hide_all`、`sync_layout`、`hide_region`
 //! - `render_caption` / `render_music`
@@ -20,8 +20,6 @@
 //! `render_*`。所有 AppKit/CoreGraphics/CoreText 操作都在主线程完成；`create`
 //! 初始化共享 `NSApplication`（Accessory：不出 Dock 图标）、`finishLaunching` 并
 //! 创建 4 个隐藏窗口；每次呈现后显式 flush `CATransaction` 并空转一圈主 RunLoop。
-
-use std::path::Path;
 
 use objc2::MainThreadMarker;
 use objc2::MainThreadOnly;
@@ -243,7 +241,7 @@ pub struct Overlay {
 
 impl Overlay {
     /// 初始化共享 NSApplication 与 4 个透明置顶窗口；不激活应用、不显示窗口。
-    pub fn create(font_path: &Path) -> Result<Self> {
+    pub fn create() -> Result<Self> {
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| crate::anyhow!("macOS 叠加层必须在主线程创建"))?;
         let app = NSApplication::sharedApplication(mtm);
@@ -264,7 +262,7 @@ impl Overlay {
             app.finishLaunching();
         }
 
-        let fonts = FontBook::load(font_path);
+        let fonts = FontBook::system();
         let geometry = primary_geometry(mtm).unwrap_or_else(fallback_geometry);
         crate::log_line(&format!(
             "叠加层: 字体 {}；主屏工作区 {}x{} pt",
@@ -292,7 +290,6 @@ impl Overlay {
         })
     }
 
-    /// 状态栏/设置界面显示：`Noto Sans SC（内置字体）` 或 `PingFang SC（系统回退）`。
     pub fn font_description(&self) -> String {
         self.fonts.book.description()
     }

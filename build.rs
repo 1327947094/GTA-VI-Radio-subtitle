@@ -135,7 +135,7 @@ fn push_resource(out: &mut Vec<u8>, type_id: u32, name_id: u32, language: u16, d
     out.extend_from_slice(&language.to_le_bytes()); // LanguageId
     out.extend_from_slice(&data_size.to_le_bytes()); // DataSize2 (duplicate)
     out.extend_from_slice(data);
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }

@@ -665,7 +665,7 @@ impl CallbackCtx {
                 return;
             }
             let bytes = buf.mDataByteSize as usize;
-            if bytes % 4 != 0 {
+            if !bytes.is_multiple_of(4) {
                 self.mark_fault();
                 return;
             }

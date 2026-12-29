@@ -96,6 +96,7 @@ struct AppCtx {
     /// Last `config.json` stamp this window has synced with.
     config_stamp: Option<FileStamp>,
     /// When the config file was last probed for external edits.
+    pending_edit: Option<PendingEdit>,
     config_checked: Instant,
     /// 0.6.0: 菜单栏状态项安装成功，归本窗口所有。
     tray_installed: bool,
@@ -159,6 +160,7 @@ impl AppCtx {
             resource_import: None,
             import_progress: Arc::default(),
             config_stamp,
+            pending_edit: None,
             config_checked: Instant::now(),
             tray_installed: false,
             tray_last_try: None,
@@ -795,6 +797,7 @@ fn focus_main_window(win: &MacWindow) {
 fn open_settings(win: &MacWindow) {
     let allowed = with_ctx(|ctx| {
         !ctx.exiting
+            && ctx.pending_edit.is_none()
             && !matches!(
                 ctx.snapshot.status,
                 BackendStatus::Starting | BackendStatus::Stopping
@@ -891,8 +894,12 @@ fn exit_from_click(_: &MacWindow) {
     request_exit();
 }
 
-fn reopen_editor(win: &MacWindow, cfg: config::Config, locked: bool) {
-    let _ = editor::open(cfg, win.work_area(), win.scale(), locked);
+fn reopen_editor(
+    win: &MacWindow,
+    cfg: config::Config,
+    locked: bool,
+) -> std::result::Result<(), String> {
+    editor::open(cfg, win.work_area(), win.scale(), locked)
 }
 
 // Shared main-window model (ends with its test module, hence last).

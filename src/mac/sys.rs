@@ -30,6 +30,7 @@ pub fn default_data_dir() -> PathBuf {
 
 /// 只读安装根目录：打包后的 `.app/Contents/Resources`，开发时为 `VeyraSub/` 源码目录。
 /// 可用 `VEYRASUB_INSTALL_DIR` 显式覆盖（测试/特殊部署用）。
+#[allow(dead_code)] // Used only by the GUI binary.
 pub fn install_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("VEYRASUB_INSTALL_DIR")
         && !dir.is_empty()
@@ -53,18 +54,12 @@ pub fn install_root() -> PathBuf {
         }
     }
     // 已在安装根目录内运行（例如 Contents/Resources/bin/veyrasub-core）。
-    if dir.join("assets").join("fonts").is_dir() || dir.join("runtime").is_dir() {
+    if dir.join("assets").join("icons").is_dir() || dir.join("runtime").is_dir() {
         return dir;
     }
     // 开发布局：VeyraSub/target[/<triple>]/<profile>/<exe> -> 向上找含 Cargo.toml 的 VeyraSub。
     for ancestor in exe.ancestors().skip(1) {
-        if ancestor.join("Cargo.toml").is_file()
-            && ancestor
-                .join("assets")
-                .join("fonts")
-                .join("NotoSansSC-VF.ttf")
-                .is_file()
-        {
+        if ancestor.join("Cargo.toml").is_file() {
             return ancestor.to_path_buf();
         }
     }

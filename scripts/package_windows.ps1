@@ -13,8 +13,15 @@ try {
     if ($Offline) { $flags += '--offline' }
     cargo build @flags --release --target-dir target/portable --bin veyrasub --bin veyrasub-core
     if ($LASTEXITCODE) { throw 'Portable build failed.' }
-    $json = cargo metadata @flags --format-version 1 --filter-platform x86_64-pc-windows-msvc
-    if ($LASTEXITCODE) { throw 'Cannot read package metadata.' }
+    # Cargo emits UTF-8 even when the Windows console uses a legacy code page.
+    $previousEncoding = [Console]::OutputEncoding
+    try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $json = cargo metadata @flags --format-version 1 --filter-platform x86_64-pc-windows-msvc
+        if ($LASTEXITCODE) { throw 'Cannot read package metadata.' }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
     $packages = ($json | ConvertFrom-Json).packages
     $version = ($packages | Where-Object name -eq 'veyrasub').version
     $files = [ordered]@{
@@ -23,8 +30,8 @@ try {
         'README.md' = 'docs/WINDOWS_PORTABLE.md'
         'CHANGELOG.md' = 'CHANGELOG.md'
     }
-    foreach ($file in @('LICENSE', 'assets/fonts/NotoSansSC-VF.ttf', 'licenses/NotoSansSC-OFL.txt', 'licenses/LICENSE-audfprint',
-            'licenses/FONT_SOURCE.md', 'licenses/Veyra-LocalizationPlus-GPL-3.0.txt',
+    foreach ($file in @('LICENSE', 'licenses/LICENSE-audfprint',
+            'licenses/Veyra-LocalizationPlus-GPL-3.0.txt',
             'licenses/THIRD_PARTY_NOTICES.md')) {
         $files[$file] = $file
     }

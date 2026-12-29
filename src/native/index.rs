@@ -29,7 +29,17 @@ struct Meta {
 }
 
 fn array(path: &Path, len: u64, widths: &[usize]) -> Result<(File, usize)> {
-    let mut f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Keep validated index files immutable while a view can reference them.
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let mut f = options
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut prefix = [0; 10];
     f.read_exact(&mut prefix)?;
     if &prefix[..8] != b"\x93NUMPY\x01\x00" {
@@ -54,42 +64,9 @@ fn array(path: &Path, len: u64, widths: &[usize]) -> Result<(File, usize)> {
     Err(format!("invalid shape, type or length: {}", path.display()).into())
 }
 
-fn table<T: TryFrom<u64>>(path: &Path, len: usize, widths: &[usize]) -> Result<Vec<T>> {
-    let (mut f, width) = array(path, len as u64, widths)?;
-    let mut buf = vec![0; len * width];
-    f.read_exact(&mut buf)?;
-    buf.chunks_exact(width)
-        .map(|row| {
-            let mut word = [0; 8];
-            word[..width].copy_from_slice(row);
-            T::try_from(u64::from_le_bytes(word)).map_err(|_| "table overflow".into())
-        })
-        .collect()
-}
+mod layout;
+use layout::Layout;
 
-enum Layout {
-    Compact(Vec<u32>),
-    Wide(Vec<u64>),
-}
-impl Layout {
-    fn run(&self, h: usize) -> (u64, usize) {
-        match self {
-            Self::Compact(v) => (v[h] as u64, (v[h + 1] - v[h]) as usize),
-            Self::Wide(v) => (v[h], (v[h + 1] - v[h]) as usize),
-        }
-    }
-}
-
-#[test]
-fn compact_runs_preserve_omitted_and_wide_offsets() {
-    let small = Layout::Compact(vec![0, 0, 13, 13, 254]);
-    assert_eq!(small.run(0), (0, 0));
-    assert_eq!(small.run(1), (0, 13));
-    assert_eq!(small.run(2), (13, 0));
-    assert_eq!(small.run(3), (13, 241));
-    let start = 1u64 << 32;
-    assert_eq!(Layout::Wide(vec![start, start + 7]).run(0), (start, 7));
-}
 pub(super) struct Index {
     layout: Layout,
     reader: Reader,
@@ -101,6 +78,11 @@ pub(super) struct Index {
     spectral: Option<spectral::Bank>,
 }
 impl Index {
+    #[cfg(windows)]
+    pub(super) fn release_view(&mut self) {
+        self.reader.release_view();
+    }
+
     pub fn music_info(&self, track: i64) -> Result<serde_json::Value> {
         let (info, _) = self.catalog.query(
             c"SELECT coalesce(info,'{}'),0 FROM tracks WHERE n=?",
@@ -153,7 +135,6 @@ impl Index {
         } else {
             None
         };
-        let counts: Vec<u32> = table(&part("counts"), SLOTS, &[2, 4])?;
         let spectral = if id == "police_unified" {
             spectral
                 .map(|p| spectral::Bank::open(p, &catalog, &meta.signature))
@@ -161,31 +142,19 @@ impl Index {
         } else {
             None
         };
-        let offsets: Vec<u64> = table(&part("offsets"), SLOTS + 1, &[4, 8])?;
-        if offsets[0] != 0
-            || offsets[SLOTS] != meta.stored_rows
-            || offsets.windows(2).zip(&counts).any(|(pair, &count)| {
-                let size = if count as usize > meta.cap && pair[0] == pair[1] {
-                    0
-                } else {
-                    count
-                };
-                pair[0].checked_add(size as u64) != Some(pair[1])
-            })
-        {
-            return Err("invalid posting offsets".into());
-        }
+        let layout = Layout::open(
+            &part("counts"),
+            &part("offsets"),
+            meta.cap,
+            meta.stored_rows,
+        )?;
         let (mut f, _) = array(&part("packed"), meta.stored_rows, &[4])?;
         let base = f.stream_position()?;
+        let mut reader = Reader::new(f, base, meta.stored_rows);
+        reader.enable_mapping(&part("packed"));
         Ok(Self {
-            // Validated consecutive offsets encode the stored count. Popular
-            // omitted runs have zero length and contribute no hits.
-            layout: if meta.stored_rows <= u32::MAX as u64 {
-                Layout::Compact(offsets.into_iter().map(|v| v as u32).collect())
-            } else {
-                Layout::Wide(offsets)
-            },
-            reader: Reader::new(f, base, meta.stored_rows),
+            layout,
+            reader,
             police_hits: Vec::new(),
             police_sizes: Vec::new(),
             bits: meta.frame_bits,

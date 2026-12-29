@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::hash_map::Entry;
 pub(super) struct Cache<'a> {
+    prepared: Option<Prepared>,
     scratch: &'a mut Scratch,
     lag_us: u64,
     stats: &'a mut QueryStats,
@@ -21,6 +22,7 @@ impl<'a> Cache<'a> {
         spectra: &'a mut Spectra,
     ) -> Self {
         Self {
+            prepared: None,
             lag_us,
             stats,
             scratch,
@@ -31,7 +33,8 @@ impl<'a> Cache<'a> {
     }
 
     // Density retries and enhanced passes run consecutively for one view.
-    // Retain storage across ticks, but never reuse the previous tick's values.
+    // Normalization depends on the whole window. Only raw FFT frames in
+    // Scratch can survive a view change, after comparing the complete PCM.
     fn select(&mut self, view: &'static str, len: usize) {
         if self.active != Some((view, len)) {
             self.active = Some((view, len));
@@ -192,8 +195,123 @@ fn fingerprints<'a>(
     )
 }
 
+struct Prepared {
+    raw: Vec<[u32; 2]>,
+    merged: std::result::Result<Vec<[u32; 2]>, String>,
+}
+
+fn rescue(
+    mut merged: Vec<[u32; 2]>,
+    pcm: &[f32],
+    view: &'static str,
+    c: &Config,
+    cache: &mut Cache,
+) -> Result<Vec<[u32; 2]>> {
+    merged.extend(extract_cached(
+        pcm,
+        c.density,
+        [64, 192],
+        false,
+        None,
+        cache.scratch,
+    )?);
+    merged.extend(extract_cached(
+        pcm,
+        c.density,
+        [0, 128],
+        true,
+        Some(cache.spectra),
+        cache.scratch,
+    )?);
+    if c.overlap_density > 0. && c.overlap_density != c.density {
+        merged.extend_from_slice(fingerprints(cache, view, pcm, c.overlap_density)?)
+    }
+    // Extraction has finished. Its set is cleared before each new pass.
+    let seen = &mut cache.scratch.seen;
+    seen.clear();
+    seen.reserve(merged.len());
+    merged.retain(|&p| seen.insert(p));
+    Ok(merged)
+}
+
+struct Job {
+    name: &'static str,
+    pcm: Vec<f32>,
+    reply: std::sync::mpsc::SyncSender<Prepared>,
+}
+
+pub(super) struct SideWorker {
+    jobs: Option<std::sync::mpsc::SyncSender<Job>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SideWorker {
+    pub(super) fn start(cfg: Config) -> std::io::Result<Self> {
+        let (jobs, input) = std::sync::mpsc::sync_channel::<Job>(1);
+        let thread = std::thread::Builder::new()
+            .name("police-fingerprints".into())
+            .spawn(move || {
+                let mut scratch = Scratch::default();
+                let mut spectra = Spectra::default();
+                while let Ok(job) = input.recv() {
+                    let mut stats = QueryStats::default();
+                    let mut cache = Cache::new(0, &mut stats, &mut scratch, &mut spectra);
+                    if let Ok(rows) = fingerprints(&mut cache, job.name, &job.pcm, cfg.density) {
+                        let raw = rows.to_vec();
+                        let merged = rescue(raw.clone(), &job.pcm, job.name, &cfg, &mut cache)
+                            .map_err(|e| e.to_string());
+                        let _ = job.reply.send(Prepared { raw, merged });
+                    }
+                }
+            })?;
+        Ok(Self {
+            jobs: Some(jobs),
+            thread: Some(thread),
+        })
+    }
+    fn submit(
+        &self,
+        name: &'static str,
+        pcm: &[f32],
+    ) -> Option<std::sync::mpsc::Receiver<Prepared>> {
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        self.jobs
+            .as_ref()?
+            .try_send(Job {
+                name,
+                pcm: pcm.to_vec(),
+                reply,
+            })
+            .ok()?;
+        Some(rx)
+    }
+}
+
+impl Drop for SideWorker {
+    fn drop(&mut self) {
+        drop(self.jobs.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Channel {
     pub(super) fn search(
+        &mut self,
+        mid: &[f32],
+        sides: Option<[&[f32]; 2]>,
+        now: f64,
+        cache: &mut Cache,
+    ) -> Result<Outcome> {
+        let outcome = self.search_inner(mid, sides, now, cache);
+        // Results own their data. Release resident file pages even on errors.
+        #[cfg(windows)]
+        self.index.release_view();
+        outcome
+    }
+
+    fn search_inner(
         &mut self,
         mid: &[f32],
         sides: Option<[&[f32]; 2]>,
@@ -265,7 +383,21 @@ impl Channel {
             inputs.swap(1, 2);
         }
         let mut results = Vec::with_capacity(inputs.len());
-        for &(name, pcm) in &inputs {
+        // At most one side ahead. Jobs own their samples and a private reply
+        // channel, so an early exit can never feed stale marks into a new tick.
+        let mut next = None;
+        for (i, &(name, pcm)) in inputs.iter().enumerate() {
+            cache.prepared = next
+                .take()
+                .and_then(|rx: std::sync::mpsc::Receiver<Prepared>| rx.recv().ok());
+            if budget.is_none()
+                && cache.lag_us < 100_000
+                && let Some(worker) = &self.side
+                && let Some(&(side, samples)) = inputs.get(i + 1)
+                && !quiet(samples, &self.cfg)
+            {
+                next = worker.submit(side, samples);
+            }
             let may_skip = budget == Some(name)
                 && results
                     .iter()
@@ -333,7 +465,11 @@ impl Channel {
         if self.id == "police_unified" {
             cache.stats.police_probes += 1;
         }
-        let rows = fingerprints(cache, view, pcm, c.density)?;
+        let prepared = cache.prepared.take();
+        let rows = match &prepared {
+            Some(p) => &p.raw[..],
+            None => fingerprints(cache, view, pcm, c.density)?,
+        };
         out.num = rows.len();
         if self.id == "police_unified" {
             let pending = self.tracker.pending(now);
@@ -347,29 +483,12 @@ impl Channel {
                     return Ok(out);
                 }
                 let raw_lead = has_lead(&out.evidence);
-                let mut merged = rows.to_vec();
+                let raw = prepared.is_none().then(|| rows.to_vec());
                 cache.stats.rescues += 1;
-                merged.extend(extract_cached(
-                    pcm,
-                    c.density,
-                    [64, 192],
-                    false,
-                    None,
-                    cache.scratch,
-                )?);
-                merged.extend(extract_cached(
-                    pcm,
-                    c.density,
-                    [0, 128],
-                    true,
-                    Some(cache.spectra),
-                    cache.scratch,
-                )?);
-                if c.overlap_density > 0. && c.overlap_density != c.density {
-                    merged.extend_from_slice(fingerprints(cache, view, pcm, c.overlap_density)?)
-                }
-                let mut seen = HashSet::new();
-                merged.retain(|&p| seen.insert(p));
+                let merged = match raw {
+                    Some(rows) => rescue(rows, pcm, view, c, cache)?,
+                    None => prepared.ok_or("missing side fingerprints")?.merged?,
+                };
                 out.num = merged.len();
                 out.stage = "rescue";
                 out.evidence = self.index.police(&merged, c, pcm, None, view == "mid")?;
