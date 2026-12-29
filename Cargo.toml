@@ -27,7 +27,7 @@ path = "src/bin/veyrasub.rs"
 [dependencies]
 zip = { version = "4", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-ruzstd = "0.8"
+ruzstd = "0.9"
 sha2 = "0.10"
 unicode-segmentation = "1.13.3"
 miniz_oxide = "0.8"
