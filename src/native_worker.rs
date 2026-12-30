@@ -799,7 +799,7 @@ fn replay_dj_lyrics() {
     let start = std::time::Instant::now();
     let mut lines = std::collections::BTreeSet::new();
     let mut snapshots = 0;
-    for block in input.chunks_exact(441 * 4).take(4050) {
+    for block in input.as_chunks::<{ 441 * 4 }>().0.iter().take(4050) {
         let samples: Vec<_> = block
             .as_chunks::<2>()
             .0

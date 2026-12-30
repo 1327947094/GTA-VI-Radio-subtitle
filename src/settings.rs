@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -663,21 +663,21 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
 
 /// Write an instance descriptor so the desktop app can adopt this running
 /// core instead of starting a duplicate overlay.
-pub fn write_instance_file(path: &PathBuf, url: &str, font: &str, token: &str) -> Result<()> {
+pub fn write_instance_file(path: &Path, url: &str, font: &str, token: &str) -> Result<()> {
     write_descriptor(
         path,
         json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token}),
     )
 }
 
-pub fn write_subtitle_file(path: &std::path::Path, url: &str) -> Result<()> {
+pub fn write_subtitle_file(path: &Path, url: &str) -> Result<()> {
     write_descriptor(
         path,
         json!({"pid": std::process::id(), "settings_url": url, "url": format!("{url}api/subtitles")}),
     )
 }
 
-fn write_descriptor(path: &std::path::Path, data: Value) -> Result<()> {
+fn write_descriptor(path: &Path, data: Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
