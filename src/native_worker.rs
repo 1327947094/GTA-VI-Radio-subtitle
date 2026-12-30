@@ -773,3 +773,68 @@ fn overlapping_police_snapshots_do_not_repeat_shared_cues() {
         "B"
     );
 }
+
+#[test]
+#[ignore = "requires external Flash FM DJ overlap replay (44100 Hz stereo s16le) and manifest"]
+fn replay_dj_lyrics() {
+    let manifest = PathBuf::from(std::env::var_os("VEYRA_TEST_MANIFEST").unwrap());
+    let input = std::fs::read(std::env::var_os("VEYRA_TEST_DJ_PCM").unwrap()).unwrap();
+    let mut converter = Converter::new(crate::protocol::AudioFormat {
+        sample_rate: 44100,
+        channels: 2,
+        channel_mask: 3,
+    });
+    let mut engine = Engine::open(&manifest, true).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let events = WorkerEvents {
+        tx,
+        overlay: thread::current(),
+        ready: std::cell::Cell::new(None),
+    };
+    let mut cfg = crate::config::Config::default();
+    cfg.sharing.enabled = true;
+    let mut display = Display::default();
+    let mut pcm = Vec::new();
+    let mut lyrics = crate::music::MusicController::new();
+    let start = std::time::Instant::now();
+    let mut lines = std::collections::BTreeSet::new();
+    let mut snapshots = 0;
+    for block in input.chunks_exact(441 * 4).take(4050) {
+        let samples: Vec<_> = block
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b) as f32 / 32768.)
+            .collect();
+        converter.push(&samples, &mut pcm);
+        for row in engine.push_stereo(&pcm).unwrap() {
+            let at = micros(row.end_sample as f64 / RATE as f64);
+            let check = row.channel == "music" && (28_000_000..40_000_000).contains(&at);
+            display.publish(&engine, row, 0, &events).unwrap();
+            let now = start + Duration::from_micros(at as u64);
+            for event in rx.try_iter() {
+                if let AppEvent::Music(m) = event {
+                    lyrics.on_event(m, at, now, 0);
+                }
+            }
+            lyrics.tick(at, now, 0);
+            if check {
+                let song = lyrics
+                    .active()
+                    .unwrap_or_else(|| panic!("music lost at {at}"));
+                assert_eq!(song.title, "Jaded");
+                let items = crate::sharing::items(&cfg, &crate::CaptionState::new(), Some(song));
+                let line = &items[0];
+                assert_eq!(line["resource"], "music");
+                if let Some(i) = line["index"].as_i64() {
+                    assert!(!line["source"].as_str().unwrap().is_empty());
+                    lines.insert(i);
+                }
+                snapshots += 1;
+            }
+        }
+    }
+    println!("music snapshots={snapshots}, lyric indices={lines:?}");
+    assert_eq!(snapshots, 24);
+    assert!(lines.is_superset(&[2, 3, 4, 5].into_iter().collect()));
+}

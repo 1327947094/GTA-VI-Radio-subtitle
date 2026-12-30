@@ -1,7 +1,7 @@
 //! Tiny loopback-only HTTP server hosting the local JSON control API used
 //! by the desktop app. There is no web settings page.
 //! Binding to 127.0.0.1 with an ephemeral port means no firewall prompt and no
-//! exposure on the LAN. Every request must carry the per-instance token
+//! exposure on the LAN. Every control request must carry the per-instance token
 //! (`X-Veyra-Token`, published in `runtime/instance.json`) and a loopback
 //! `Host` header, so web pages and other local processes cannot drive the
 //! core just by finding the port. `GET /api/state` supports long polling:
@@ -24,7 +24,18 @@ use std::time::{Duration, Instant};
 pub const ACTION_QUIT: u32 = 1;
 pub const ACTION_TOGGLE_VISIBLE: u32 = 2;
 
+#[derive(Default)]
+struct SubtitleSnapshot {
+    config_rev: u64,
+    rev: u64,
+    enabled: bool,
+    items: Vec<Value>,
+    track_id: String,
+    track: Option<crate::MusicState>,
+}
+
 pub struct Shared {
+    subtitles: Mutex<SubtitleSnapshot>,
     pub config: Mutex<Config>,
     pub status: Mutex<RuntimeStatus>,
     pub config_path: PathBuf,
@@ -50,6 +61,69 @@ pub struct Shared {
 }
 
 impl Shared {
+    pub fn publish_subtitles(
+        &self,
+        config_rev: u64,
+        enabled: bool,
+        items: Vec<Value>,
+        song: Option<&crate::MusicState>,
+    ) {
+        let mut state = self.subtitles.lock().unwrap_or_else(|e| e.into_inner());
+        state.config_rev = config_rev;
+        // Only retain lyrics for a song that passed BOTH resource filters.
+        let song = song.filter(|_| enabled && items.iter().any(|item| item["resource"] == "music"));
+        let changed = match (&state.track, song) {
+            (Some(old), Some(new)) => {
+                old.audio_id != new.audio_id
+                    || old.title != new.title
+                    || old.artist != new.artist
+                    || old.instrumental != new.instrumental
+                    || (!Arc::ptr_eq(&old.cues, &new.cues) && old.cues != new.cues)
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if changed || state.enabled != enabled || state.items != items {
+            state.rev = state.rev.wrapping_add(1);
+            if changed {
+                state.track_id = format!("{}-{}", std::process::id(), state.rev);
+                state.track = song.cloned();
+            }
+            state.enabled = enabled;
+            state.items = items;
+        }
+    }
+
+    fn subtitle_response(&self, known: Option<&str>) -> (Value, Option<String>) {
+        let state = self.subtitles.lock().unwrap_or_else(|e| e.into_inner());
+        // Suppress old results until the overlay applies the new filters.
+        let enabled = state.enabled && state.config_rev == self.config_rev.load(Ordering::SeqCst);
+        let mut items = if enabled {
+            state.items.clone()
+        } else {
+            Vec::new()
+        };
+        let rev = state.rev;
+        let cues = state.track.as_ref().map(|s| s.cues.clone());
+        let id = state.track_id.clone();
+        drop(state);
+        let mut cookie = None;
+        if let Some(cues) = cues
+            && let Some(row) = items.iter_mut().find(|r| r["resource"] == "music")
+        {
+            row["track_id"] = json!(id);
+            if known != Some(id.as_str()) {
+                row["lyrics"] =
+                    Value::Array(cues.iter().map(crate::sharing::timed_lyric).collect());
+                cookie = Some(id);
+            }
+        }
+        (
+            json!({"version":1, "enabled":enabled, "rev":rev, "items":items}),
+            cookie,
+        )
+    }
+
     pub fn new(config_path: PathBuf, config: Config) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             config: Mutex::new(config),
@@ -61,6 +135,7 @@ impl Shared {
             action: AtomicU32::new(0),
             overlay: thread::current(),
             token: generate_token()?,
+            subtitles: Mutex::default(),
             port: AtomicU16::new(0),
             state_rev: Mutex::new(0),
             state_changed: Condvar::new(),
@@ -233,6 +308,7 @@ struct Request {
     host: Option<String>,
     token: Option<String>,
     has_origin: bool,
+    known_track: Option<String>,
 }
 
 fn read_request(stream: &mut TcpStream) -> Result<Request> {
@@ -271,6 +347,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
     let mut host = None;
     let mut token = None;
     let mut has_origin = false;
+    let mut known_track = None;
     for line in lines {
         if let Some((name, value)) = line.split_once(':') {
             let value = value.trim();
@@ -284,8 +361,12 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
                 if host.replace(value.to_string()).is_some() {
                     bail!("重复 Host");
                 }
+            } else if name.trim().eq_ignore_ascii_case("cookie") {
+                known_track = value
+                    .split(';')
+                    .find_map(|pair| pair.trim().strip_prefix("veyra_track="))
+                    .map(str::to_owned);
             } else if name.trim().eq_ignore_ascii_case("origin") {
-                // Only native clients are supported, including on loopback.
                 has_origin = true;
             } else if name.trim().eq_ignore_ascii_case("x-veyra-token")
                 && token.replace(value.to_string()).is_some()
@@ -314,10 +395,34 @@ fn read_request(stream: &mut TcpStream) -> Result<Request> {
         host,
         token,
         has_origin,
+        known_track,
     })
 }
 
 fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    respond_http(stream, status, content_type, body, false, None);
+}
+
+fn respond_http(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    public: bool,
+    track: Option<&str>,
+) {
+    let cors = if public {
+        "Access-Control-Allow-Origin: *\r\n"
+    } else {
+        ""
+    };
+    let cookie = track
+        .map(|id| {
+            format!(
+                "Set-Cookie: veyra_track={id}; Path=/api/subtitles; HttpOnly; SameSite=Strict\r\n"
+            )
+        })
+        .unwrap_or_default();
     let reason = match status {
         200 => "OK",
         204 => "No Content",
@@ -330,7 +435,7 @@ fn respond(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8])
         _ => "OK",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\n{cors}{cookie}Content-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -346,6 +451,7 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
         host,
         token,
         has_origin,
+        known_track,
     } = match read_request(&mut stream) {
         Ok(v) => v,
         Err(_) => {
@@ -357,12 +463,13 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
         Some((path, query)) => (path, query),
         None => (target.as_str(), ""),
     };
-    // Auth: loopback Host (anti DNS-rebinding) + per-instance token.
+    // Only the public subtitle GET accepts browser origins and anonymous reads.
     let port = shared.port.load(Ordering::SeqCst);
     let host_ok = host
         .as_deref()
         .is_some_and(|h| h == format!("127.0.0.1:{port}"));
-    if path.starts_with("/api/") && (!host_ok || has_origin) {
+    let read_subtitles = method == "GET" && path == "/api/subtitles";
+    if path.starts_with("/api/") && (!host_ok || (has_origin && !read_subtitles)) {
         respond(
             &mut stream,
             403,
@@ -371,7 +478,10 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
         );
         return Ok(());
     }
-    if path.starts_with("/api/") && !token_matches(&shared.token, token.as_deref()) {
+    if path.starts_with("/api/")
+        && !read_subtitles
+        && !token_matches(&shared.token, token.as_deref())
+    {
         respond(
             &mut stream,
             401,
@@ -381,6 +491,21 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
         return Ok(());
     }
     match (method.as_str(), path) {
+        ("GET", "/api/subtitles") => {
+            let known = query
+                .split('&')
+                .find_map(|q| q.strip_prefix("known_track="))
+                .or(known_track.as_deref());
+            let (payload, cookie) = shared.subtitle_response(known);
+            respond_http(
+                &mut stream,
+                200,
+                "application/json; charset=utf-8",
+                payload.to_string().as_bytes(),
+                true,
+                cookie.as_deref(),
+            );
+        }
         ("GET", "/api/state") => {
             // Long polling: `since` is the last revision the client saw;
             // `wait_ms` (capped at 30 s) blocks until the revision moves.
@@ -539,11 +664,23 @@ fn handle_connection(mut stream: TcpStream, shared: Arc<Shared>) -> Result<()> {
 /// Write an instance descriptor so the desktop app can adopt this running
 /// core instead of starting a duplicate overlay.
 pub fn write_instance_file(path: &PathBuf, url: &str, font: &str, token: &str) -> Result<()> {
+    write_descriptor(
+        path,
+        json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token}),
+    )
+}
+
+pub fn write_subtitle_file(path: &std::path::Path, url: &str) -> Result<()> {
+    write_descriptor(
+        path,
+        json!({"pid": std::process::id(), "settings_url": url, "url": format!("{url}api/subtitles")}),
+    )
+}
+
+fn write_descriptor(path: &std::path::Path, data: Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let data =
-        json!({"pid": std::process::id(), "settings_url": url, "font": font, "token": token});
     // Publish in one rename so readers never observe a partial token.
     let temp = path.with_extension(format!("{}.tmp", generate_token()?));
     let mut options = fs::OpenOptions::new();
@@ -724,6 +861,84 @@ mod tests {
         shared.mark_applied(2);
         assert!(waiter.join().unwrap());
         assert!(shared.wait_applied(2, Duration::ZERO));
+    }
+
+    #[test]
+    fn subtitle_endpoint_is_read_only_and_clears_old_results() {
+        let shared = Shared::new(PathBuf::new(), Config::default()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        shared.port.store(addr.port(), Ordering::SeqCst);
+        let get = |path: &str, headers: &str, status: u16| {
+            let mut client = TcpStream::connect(addr).unwrap();
+            write!(
+                client,
+                "GET {path} HTTP/1.1\r\nHost: {addr}\r\n{headers}\r\n"
+            )
+            .unwrap();
+            handle_connection(listener.accept().unwrap().0, shared.clone()).unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with(&format!("HTTP/1.1 {status} ")));
+            assert_eq!(
+                response.contains("Access-Control-Allow-Origin: *"),
+                status == 200
+            );
+            serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        get("/api/state", "", 401);
+        get("/api/subtitles/extra", "", 401);
+        get("/api/subtitles", "Origin: https://example.org\r\n", 200);
+        let read = || get("/api/subtitles", "", 200);
+        assert_eq!(read()["enabled"], false);
+        shared.publish_subtitles(
+            1,
+            true,
+            vec![json!({"resource":"npc","source":"你好"})],
+            None,
+        );
+        assert_eq!(read()["items"][0]["source"], "你好");
+        let mut cfg = Config::default();
+        cfg.sharing.enabled = true;
+        let mut song = crate::demo_music_snapshot(0, &[0, 1, 2], 0);
+        let publish = |song: &crate::MusicState, cfg: &Config| {
+            let items = crate::sharing::items(cfg, &crate::CaptionState::new(), Some(song));
+            shared.publish_subtitles(1, true, items, Some(song));
+        };
+        publish(&song, &cfg);
+        let first = read();
+        let row = &first["items"][0];
+        let id = row["track_id"].as_str().unwrap();
+        assert_eq!(row["lyrics"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            row["lyrics"][1]["start_seconds"],
+            song.cues[1].start_seconds
+        );
+        assert_eq!(row["lyrics"][1]["end_seconds"], song.cues[1].end_seconds);
+        assert_eq!(read(), first, "independent receiver");
+        song.current_index = 1;
+        publish(&song, &cfg);
+        let next = get(&format!("/api/subtitles?known_track={id}"), "", 200);
+        let current = &next["items"][0];
+        assert!(current.get("lyrics").is_none());
+        assert_eq!(current["source"], song.cues[1].original);
+        assert_eq!(current["translation"], song.cues[1].translation);
+        assert_eq!(current["start_seconds"], row["lyrics"][1]["start_seconds"]);
+        let header = format!("Cookie: veyra_track={id}\r\n");
+        assert_eq!(get("/api/subtitles", &header, 200), next);
+        assert_eq!(get("/api/subtitles?known_track=", &header, 200), read());
+        song.audio_id = "different".into();
+        publish(&song, &cfg);
+        let switched = get("/api/subtitles", &header, 200);
+        assert_ne!(switched["items"][0]["track_id"], id);
+        assert_eq!(switched["items"][0]["lyrics"], row["lyrics"]);
+        cfg.sharing.resources.clear();
+        publish(&song, &cfg);
+        assert_eq!(read()["items"], json!([]));
+        shared.config_rev.store(2, Ordering::SeqCst);
+        assert_eq!(read()["items"], json!([]));
+        shared.publish_subtitles(2, false, Vec::new(), None);
+        assert_eq!(read()["enabled"], false);
     }
 
     #[test]

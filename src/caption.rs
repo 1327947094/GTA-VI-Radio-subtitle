@@ -25,15 +25,14 @@ fn queue_capacity(delay_ms: i32) -> usize {
 const REGION_COUNT: usize = 4;
 const POLICE_MIN_US: i64 = 1_000_000;
 
-/// Measure the full stack before sacrificing text. Prefer both main lines
-/// over an unreadably small bilingual layout in a short police region.
-pub fn fit_police_stack(needed: f32, height: f32, fit: &mut f32, secondary: &mut bool) -> bool {
+/// Keep both languages while fitting a card. Only fall back to the main
+/// text if even the minimum size cannot accommodate the bilingual layout.
+pub fn fit_caption(needed: f32, height: f32, fit: &mut f32, secondary: &mut bool) -> bool {
     if needed <= height {
         return true;
     }
-    let floor = if *secondary { 0.5 } else { 0.3 };
-    if *fit > floor {
-        *fit = (*fit - 0.1).max(floor);
+    if *fit > 0.3 {
+        *fit = (*fit - 0.08).max(0.3);
     } else if *secondary {
         *secondary = false;
         *fit = 1.0;
@@ -355,7 +354,22 @@ impl CaptionState {
                     }
                     secondary.push_str(&text);
                 }
-                card.event = line.event.clone();
+                // Share the same stack as the overlay, with aligned source/translation lines.
+                if !card.event.has_translation {
+                    card.event.translation.clone_from(&card.event.source);
+                }
+                card.event.source.push('\n');
+                card.event.source.push_str(&line.event.source);
+                card.event.translation.push('\n');
+                card.event
+                    .translation
+                    .push_str(if line.event.is_translated() {
+                        &line.event.translation
+                    } else {
+                        &line.event.source
+                    });
+                card.event.has_translation |= line.event.is_translated();
+                card.event.valid_until_us = line.event.valid_until_us;
             } else {
                 active = Some(ActiveCaption {
                     event: line.event.clone(),
@@ -546,12 +560,12 @@ mod tests {
     }
 
     #[test]
-    fn police_stack_fitting_prioritizes_main_lines() {
+    fn bilingual_fitting_preserves_both_languages() {
         let (mut fit, mut secondary) = (1.0, true);
         for _ in 0..20 {
             let needed = 50.0 + fit * if secondary { 240.0 } else { 120.0 };
-            if fit_police_stack(needed, 145.0, &mut fit, &mut secondary) {
-                assert!(!secondary && needed <= 145.0);
+            if fit_caption(needed, 145.0, &mut fit, &mut secondary) {
+                assert!(secondary && needed <= 145.0);
                 return;
             }
         }

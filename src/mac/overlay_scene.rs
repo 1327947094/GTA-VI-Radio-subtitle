@@ -125,8 +125,6 @@ pub fn draw_caption(
     canvas.fill_rounded_rect(pad_x, pad_y, pill_w, pill_h, pill_h / 2.0, color(rgb, 0.17));
     shadow.draw(canvas, &label_layout, pad_x + 9.0, pad_y + 1.0, rgb, 1.0);
 
-    // 构建主/次字幕布局并收缩到区域高度内：次行 2 → 1 → 去掉，主行 3 → 2 → 1，
-    // 再按 0.08 步长有限缩小字号（下限 0.55），与原 Windows 版策略一致。
     let mut main_lines = 3u32;
     let mut sec_lines = 2u32;
     let mut allow_sec = content.secondary.is_some();
@@ -175,31 +173,15 @@ pub fn draw_caption(
         let sec_h = secondary_layout.as_ref().map(TextLayout::height);
         let needed =
             pad_y * 2.0 + pill_h + gap_label + main_h + sec_h.map_or(0.0, |sh| gap_text + sh);
-        if stacked {
-            if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
-                break;
-            }
-            continue;
-        }
-        if needed <= h || fit <= 0.56 {
-            break;
-        }
-        if secondary_layout.is_some() && sec_lines > 1 {
-            sec_lines -= 1;
-            continue;
-        }
-        if secondary_layout.is_some() {
-            allow_sec = false;
-            continue;
-        }
-        if main_lines > 1 {
+        // Shrink wrapped text first, then reduce the line count before dropping a language.
+        if !stacked && needed > h && fit <= 0.7 && (sec_lines > 1 || main_lines > 1) {
+            sec_lines = 1;
             main_lines -= 1;
             continue;
         }
-        fit = (fit - 0.08).max(0.55);
-        main_lines = 1;
-        sec_lines = 1;
-        allow_sec = content.secondary.is_some();
+        if crate::caption::fit_caption(needed, h, &mut fit, &mut allow_sec) {
+            break;
+        }
     }
 
     let main_h = main_layout.height();

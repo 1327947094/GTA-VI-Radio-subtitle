@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
@@ -197,9 +197,27 @@ fn convert_packet(data: &[u8], frames: u32, fmt: &MixFormat) -> Result<Vec<f32>>
 }
 
 struct Session {
+    default_watch: Option<(IMMDeviceEnumerator, String)>,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     fmt: MixFormat,
+}
+
+fn endpoint_id(device: &IMMDevice) -> Result<String> {
+    unsafe {
+        let ptr = device.GetId()?;
+        let id = ptr.to_string();
+        CoTaskMemFree(Some(ptr.0 as *const c_void));
+        Ok(id?)
+    }
+}
+
+fn default_changed(enumerator: &IMMDeviceEnumerator, active: &str) -> bool {
+    // During hotplug Windows can briefly have no default. Retry on the next poll.
+    unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+        .ok()
+        .and_then(|device| endpoint_id(&device).ok())
+        .is_some_and(|id| id != active)
 }
 
 fn open_session(device_id: Option<&str>) -> Result<Session> {
@@ -217,6 +235,11 @@ fn open_session(device_id: Option<&str>) -> Result<Session> {
             _ => enumerator
                 .GetDefaultAudioEndpoint(eRender, eConsole)
                 .context("没有可用的默认音频输出设备")?,
+        };
+        let default_watch = if device_id.is_none_or(str::is_empty) {
+            Some((enumerator, endpoint_id(&device)?))
+        } else {
+            None
         };
         let client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
@@ -242,6 +265,7 @@ fn open_session(device_id: Option<&str>) -> Result<Session> {
         let fmt = parsed?;
         client.Start().context("启动 WASAPI 回环采集失败")?;
         Ok(Session {
+            default_watch,
             client,
             capture,
             fmt,
@@ -258,8 +282,7 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
             let default_id = enumerator
                 .GetDefaultAudioEndpoint(eRender, eConsole)
                 .ok()
-                .and_then(|d| d.GetId().ok())
-                .map(|p| p.to_string().unwrap_or_default())
+                .and_then(|d| endpoint_id(&d).ok())
                 .unwrap_or_default();
             let collection: IMMDeviceCollection =
                 enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
@@ -269,8 +292,9 @@ pub fn list_devices() -> Result<Vec<DeviceInfo>> {
                 let Ok(device) = collection.Item(index) else {
                     continue;
                 };
-                let Ok(id_ptr) = device.GetId() else { continue };
-                let id = id_ptr.to_string().unwrap_or_default();
+                let Ok(id) = endpoint_id(&device) else {
+                    continue;
+                };
                 let mut name = String::new();
                 if let Ok(store) = device.OpenPropertyStore(STGM_READ)
                     && let Ok(prop) = store.GetValue(&PKEY_Device_FriendlyName)
@@ -317,6 +341,7 @@ pub fn spawn_capture(
             unsafe {
                 let init = CoInitializeEx(None, COINIT_MULTITHREADED);
                 let mut reported_error = false;
+                let mut epoch = 0u64;
                 while !stop.load(Ordering::Relaxed) {
                     let session = match open_session(device_id.as_deref()) {
                         Ok(s) => s,
@@ -338,13 +363,24 @@ pub fn spawn_capture(
                         float: matches!(fmt.kind, SampleKind::Float32 | SampleKind::Float64),
                         device_label: device_label.clone(),
                     });
-                    let mut epoch: u64 = 1;
+                    // Even identical mix formats must start a fresh recognition stream.
+                    epoch = epoch.wrapping_add(1).max(1);
+                    let mut last_check = Instant::now();
                     let mut dropped_frames = 0u64;
                     let mut last_end_us: Option<i64> = None;
                     let mut last_qpc_us: Option<i64> = None;
                     let mut failure: Option<crate::error::Error> = None;
 
                     'capture: while !stop.load(Ordering::Relaxed) {
+                        // A still-connected old output may stay silent indefinitely.
+                        if let Some((enumerator, active)) = &session.default_watch
+                            && last_check.elapsed() >= Duration::from_millis(500)
+                        {
+                            last_check = Instant::now();
+                            if default_changed(enumerator, active) {
+                                break 'capture;
+                            }
+                        }
                         let mut packet_frames = match session.capture.GetNextPacketSize() {
                             Ok(n) => n,
                             Err(e) => {
@@ -518,4 +554,30 @@ fn truncated_capture_packet_returns_error() {
     };
     assert!(convert_packet(&[0; 7], 1, &fmt).is_err());
     assert_eq!(convert_packet(&[0; 8], 1, &fmt).unwrap(), vec![0., 0.]);
+}
+
+#[test]
+#[ignore = "requires a default output and a second active Windows playback device"]
+fn follow_default_detects_stale_output_and_respects_pinned_device() {
+    let devices = list_devices().unwrap();
+    let other = devices.iter().find(|d| !d.is_default).unwrap();
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+        {
+            let pinned = open_session(Some(&other.id)).unwrap();
+            assert!(pinned.default_watch.is_none());
+            let auto = open_session(None).unwrap();
+            let (enumerator, active) = auto.default_watch.as_ref().unwrap();
+            assert!(!default_changed(enumerator, active));
+            assert!(default_changed(enumerator, &other.id));
+            for session in [&pinned, &auto] {
+                session.capture.GetNextPacketSize().unwrap();
+                session.client.Stop().unwrap();
+            }
+            for device in devices.iter().filter(|d| d.is_default || d.id == other.id) {
+                println!("{} default={}", device.name, device.is_default);
+            }
+        }
+        CoUninitialize();
+    }
 }

@@ -104,61 +104,128 @@ const TEXT2: Rgb = (0.659, 0.702, 0.780); // #A8B3C7
 const DARK_INK: Rgb = (0.129, 0.082, 0.024); // #211506
 const BAR_LABEL: Rgb = (0.561, 0.608, 0.690); // #8F9BB0
 
-// ---- palettes (identical to the UX spec / mockup) --------------------------
-const BG_PALETTE: [&str; 12] = [
-    "#0B0E17", "#121826", "#1B2230", "#2C3442", "#3B2C24", "#47252A", "#3B2A4A", "#1F3B5C",
-    "#143C38", "#1D3A2A", "#4A3719", "#5C5043",
-];
-const BG_NAMES: [&str; 12] = [
-    "墨夜",
-    "藏蓝",
-    "岩灰",
-    "铅灰",
-    "暖棕",
-    "酒红",
-    "暮紫",
-    "靛蓝",
-    "松石",
-    "墨绿",
-    "琥珀棕",
-    "棕灰",
-];
-const TEXT_PALETTE: [&str; 12] = [
-    "#FFFFFF", "#FFE4A3", "#DDF4FF", "#FFC15A", "#FFD27D", "#FF9F6E", "#FF8B8B", "#FFB3D1",
-    "#D7C4FF", "#A8BEFF", "#8FE3F2", "#9BE7B4",
-];
-const TEXT_NAMES: [&str; 12] = [
-    "纯白",
-    "奶油黄",
-    "冰蓝",
-    "琥珀",
-    "浅金",
-    "杏橙",
-    "珊瑚",
-    "樱粉",
-    "薰衣草",
-    "雾蓝",
-    "天青",
-    "薄荷",
-];
-const SHADOW_PALETTE: [&str; 12] = [
-    "#000000", "#0B0E17", "#161A22", "#1F1A18", "#2A1D1D", "#241C2E", "#15263A", "#11302C",
-    "#16291F", "#3A2A16", "#4B3622", "#2D2D2D",
-];
-const SHADOW_NAMES: [&str; 12] = [
-    "纯黑",
-    "墨夜",
-    "炭黑",
-    "暖黑",
-    "暗红",
-    "暗紫",
-    "暗蓝",
-    "暗青",
-    "暗绿",
-    "暗琥珀",
-    "棕褐",
-    "中性灰",
-];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorField {
+    Highlight,
+    Panel(PopKind),
+}
+
+fn color_value(rc: &RegionConfig, field: ColorField) -> &str {
+    match field {
+        ColorField::Highlight => &rc.highlight_color,
+        ColorField::Panel(PopKind::Text) => &rc.color,
+        ColorField::Panel(PopKind::Bg) => &rc.background_color,
+        ColorField::Panel(PopKind::Shadow) => &rc.shadow_color,
+    }
+}
+
+fn apply_color(rc: &mut RegionConfig, field: ColorField, rgb: COLORREF) {
+    let [r, g, b, _] = rgb.0.to_le_bytes();
+    let value = format!("#{r:02X}{g:02X}{b:02X}");
+    match field {
+        ColorField::Highlight => rc.highlight_color = value,
+        ColorField::Panel(PopKind::Text) => rc.color = value,
+        ColorField::Panel(PopKind::Bg) => rc.background_color = value,
+        ColorField::Panel(PopKind::Shadow) => rc.shadow_color = value,
+    }
+}
+
+fn color_ref(hex: &str) -> COLORREF {
+    let [_, r, g, b] = u32::from_str_radix(hex.trim_start_matches('#'), 16)
+        .unwrap_or_default()
+        .to_be_bytes();
+    COLORREF(u32::from_le_bytes([r, g, b, 0]))
+}
+
+#[derive(Clone, Copy)]
+struct PickerAnchor {
+    click: POINT,
+    work: RECT,
+    gap: i32,
+}
+
+impl PickerAnchor {
+    fn origin(self, width: i32, height: i32) -> (i32, i32) {
+        let axis = |click: i32, start: i32, end: i32, size: i32| {
+            let last = (end - size).max(start);
+            let after = click + self.gap;
+            let before = click - self.gap - size;
+            if after <= last {
+                after.max(start)
+            } else if before >= start {
+                before.min(last)
+            } else {
+                (click - size / 2).clamp(start, last)
+            }
+        };
+        (
+            axis(self.click.x, self.work.left, self.work.right, width),
+            axis(self.click.y, self.work.top, self.work.bottom, height),
+        )
+    }
+}
+
+unsafe extern "system" fn position_picker(hwnd: HWND, msg: u32, _: WPARAM, lp: LPARAM) -> usize {
+    use windows::Win32::UI::Controls::Dialogs::CHOOSECOLORW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_INITDIALOG,
+    };
+    if msg == WM_INITDIALOG && lp.0 != 0 {
+        // ChooseColorW supplies the dialog parameters and runs synchronously,
+        // so the caller's anchor stays alive until this callback returns.
+        unsafe {
+            let data = (*(lp.0 as *const CHOOSECOLORW)).lCustData;
+            let mut rect = RECT::default();
+            if let Some(anchor) = (data.0 as *const PickerAnchor).as_ref()
+                && GetWindowRect(hwnd, &mut rect).is_ok()
+            {
+                let (x, y) = anchor.origin(rect.right - rect.left, rect.bottom - rect.top);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+    0
+}
+
+// The common dialog pumps messages. Never hold the editor mutex across it.
+fn choose_color(
+    hwnd: HWND,
+    key: RegionKey,
+    field: ColorField,
+    initial: COLORREF,
+    anchor: PickerAnchor,
+) {
+    use windows::Win32::UI::Controls::Dialogs::{
+        CC_ENABLEHOOK, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW,
+    };
+    let mut custom = [COLORREF(0xffffff); 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd,
+        rgbResult: initial,
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT | CC_ENABLEHOOK,
+        lpfnHook: Some(position_picker),
+        lCustData: LPARAM(std::ptr::from_ref(&anchor) as isize),
+        ..Default::default()
+    };
+    if unsafe { ChooseColorW(&mut dialog) }.as_bool()
+        && let Some(ed) = lock_slot().editor.as_mut()
+        && ed.open
+        && ed.hwnd == hwnd
+    {
+        apply_color(ed.draft.region_mut(key), field, dialog.rgbResult);
+        let _ = paint(ed);
+    }
+}
 
 const MODES: [CaptionMode; 4] = [
     CaptionMode::Bilingual,
@@ -283,7 +350,7 @@ pub fn open(
         draft.sanitize();
         let wl = ww as f32 / scale;
         let hl = wh as f32 / scale;
-        clamp_all_geometry(&mut draft, wl, hl);
+        draft.fit_layout(wl, hl);
         let name_w = match measure_name_widths(scale) {
             Ok(w) => w,
             Err(e) => {
@@ -292,6 +359,7 @@ pub fn open(
             }
         };
         let editor = Editor {
+            pick: None,
             hwnd,
             draft,
             work: work_area,
@@ -397,6 +465,7 @@ pub fn snapshot_json() -> Option<Value> {
 // ---- state -----------------------------------------------------------------
 
 struct Editor {
+    pick: Option<(RegionKey, ColorField)>,
     hwnd: HWND,
     draft: Config,
     work: RECT,
@@ -545,7 +614,7 @@ fn finish(ed: &mut Editor, save: bool) -> EditorOutcome {
     if save {
         let wl = ed.cw / ed.scale;
         let hl = ed.ch / ed.scale;
-        clamp_all_geometry(&mut ed.draft, wl, hl);
+        ed.draft.fit_layout(wl, hl);
         ed.draft.sanitize();
         EditorOutcome::Saved(ed.draft.clone())
     } else {
@@ -1904,19 +1973,37 @@ fn draw_toolbar(cv: &Canvas, ed: &Editor, k: RegionKey) -> Result<(), String> {
         let track = R::new(row.x + 4. * s, row.y + 5. * s, 38. * s, 22. * s);
         draw_switch(cv, track, rc.estimated_highlight, 1.);
         let _ = cv.text_in(
-            "逐字高亮（估算）",
+            "逐字亮起（估算）",
             R::new(track.r() + 8. * s, row.y, 114. * s, row.h),
             12. * s,
             true,
             col(AMBER, 1.),
             DWRITE_TEXT_ALIGNMENT_LEADING,
         );
+        let button = highlight_button(&tg, s);
+        draw_toolbar_button(
+            cv,
+            button,
+            hv == Some("toolbar.music.highlight.color"),
+            false,
+        );
+        let chip = R::new(button.x + 10. * s, button.y + 7. * s, 18. * s, 18. * s);
+        cv.fill_rr(chip, 4. * s, hexc(&rc.highlight_color, 1.));
+        cv.stroke_rr(chip, 4. * s, col(TEXT1, 0.5), s);
         let _ = cv.text_in(
-            "按每句歌词的时长估算字词进度，可能与实际演唱不同步。",
+            "亮起颜色",
+            R::new(chip.r() + 8. * s, row.y, 70. * s, row.h),
+            12. * s,
+            false,
+            col(TEXT1, 1.),
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        );
+        let _ = cv.text_in(
+            "按歌词时长估算进度，可能与演唱不同步。",
             R::new(
-                row.r() + 8. * s,
+                button.r() + 12. * s,
                 row.y,
-                tg.rect.r() - row.r() - 16. * s,
+                tg.rect.r() - button.r() - 20. * s,
                 row.h,
             ),
             12. * s,
@@ -2416,11 +2503,12 @@ fn draw_popover(cv: &Canvas, ed: &Editor, pg: &PopGeom) -> Result<(), String> {
         DWRITE_TEXT_ALIGNMENT_LEADING,
     );
     let hexs = hex.to_uppercase();
+    let hex_y = if pg.kind == PopKind::Shadow { 42. } else { 13. };
     let _ = cv.text_in(
         &hexs,
         R::new(
             r.x + 150.0 * s,
-            r.y + 13.0 * s,
+            r.y + hex_y * s,
             (r.w - 150.0 * s - 16.0 * s).max(1.0),
             24.0 * s,
         ),
@@ -2430,50 +2518,25 @@ fn draw_popover(cv: &Canvas, ed: &Editor, pg: &PopGeom) -> Result<(), String> {
         DWRITE_TEXT_ALIGNMENT_TRAILING,
     );
 
-    let (pal, cur, base_dim): (&[&str; 12], &str, f32) = match pg.kind {
-        PopKind::Bg => (&BG_PALETTE, rc.background_color.as_str(), 1.0),
-        PopKind::Text => (&TEXT_PALETTE, rc.color.as_str(), 1.0),
-        PopKind::Shadow => (
-            &SHADOW_PALETTE,
-            rc.shadow_color.as_str(),
-            if rc.shadow_enabled { 1.0 } else { 0.36 },
-        ),
-    };
-    let sw_rad = if pg.kind == PopKind::Shadow {
-        8.0 * s
+    let button = pg.color_button;
+    let dim = if pg.kind == PopKind::Shadow && !rc.shadow_enabled {
+        0.36
     } else {
-        9.0 * s
+        1.
     };
-    let cur_upper = cur.to_ascii_uppercase();
-    for (i, sw) in pg.swatches.iter().enumerate() {
-        let base = pal.get(i).copied().unwrap_or("#000000");
-        let selected = cur_upper.eq_ignore_ascii_case(base);
-        let hovered =
-            base_dim >= 1.0 && hv == Some(format!("{}.swatch.{}", pg.kind.id(), i).as_str());
-        cv.fill_rr(*sw, sw_rad, hexc(base, base_dim));
-        cv.stroke_rr(
-            *sw,
-            sw_rad,
-            rgba(1.0, 1.0, 1.0, if hovered { 0.45 } else { 0.24 } * base_dim),
-            if hovered { 1.6 * s } else { 1.0 * s },
-        );
-        if selected {
-            cv.stroke_rr(
-                sw.expand(3.0 * s),
-                sw_rad + 3.0 * s,
-                col(AMBER_HOVER, 0.95 * base_dim),
-                2.2 * s,
-            );
-            let rgb = parse_hex(base).unwrap_or((0.0, 0.0, 0.0));
-            let lum = 0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2;
-            let cc: Rgb = if lum > 0.60 {
-                (0.043, 0.055, 0.090)
-            } else {
-                (1.0, 0.973, 0.918)
-            };
-            draw_check(cv, sw.cx(), sw.cy(), 14.0 * s, col(cc, base_dim));
-        }
-    }
+    let hot = hv == Some(format!("{}.color", pg.kind.id()).as_str());
+    draw_toolbar_button(cv, button, hot, false);
+    let chip = R::new(button.x + 10. * s, button.y + 9. * s, 68. * s, 36. * s);
+    cv.fill_rr(chip, 6. * s, hexc(hex, dim));
+    cv.stroke_rr(chip, 6. * s, col(TEXT1, 0.4 * dim), s);
+    let _ = cv.text_in(
+        "点击选择颜色",
+        R::new(chip.r() + 16. * s, button.y, 130. * s, button.h),
+        13. * s,
+        true,
+        col(TEXT1, dim),
+        DWRITE_TEXT_ALIGNMENT_LEADING,
+    );
 
     // 阴影 popover: enabled row + colour label + divider (above the rows)
     if pg.kind == PopKind::Shadow {
@@ -2816,6 +2879,7 @@ fn paint(ed: &mut Editor) -> Result<(), String> {
 
 #[derive(Default)]
 struct Post {
+    pick: Option<(RegionKey, ColorField, COLORREF, PickerAnchor)>,
     hide: bool,
     set_capture: bool,
     release_capture: bool,
@@ -2936,11 +3000,79 @@ fn handle_ui_message(
         }
         _ => {}
     }
+    post.pick = ed.pick.take().map(|(k, field)| {
+        let (x, y) = lp_xy(lparam);
+        let anchor = PickerAnchor {
+            click: POINT {
+                x: ed.work.left + x as i32,
+                y: ed.work.top + y as i32,
+            },
+            work: ed.work,
+            gap: (12. * ed.scale).round() as i32,
+        };
+        (
+            k,
+            field,
+            color_ref(color_value(ed.draft.region(k), field)),
+            anchor,
+        )
+    });
     (None, post)
+}
+
+const WM_REFIT_EDITOR: u32 = 0x8000 + 0x72;
+
+fn refit_editor(ed: &mut Editor, work: RECT, scale: f32) -> bool {
+    let (w, h) = (work.right - work.left, work.bottom - work.top);
+    if !(64..=32000).contains(&w)
+        || !(64..=32000).contains(&h)
+        || (ed.work == work && ed.scale == scale)
+    {
+        return false;
+    }
+    commit_number(ed);
+    ed.drag = None;
+    ed.hover = None;
+    ed.popover = None;
+    ed.work = work;
+    ed.cw = w as f32;
+    ed.ch = h as f32;
+    ed.scale = scale;
+    ed.draft.fit_layout(ed.cw / scale, ed.ch / scale);
+    ed.render = None;
+    true
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
+        };
+        if matches!(msg, WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_DPICHANGED) {
+            let _ = PostMessageW(Some(hwnd), WM_REFIT_EDITOR, WPARAM(0), LPARAM(0));
+        }
+        if msg == WM_REFIT_EDITOR {
+            let work = super::main_window::primary_work_area();
+            let scale = super::main_window::system_scale();
+            let mut slot = lock_slot();
+            if let Some(ed) = slot.editor.as_mut()
+                && ed.hwnd == hwnd
+                && ed.open
+            {
+                let dragging = ed.drag.is_some();
+                if refit_editor(ed, work, scale) {
+                    if let Ok(widths) = measure_name_widths(scale) {
+                        ed.name_w = widths;
+                    }
+                    let _ = paint(ed);
+                    drop(slot);
+                    if dragging {
+                        let _ = ReleaseCapture();
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
         if msg == WM_EDITOR_DESTROY {
             let _ = DestroyWindow(hwnd);
             return LRESULT(0);
@@ -3028,6 +3160,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         if post.set_capture {
             SetCapture(hwnd);
         }
+        if let Some((k, field, initial, anchor)) = post.pick {
+            choose_color(hwnd, k, field, initial, anchor);
+        }
         if matched {
             if matches!(
                 msg,
@@ -3046,6 +3181,78 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opens and automatically cancels a native Windows color dialog"]
+    fn picker_native_window_position() {
+        use windows::Win32::UI::Controls::Dialogs::{
+            CC_ENABLEHOOK, CC_FULLOPEN, CHOOSECOLORW, ChooseColorW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_APP, WM_INITDIALOG};
+        thread_local! { static OBSERVED: std::cell::Cell<Option<RECT>> = const { std::cell::Cell::new(None) }; }
+        unsafe extern "system" fn probe(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> usize {
+            unsafe {
+                if msg == WM_INITDIALOG {
+                    position_picker(hwnd, msg, wp, lp);
+                    let _ = PostMessageW(Some(hwnd), WM_APP + 15, WPARAM(0), LPARAM(0));
+                } else if msg == WM_APP + 15 {
+                    let mut rect = RECT::default();
+                    if GetWindowRect(hwnd, &mut rect).is_ok() {
+                        OBSERVED.set(Some(rect));
+                    }
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    return 1;
+                }
+            }
+            0
+        }
+        let work = crate::gui::main_window::primary_work_area();
+        let anchor = PickerAnchor {
+            click: POINT {
+                x: work.left + 60,
+                y: work.top + 80,
+            },
+            work,
+            gap: 12,
+        };
+        let mut custom = [COLORREF(0); 16];
+        let mut dialog = CHOOSECOLORW {
+            lStructSize: size_of::<CHOOSECOLORW>() as u32,
+            Flags: CC_ENABLEHOOK | CC_FULLOPEN,
+            lpfnHook: Some(probe),
+            lpCustColors: custom.as_mut_ptr(),
+            lCustData: LPARAM(std::ptr::from_ref(&anchor) as isize),
+            ..Default::default()
+        };
+        unsafe {
+            let _ = ChooseColorW(&mut dialog);
+        }
+        let rect = OBSERVED.get().unwrap();
+        assert_eq!(
+            (rect.left, rect.top),
+            anchor.origin(rect.right - rect.left, rect.bottom - rect.top)
+        );
+    }
+
+    #[test]
+    fn picker_anchor_respects_edges_and_taskbar() {
+        let mut anchor = PickerAnchor {
+            click: POINT { x: -950, y: 60 },
+            work: RECT {
+                left: -1000,
+                top: 40,
+                right: 0,
+                bottom: 740,
+            },
+            gap: 18,
+        };
+        assert_eq!(anchor.origin(420, 300), (-932, 78));
+        anchor.click = POINT { x: -10, y: 730 };
+        assert_eq!(anchor.origin(420, 300), (-448, 412));
+        anchor.click = POINT { x: -500, y: 390 };
+        assert_eq!(anchor.origin(800, 600), (-900, 90));
+        assert_eq!(anchor.origin(1200, 900), (-1000, 40));
+    }
 
     #[test]
     fn music_preview_slots_and_boxes_follow_lyric_lines_1_3_5_7() {

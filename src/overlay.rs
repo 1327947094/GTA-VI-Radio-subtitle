@@ -799,6 +799,27 @@ impl Overlay {
         }
     }
 
+    pub fn refresh_display(&mut self) -> bool {
+        if !DISPLAY_DIRTY.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        let work = primary_work_area();
+        let scale = (unsafe { GetDpiForSystem() } as f32 / 96.).max(0.5);
+        if work == self.work_area && scale == self.dpi_scale {
+            return false;
+        }
+        self.work_area = work;
+        self.dpi_scale = scale;
+        true
+    }
+
+    pub fn fit_layout(&self, cfg: &mut Config) {
+        cfg.fit_layout(
+            (self.work_area.right - self.work_area.left) as f32 / self.dpi_scale,
+            (self.work_area.bottom - self.work_area.top) as f32 / self.dpi_scale,
+        );
+    }
+
     pub fn font_description(&self) -> String {
         format!("{}（系统字体）", self.font_family)
     }
@@ -1123,9 +1144,6 @@ impl Overlay {
             };
             let _ = pill_w;
 
-            // Build main/secondary layouts and shrink until they fit the region.
-            // Strategy mirrors the old single-window card: secondary lines 2 -> 1
-            // -> drop, main lines 3 -> 2 -> 1, then a bounded font shrink.
             let mut main_lines = 3u32;
             let mut sec_lines = 2u32;
             let mut allow_sec = content.secondary.is_some();
@@ -1177,31 +1195,15 @@ impl Overlay {
                     + gap_label
                     + main_h
                     + sec_h.map_or(0.0, |sh| gap_text + sh);
-                if stacked {
-                    if crate::caption::fit_police_stack(needed, h, &mut fit, &mut allow_sec) {
-                        break;
-                    }
-                    continue;
-                }
-                if needed <= h || fit <= 0.56 {
-                    break;
-                }
-                if secondary_layout.is_some() && sec_lines > 1 {
-                    sec_lines -= 1;
-                    continue;
-                }
-                if secondary_layout.is_some() {
-                    allow_sec = false;
-                    continue;
-                }
-                if main_lines > 1 {
+                // Shrink wrapped text first, then reduce the line count before dropping a language.
+                if !stacked && needed > h && fit <= 0.7 && (sec_lines > 1 || main_lines > 1) {
+                    sec_lines = 1;
                     main_lines -= 1;
                     continue;
                 }
-                fit = (fit - 0.08).max(0.55);
-                main_lines = 1;
-                sec_lines = 1;
-                allow_sec = content.secondary.is_some();
+                if crate::caption::fit_caption(needed, h, &mut fit, &mut allow_sec) {
+                    break;
+                }
             }
 
             let main_h = main_layout.height;
@@ -1653,9 +1655,17 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+static DISPLAY_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+            | windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE
+            | windows::Win32::UI::WindowsAndMessaging::WM_DPICHANGED => {
+                DISPLAY_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_ERASEBKGND => LRESULT(1),

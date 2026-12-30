@@ -26,11 +26,13 @@ fn preset_hit_id(preset: config::RecognitionPreset) -> &'static str {
 }
 
 /// 主窗口“亮起颜色”色块点击循环的调色板（`#RRGGBB`）。
+#[cfg(target_os = "macos")]
 const HIGHLIGHT_PALETTE: [&str; 8] = [
     "#FFD166", "#FF9F6E", "#FF6B9D", "#7BDDF2", "#9DB7FF", "#8CE99A", "#FFFFFF", "#FFE4A3",
 ];
 
 /// 调色板中的下一个颜色；当前值不在表内（编辑器里自定义过）则回到第一个。
+#[cfg(target_os = "macos")]
 fn next_highlight_color(current: &str) -> &'static str {
     match HIGHLIGHT_PALETTE.iter().position(|c| c.eq_ignore_ascii_case(current.trim())) {
         Some(i) => HIGHLIGHT_PALETTE[(i + 1) % HIGHLIGHT_PALETTE.len()],
@@ -47,6 +49,7 @@ fn preset_from_hit(id: &str) -> Option<config::RecognitionPreset> {
 }
 
 include!("performance_controls.rs");
+include!("sharing_controls.rs");
 
 fn preset_rect(preset: config::RecognitionPreset) -> (f32, f32, f32, f32) {
     match preset {
@@ -191,7 +194,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     let s = ctx.scale;
     let snap = &ctx.snapshot;
     let busy = matches!(snap.status, BackendStatus::Starting | BackendStatus::Stopping) || ctx.resource_import.is_some();
-    let running = matches!(snap.status, BackendStatus::Running);
+    let running = matches!(snap.status, BackendStatus::Running) && !ctx.share_only;
     let device_enabled =
         matches!(snap.status, BackendStatus::Idle | BackendStatus::Error(_)) && !ctx.exiting;
     let exiting = ctx.exiting;
@@ -205,6 +208,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     hits.push(scaled_hit("main.win.close", theme::WIN_CLOSE, s, "关闭", "icon", None, None, false));
     hits.push(scaled_hit("main.win_close", theme::WIN_CLOSE, s, "关闭", "icon", None, None, false));
 
+    let scroll_start = hits.len();
     let dev_label = device_label_text(ctx);
     hits.push(scaled_hit(
         "main.device",
@@ -230,10 +234,10 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     let main_label = match snap.status {
         BackendStatus::Starting => "启动中…",
         BackendStatus::Stopping => "停止中…",
-        BackendStatus::Running => "停止字幕",
+        BackendStatus::Running if running => "停止字幕",
         _ => "启动字幕",
     };
-    let main_disabled = busy || exiting || (!running && ctx.pending_edit.is_some());
+    let main_disabled = busy || exiting || ctx.pending_edit.is_some();
     hits.push(scaled_hit(
         "main.start_stop",
         theme::BTN_MAIN,
@@ -255,7 +259,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
             "primary",
             Some("#FFC15A"),
             None,
-            exiting,
+            main_disabled,
         ));
     }
     hits.push(scaled_hit(
@@ -268,29 +272,30 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         None,
         busy || exiting || ctx.pending_edit.is_some(),
     ));
-    // 逐字亮起开关 + 亮起颜色：运行中也可改（apply_config 实时生效），
-    // 编辑器、导入任务和待确认的修改独占配置。
-    let highlight_disabled = !highlight_editable(ctx);
-    hits.push(scaled_hit(
-        "main.highlight",
-        theme::BTN_HIGHLIGHT,
-        s,
-        "逐字亮起",
-        "segment",
-        Some(&ctx.config.regions.music.highlight_color),
-        Some(ctx.config.regions.music.estimated_highlight),
-        highlight_disabled,
-    ));
-    hits.push(scaled_hit(
-        "main.highlight.color",
-        theme::BTN_HIGHLIGHT_COLOR,
-        s,
-        "亮起颜色",
-        "swatch",
-        Some(&ctx.config.regions.music.highlight_color),
-        None,
-        highlight_disabled,
-    ));
+    #[cfg(target_os = "macos")]
+    {
+        let highlight_disabled = !highlight_editable(ctx);
+        hits.push(scaled_hit(
+            "main.highlight",
+            theme::BTN_HIGHLIGHT,
+            s,
+            "逐字亮起",
+            "segment",
+            Some(&ctx.config.regions.music.highlight_color),
+            Some(ctx.config.regions.music.estimated_highlight),
+            highlight_disabled,
+        ));
+        hits.push(scaled_hit(
+            "main.highlight.color",
+            theme::BTN_HIGHLIGHT_COLOR,
+            s,
+            "亮起颜色",
+            "swatch",
+            Some(&ctx.config.regions.music.highlight_color),
+            None,
+            highlight_disabled,
+        ));
+    }
     hits.push(scaled_hit(
         "main.exit",
         theme::BTN_EXIT,
@@ -330,9 +335,6 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
     // 识别模式预设：与下方类别芯片同一套可编辑门控（仅静止时），始终显示，
     // 不可用时置灰；点击后直接改写 enabled_kinds 并保存，与编辑器里选预设等价。
     let active_preset = ctx.config.recognition_preset();
-    for (id, rect, label) in performance_buttons(ctx.config.performance) {
-        hits.push(scaled_hit(id, rect, s, label, "button", None, None, !resources_editable(ctx)));
-    }
     for preset in [config::RecognitionPreset::Music, config::RecognitionPreset::Game] {
         hits.push(scaled_hit(
             preset_hit_id(preset),
@@ -383,6 +385,7 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
         ));
     }
 
+    push_share_hits(ctx, &mut hits);
     if ctx.drop_open && device_enabled {
         let g = compute_dropdown(s, snap.devices.len(), ctx.drop_scroll);
         let (ox, oy, ow, oh) = g.option0;
@@ -415,6 +418,15 @@ fn build_hits(ctx: &AppCtx) -> Vec<Hit> {
             }
         }
     }
+    let offset = page_offset(ctx).round() as i32;
+    let top = (theme::TITLEBAR_H * s).round() as i32;
+    let footer = footer_top(ctx.client_h as f32, s);
+    scroll_hits(&mut hits[scroll_start..], offset, top, footer.round() as i32);
+    for (id, rect, label) in performance_buttons(ctx.config.performance, footer / s) {
+        hits.push(scaled_hit(id, rect, s, label, "button", None, None, !resources_editable(ctx)));
+    }
+
+    hits.retain(|hit| hit.h > 0);
     hits
 }
 
@@ -451,6 +463,13 @@ fn fingerprint(ctx: &AppCtx) -> u64 {
     ctx.resource_import.is_some().hash(&mut h);
     if ctx.resource_import.is_some() { ctx.import_progress.lock().unwrap_or_else(|e| e.into_inner()).hash(&mut h); }
     ctx.drop_open.hash(&mut h);
+    ctx.share_only.hash(&mut h);
+    ctx.config.visible.hash(&mut h);
+    ctx.config.sharing.enabled.hash(&mut h);
+    ctx.config.sharing.resources.hash(&mut h);
+    ctx.page_scroll.to_bits().hash(&mut h);
+    snap.backend_url.hash(&mut h);
+    copy_recent(ctx).hash(&mut h);
     ctx.drop_scroll.hash(&mut h);
     ctx.hover.hash(&mut h);
     ctx.exiting.hash(&mut h);
@@ -598,12 +617,14 @@ fn change_performance(window: MainWindow<'_>, monitor: bool) {
     submit_edit(window, cfg, EditSource::Main);
 }
 
+#[cfg(target_os = "macos")]
 fn highlight_editable(ctx: &AppCtx) -> bool {
     !ctx.exiting && !ctx.editor_open && ctx.pending_edit.is_none() && ctx.resource_import.is_none()
 }
 
 /// 主窗口逐字亮起开关：翻转 music 区域的 estimated_highlight 并保存；
 /// 运行中通过 apply_config 实时生效，不重启核心。
+#[cfg(target_os = "macos")]
 fn toggle_highlight(window: MainWindow<'_>) {
     if with_ctx(|ctx| !highlight_editable(ctx)) {
         return;
@@ -614,6 +635,7 @@ fn toggle_highlight(window: MainWindow<'_>) {
 }
 
 /// 主窗口亮起颜色色块：在调色板中切到下一个颜色并保存，运行中实时生效。
+#[cfg(target_os = "macos")]
 fn cycle_highlight_color(window: MainWindow<'_>) {
     if with_ctx(|ctx| !highlight_editable(ctx)) {
         return;
@@ -625,6 +647,7 @@ fn cycle_highlight_color(window: MainWindow<'_>) {
 }
 
 enum EditSource {
+    Outputs(OutputChange),
     Main,
     Editor,
     Resource(PathBuf),
@@ -662,6 +685,16 @@ fn finish_edit(window: MainWindow<'_>) {
         let pending = ctx.pending_edit.take()?;
         match result {
             Ok((cfg, applied)) => {
+                if let EditSource::Outputs(change) = pending.source {
+                    ctx.share_only = change.share_only;
+                    if !ctx.exiting {
+                        match change.core {
+                            CoreChange::Start => ctx.backend.start(),
+                            CoreChange::Stop => ctx.backend.stop(),
+                            CoreChange::Keep => {}
+                        }
+                    }
+                }
                 if let EditSource::Resource(root) = pending.source {
                     ctx.drop_open = false;
                     ctx.backend.set_resource_dir(Some(root));
@@ -727,6 +760,8 @@ fn poll_external_config() -> bool {
         changed = true;
         let old_dir = ctx.config.resource_dir.trim().to_string();
         let new_dir = cfg.resource_dir.trim().to_string();
+        // Showing the overlay via the hotkey also activates desktop captions.
+        if cfg.visible { ctx.share_only = false; }
         ctx.config = cfg;
         // A resource directory changed elsewhere must also refresh the
         // backend's manifest totals, exactly like picking one here does.
@@ -798,20 +833,7 @@ fn choose_device_option(window: MainWindow<'_>, idx: usize) {
 }
 
 fn primary_click(window: MainWindow<'_>) {
-    if with_ctx(|ctx| ctx.resource_import.is_some()) { return; }
-    let st = with_ctx(|ctx| ctx.snapshot.status.clone());
-    match st {
-        BackendStatus::Idle | BackendStatus::Error(_) => {
-            let b = with_ctx(|ctx| ctx.backend.clone());
-            b.start();
-        }
-        BackendStatus::Running => {
-            let b = with_ctx(|ctx| ctx.backend.clone());
-            b.stop();
-        }
-        _ => {}
-    }
-    refresh_settings(window);
+    change_output(window, false);
 }
 
 fn toggle_dropdown(window: MainWindow<'_>) {
@@ -847,8 +869,13 @@ fn on_mouse_wheel(win: MainWindow<'_>, dy: f32) {
         return;
     }
     let scrolled = with_ctx(|ctx| {
-        if !ctx.drop_open
-            || !matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
+        if !ctx.drop_open {
+            let before = page_offset(ctx);
+            ctx.page_scroll = (before - dy.signum()*48.*ctx.scale).clamp(0.,page_limit(ctx));
+            ctx.hover = None;
+            return ctx.page_scroll != before;
+        }
+        if !matches!(ctx.snapshot.status, BackendStatus::Idle | BackendStatus::Error(_))
         {
             return false;
         }
@@ -932,7 +959,11 @@ fn dispatch_click(win: MainWindow<'_>, x: f32, y: f32, drag: impl FnOnce()) {
                     "main.tray" | "main.hide_tray" => hide_to_tray(win),
                     "main.start_stop" | "main.stop" => primary_click(win),
                     "main.settings" => open_settings(win),
+                    "main.share.copy" => copy_share_url(win),
+                    id if id.starts_with("main.share.") => change_sharing(win, id),
+                    #[cfg(target_os = "macos")]
                     "main.highlight" => toggle_highlight(win),
+                    #[cfg(target_os = "macos")]
                     "main.highlight.color" => cycle_highlight_color(win),
                     "main.device" => toggle_dropdown(win),
                     "main.resources.choose" => choose_resource_dir(win),
@@ -1014,6 +1045,7 @@ mod dropdown_tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn highlight_palette_cycles_and_wraps() {
         assert_eq!(next_highlight_color("#FFD166"), "#FF9F6E");
@@ -1027,6 +1059,7 @@ mod dropdown_tests {
         assert_eq!(c, HIGHLIGHT_PALETTE[0]);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn highlight_palette_unknown_value_resets_to_first() {
         assert_eq!(next_highlight_color("#123456"), HIGHLIGHT_PALETTE[0]);

@@ -630,6 +630,8 @@ fn test_editor(selected: RegionKey) -> Editor {
     Editor {
         #[cfg(windows)]
         hwnd: HWND::default(),
+        #[cfg(windows)]
+        pick: None,
         #[cfg(target_os = "macos")]
         id: 1,
         #[cfg(target_os = "macos")]
@@ -1175,4 +1177,63 @@ fn snapshot_rounding_preserves_ids_and_nested_values() {
         json!({"id": u64::MAX, "values": [0.81, -0.1257, null, false]})
     );
     assert_eq!(num(123.456), json!(123.46));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_color_picker_targets_and_save() {
+    let k = RegionKey::Music;
+    let mut ed = test_editor(k);
+    for (id, field, hex) in [
+        ("toolbar.music.highlight.color", ColorField::Highlight, "#1A2B3C"),
+        ("toolbar.music.text", ColorField::Panel(PopKind::Text), "#154A98"),
+        ("bgpop.color", ColorField::Panel(PopKind::Bg), "#0000FF"),
+        ("shadowpop.color", ColorField::Panel(PopKind::Shadow), "#FF0000"),
+    ] {
+        ed.popover = None;
+        if let ColorField::Panel(kind @ (PopKind::Bg | PopKind::Shadow)) = field {
+            toggle_pop(&mut ed, k, kind);
+        }
+        let button = hit_by(&build_hits(&ed), id).rect;
+        let before = ed.draft.clone();
+        on_mouse_down(&mut ed, button.cx(), button.cy());
+        assert_eq!(ed.pick.take(), Some((k,field)));
+        assert_eq!(ed.draft, before);
+        apply_color(ed.draft.region_mut(k), field, color_ref(hex));
+        assert_eq!(color_value(ed.draft.region(k), field), hex);
+    }
+    assert_eq!(color_ref("#123456").0, 0x563412);
+    let EditorOutcome::Saved(saved) = finish(&mut ed, true) else { panic!() };
+    assert_eq!(saved.regions.music.highlight_color, "#1A2B3C");
+    assert_eq!(saved.regions.music.color, "#154A98");
+    assert_eq!(saved.regions.music.background_color, "#0000FF");
+    assert_eq!(saved.regions.music.shadow_color, "#FF0000");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_refit_preserves_relative_layout_and_draft() {
+    let mut ed = test_editor(RegionKey::Music);
+    ed.draft.fit_layout(1366.,768.);
+    ed.draft.regions.music.estimated_highlight = true;
+    let before = ed.draft.clone();
+    let work = RECT {left:0,top:0,right:2732,bottom:1536};
+    assert!(refit_editor(&mut ed,work,1.));
+    for k in RegionKey::ALL {
+        let r = before.region(k);
+        let next = ed.draft.region(k);
+        assert_eq!([next.x,next.y,next.width,next.height], [2.*r.x,2.*r.y,2.*r.width,2.*r.height]);
+        assert_eq!(next.font_size,r.font_size);
+    }
+    let saved = crate::config::merge_edit(&Config::default(), &Config::default(), &ed.draft).unwrap();
+    assert_eq!(saved.layout_size,Some([2732.,1536.]));
+    ed.draft = saved;
+    assert!(refit_editor(&mut ed,work,2.));
+    assert_eq!(ed.draft,before);
+    let mut old = Config::default();
+    old.fit_layout(1024.,600.);
+    for k in RegionKey::ALL {
+        let r = old.region(k);
+        assert!(r.x+r.width <= 1024. && r.y+r.height <= 600.);
+    }
 }

@@ -188,9 +188,9 @@ GUI 资源摘要只在 Idle/Error 时由这份清单重算，因此未启动时�
 
 - 区域名与字号步进器（− / +；范围 16–96，步进 2）；
 - “延迟消失”步进器（− / +；范围 0–60000 ms，步进 100，显示一位小数的秒数；写 `regions.<key>.linger_ms`，对该区生效：普通字幕是有效期/clear 后的保留时长，音乐区是快照过期/清空后的额外宽限）；
-- “背景”按钮：打开 `bgpop`，含 12 色调色板与不透明度步进（5%）；
-- “文字”按钮：打开 `textpop`，含 12 色调色板；
-- “阴影”开关 + “更多”按钮（打开 `shadowpop`，含开关、12 色、不透明度 ±0.05、模糊 ±1、X/Y 偏移 ±0.5，范围见 §7.2）；
+- “背景”按钮：打开 `bgpop`，含系统取色按钮与不透明度步进（5%）；
+- “文字”按钮：打开 `textpop`，含系统取色按钮；
+- “阴影”开关 + “更多”按钮（打开 `shadowpop`，含开关、系统取色按钮、不透明度 ±0.05、模糊 ±1、X/Y 偏移 ±0.5，范围见 §7.2）；
 - `popover` 同一时刻至多一个；点别处/再点按钮会收起或切换。
 
 工具条与弹层的命中 id 由区域 key 生成，例如 `region.police.move`、`toolbar.police.linger.plus`、`toolbar.police.linger.minus`、`toolbar.police.font.plus`；底栏另有 `editor.restore_defaults`、`editor.cancel`、`editor.save`、`editor.opacity.*`、`editor.delay.*`。弹层和控件都登记 `Hit` 供内部命中与测试使用。颜色/数值改动立即反映到预览与工作副本；不修改 `ctx.config`。

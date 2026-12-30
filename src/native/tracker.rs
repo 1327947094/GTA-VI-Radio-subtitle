@@ -300,7 +300,7 @@ mod tests {
             (true, false, false, false, false, false),
         ] {
             let (mut t, c) = song(only);
-            t.set_dispatch_enabled(enabled);
+            t.set_voice_enabled(false, enabled);
             for now in [3., 3.5] {
                 let mut hit = found(1, now);
                 if strong {
@@ -318,6 +318,28 @@ mod tests {
                 assert_eq!(line.stamp, 3.5);
                 assert_eq!(t.update(Evidence::default(), 6., false, &c).state, Lost);
             }
+        }
+    }
+
+    #[test]
+    fn dj_overlap_preserves_song_clock_without_renewing_it() {
+        for only in [true, false] {
+            let (mut t, c) = song(only);
+            for now in [3., 3.5] {
+                let mut hit = found(1, now);
+                hit.discovery.as_mut().unwrap().candidate.votes = c.min_votes * 4;
+                t.update(hit, now, false, &c);
+            }
+            t.set_voice_enabled(true, false);
+            assert_eq!(t.update(Evidence::default(), 5.5, false, &c).state, Locked);
+            t.confirmed_dj(5.65, 11.25);
+            for now in [6., 7., 10., 12.5] {
+                t.confirmed_dj(now, 30.);
+                let line = t.update(Evidence::default(), now, false, &c);
+                assert_eq!((line.state, line.stamp), (Locked, 3.5));
+                assert_eq!(line.position + now - line.stamp, now);
+            }
+            assert_eq!(t.update(Evidence::default(), 13.25, false, &c).state, Lost);
         }
     }
 

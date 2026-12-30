@@ -5,6 +5,8 @@ const HOLD: f64 = 30.;
 const SUPPORT: f64 = 10.;
 const MASKED: f64 = 22.;
 const DROPOUT: f64 = 1.5;
+// Allow two more half-second probes to verify an overlapping voice.
+const VERIFY_VOICE: f64 = DROPOUT + 1.;
 
 #[derive(Default)]
 pub(super) struct Music {
@@ -17,14 +19,31 @@ pub(super) struct Music {
     pub quiet: bool,
     pub stable: u8,
     pub police_at: Option<f64>,
-    pub(super) dispatch_enabled: bool,
+    pub(super) dj_until: Option<f64>,
+    pub(super) voice_enabled: bool,
     pub(super) strong: u8,
 }
 
 impl Tracker {
-    pub(in crate::native) fn set_dispatch_enabled(&mut self, enabled: bool) {
+    // Only bridge an established song already playing when the DJ cuts in.
+    // Never move the last music match or extend the deadline on each radio tick.
+    pub(in crate::native) fn confirmed_dj(&mut self, now: f64, end: f64) {
+        if let Some(m) = &mut self.music
+            && self.line.state == State::Locked
+            && m.playing
+            && m.stable >= 3
+            && m.strong >= 2
+            && now - self.line.stamp <= VERIFY_VOICE
+            && self.pending.is_none()
+            && m.dj_until.is_none_or(|until| until <= now)
+        {
+            m.dj_until = Some((end + 2.).min(self.line.stamp + MASKED));
+        }
+    }
+
+    pub(in crate::native) fn set_voice_enabled(&mut self, radio: bool, dispatch: bool) {
         if let Some(music) = self.music.as_mut() {
-            music.dispatch_enabled = enabled && !music.music_only;
+            music.voice_enabled = radio || (dispatch && !music.music_only);
         }
     }
 
@@ -125,12 +144,21 @@ impl Music {
     ) -> &'static str {
         let old = tr.line.clone();
         let id = old.support.as_ref().map(|m| m.candidate.track);
+        if silent
+            || !self.playing
+            || id.is_none()
+            || e.discovery
+                .as_ref()
+                .is_some_and(|m| Some(m.candidate.track) != id)
+        {
+            self.dj_until = None;
+        }
         let elapsed = now - old.stamp;
         let holding = id.is_some() && elapsed < HOLD;
-        // Dispatch verification may finish just after the normal dropout.
+        // DJ or dispatch verification may finish just after the normal dropout.
         // Never advance the evidence stamp on a prediction, or the extra
         // second could renew itself for as long as background audio plays.
-        let wait_for_dispatch = self.dispatch_enabled
+        let wait_for_voice = self.voice_enabled
             && self.strong >= 2
             && self.stable >= 3
             && !silent
@@ -179,6 +207,7 @@ impl Music {
         if tr.line.state == State::Locked && tr.line.stamp == now {
             let same = id == tr.anchor.map(|a| a.0);
             if !same {
+                self.dj_until = None;
                 self.recovered = None
             } else if elapsed >= 2. {
                 // Weak local support can correct the playhead, but cannot by
@@ -213,8 +242,11 @@ impl Music {
         }
         if holding && self.playing {
             let mut grace = self.grace(old.stamp, now);
-            if wait_for_dispatch && grace == DROPOUT {
-                grace += 1.;
+            if wait_for_voice && grace == DROPOUT {
+                grace = VERIFY_VOICE;
+            }
+            if let Some(until) = self.dj_until {
+                grace = grace.max(until - old.stamp);
             }
             let pending = tr.pending.as_ref().is_some_and(|p| Some(p.0.track) == id);
             if elapsed >= grace && !(pending && elapsed < MASKED.min(grace + 0.5)) {

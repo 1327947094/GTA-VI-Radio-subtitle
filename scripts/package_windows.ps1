@@ -29,6 +29,7 @@ try {
         'bin/veyrasub-core.exe' = 'target/portable/release/veyrasub-core.exe'
         'README.md' = 'docs/WINDOWS_PORTABLE.md'
         'CHANGELOG.md' = 'CHANGELOG.md'
+        'SUBTITLE_API.md' = 'SUBTITLE_API.md'
     }
     foreach ($file in @('LICENSE', 'licenses/LICENSE-audfprint',
             'licenses/Veyra-LocalizationPlus-GPL-3.0.txt',

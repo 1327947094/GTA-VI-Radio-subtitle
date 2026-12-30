@@ -1,9 +1,10 @@
-const PROFILE_RECT: (f32, f32, f32, f32) = (210., 635., 114., 30.);
-const MONITOR_RECT: (f32, f32, f32, f32) = (332., 635., 106., 30.);
+fn footer_top(height: f32, scale: f32) -> f32 {
+    (height - theme::FOOTER_HEIGHT * scale).max(0.)
+}
 
 type PerfButton = (&'static str, (f32, f32, f32, f32), &'static str);
 
-fn performance_buttons(settings: config::PerformanceSettings) -> [PerfButton; 2] {
+fn performance_buttons(settings: config::PerformanceSettings, top: f32) -> [PerfButton; 2] {
     use veyra_dsp::native::Profile;
     let profile = match settings.profile {
         Profile::Eco => "性能 · 节能  ↻",
@@ -12,8 +13,16 @@ fn performance_buttons(settings: config::PerformanceSettings) -> [PerfButton; 2]
         Profile::Adaptive => "性能 · 自适应  ↻",
     };
     [
-        ("main.profile", PROFILE_RECT, profile),
-        ("main.monitor", MONITOR_RECT, if settings.monitor { "性能监控 · 开" } else { "性能监控 · 关" }),
+        ("main.profile", (210., top + 7., 114., 30.), profile),
+        (
+            "main.monitor",
+            (332., top + 7., 106., 30.),
+            if settings.monitor {
+                "性能监控 · 开"
+            } else {
+                "性能监控 · 关"
+            },
+        ),
     ]
 }
 

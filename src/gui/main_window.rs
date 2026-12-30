@@ -1,6 +1,6 @@
 //! VeyraSub 0.6.0 — main application window.
 //!
-//! A fixed 1040x690 (logical) borderless popup, fully self-drawn with
+//! A scrollable 1040-wide (logical) borderless popup, fully self-drawn with
 //! Direct2D + DirectWrite. Everything is laid out in logical 96-DPI pixels
 //! multiplied by the window DPI scale, so drawing and hit-testing always
 //! agree in physical client pixels.
@@ -39,8 +39,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, HBRUSH, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-    MonitorFromWindow, PAINTSTRUCT, UpdateWindow,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
@@ -133,6 +132,9 @@ struct AppCtx {
     snapshot: BackendSnapshot,
     local_error: Option<String>,
     drop_open: bool,
+    share_only: bool,
+    page_scroll: f32,
+    copied_at: Option<Instant>,
     drop_scroll: usize,
     hover: Option<String>,
     exiting: bool,
@@ -198,6 +200,9 @@ impl AppCtx {
             snapshot,
             local_error,
             drop_open: false,
+            share_only: false,
+            page_scroll: 0.,
+            copied_at: None,
             drop_scroll: 0,
             hover: None,
             exiting: false,
@@ -269,11 +274,11 @@ fn make_lparam(x: i32, y: i32) -> LPARAM {
     LPARAM(((hi << 16) | lo) as isize)
 }
 
-fn system_scale() -> f32 {
+pub(super) fn system_scale() -> f32 {
     (unsafe { GetDpiForSystem() } as f32 / 96.0).max(0.5)
 }
 
-fn primary_work_area() -> RECT {
+pub(super) fn primary_work_area() -> RECT {
     unsafe {
         let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO {
@@ -289,26 +294,6 @@ fn primary_work_area() -> RECT {
                 right: 1920,
                 bottom: 1080,
             }
-        }
-    }
-}
-
-/// Work area (physical screen pixels, without taskbar) of the monitor that
-/// contains `hwnd`.
-fn work_area(hwnd: HWND) -> RECT {
-    unsafe {
-        if hwnd.0.is_null() {
-            return primary_work_area();
-        }
-        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if !hmon.0.is_null() && GetMonitorInfoW(hmon, &mut mi).as_bool() {
-            mi.rcWork
-        } else {
-            primary_work_area()
         }
     }
 }
@@ -329,7 +314,8 @@ pub fn run(init: AppInit) -> i32 {
     let scale = system_scale();
     let work = primary_work_area();
     let width = (theme::LOGICAL_W * scale).round() as i32;
-    let height = (theme::LOGICAL_H * scale).round() as i32;
+    let height =
+        ((theme::LOGICAL_H * scale).round() as i32).min((work.bottom - work.top - 16).max(1));
     let x = work.left + ((work.right - work.left) - width) / 2;
     let y = work.top + ((work.bottom - work.top) - height) / 2;
 
@@ -556,6 +542,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             on_hotkey(hwnd, wparam.0 as i32);
             LRESULT(0)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE
+        | windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+            fit_main_height(hwnd);
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             on_dpi_changed(hwnd, lparam);
             LRESULT(0)
@@ -642,6 +633,44 @@ fn on_size(hwnd: HWND, lparam: LPARAM) {
     });
     let _ = with_ctx(sync_ui);
     invalidate(hwnd);
+}
+
+fn fit_main_height(hwnd: HWND) {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+    unsafe {
+        let mut rect = RECT::default();
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if IsIconic(hwnd).as_bool()
+            || GetWindowRect(hwnd, &mut rect).is_err()
+            || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                .as_bool()
+        {
+            return;
+        }
+        let work = info.rcWork;
+        let height = ((theme::LOGICAL_H * system_scale()).round() as i32)
+            .min((work.bottom - work.top - 16).max(1));
+        let y = rect
+            .top
+            .clamp(work.top, (work.bottom - height).max(work.top));
+        if rect.top != y || rect.bottom - rect.top != height {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                rect.left,
+                y,
+                rect.right - rect.left,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
 }
 
 fn on_dpi_changed(hwnd: HWND, _lparam: LPARAM) {
@@ -944,15 +973,6 @@ const COL_EXIT_TEXT: D2D1_COLOR_F = theme::rgba(0xB7, 0xC2, 0xD4, 1.0);
 const COL_EXIT_HOVER: D2D1_COLOR_F = theme::rgba(0xFF, 0xB0, 0xB0, 1.0);
 const COL_SETTINGS_TEXT: D2D1_COLOR_F = theme::rgba(0xDF, 0xE7, 0xF2, 1.0);
 
-/// 解析 `#RRGGBB` 亮起颜色；配置已 sanitize，解析失败时回退默认金色。
-fn parse_highlight_color(hex: &str) -> D2D1_COLOR_F {
-    let s = hex.trim().strip_prefix('#').unwrap_or("");
-    if s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let ch = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0);
-        return theme::rgba(ch(0), ch(2), ch(4), 1.0);
-    }
-    theme::AMBER
-}
 const COL_ALERT_ICON: D2D1_COLOR_F = theme::rgba(0xFF, 0x9D, 0x9D, 1.0);
 const COL_INK: D2D1_COLOR_F = theme::rgba(0x21, 0x15, 0x06, 1.0);
 
@@ -1135,6 +1155,21 @@ fn draw_frame(
         }
     }
 
+    use windows::Win32::Graphics::Direct2D::{Common::D2D_RECT_F, D2D1_ANTIALIAS_MODE_ALIASED};
+    use windows_numerics::Matrix3x2;
+    let footer_y = footer_top(h, s);
+    unsafe {
+        rt.PushAxisAlignedClip(
+            &D2D_RECT_F {
+                left: 0.,
+                top: theme::TITLEBAR_H * s,
+                right: w,
+                bottom: footer_y.max(theme::TITLEBAR_H * s),
+            },
+            D2D1_ANTIALIAS_MODE_ALIASED,
+        );
+        rt.SetTransform(&Matrix3x2::translation(0., -page_offset(ctx)));
+    }
     // ---- hero --------------------------------------------------------------
     draw::stroke_circle(
         rt,
@@ -1284,7 +1319,15 @@ fn draw_frame(
     draw::draw_text(
         rt,
         dwrite,
-        aux_text(status),
+        if running && ctx.share_only {
+            "仅分享字幕 · 桌面字幕未启动"
+        } else if running && !ctx.config.visible {
+            "桌面字幕已隐藏"
+        } else if running && ctx.config.sharing.enabled {
+            "桌面字幕和分享均已开启"
+        } else {
+            aux_text(status)
+        },
         664.0 * s,
         126.0 * s,
         340.0 * s,
@@ -1337,7 +1380,7 @@ fn draw_frame(
     let device_desc = if starting {
         "正在启动，暂时不能切换设备"
     } else if running || stopping {
-        "运行中不可切换设备，请先停止字幕"
+        "请先停止字幕和分享再切换设备"
     } else {
         "从所选设备采集声音，仅在本机处理"
     };
@@ -1461,7 +1504,7 @@ fn draw_frame(
             "启动中…"
         } else if stopping {
             "停止中…"
-        } else if running {
+        } else if running && !ctx.share_only {
             "停止字幕"
         } else {
             "启动字幕"
@@ -1485,7 +1528,7 @@ fn draw_frame(
             };
             draw::fill_linear_rr(rt, x, y, bw, bh, 16.0 * s, top, bot);
             draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::white(0.16), 1.0 * s);
-            if running {
+            if running && !ctx.share_only {
                 icon_stop(rt, icon_cx, cy, slot, theme::TEXT_INVERSE);
             } else {
                 icon_play(rt, d2d, icon_cx, cy, slot, theme::TEXT_INVERSE);
@@ -1660,83 +1703,6 @@ fn draw_frame(
             tc_dim,
             draw::ALIGN_LEFT,
             true,
-        );
-    }
-    // 逐字亮起开关 + 亮起颜色色块：开关仿预设 segment，active 时 tint 用
-    // 当前亮起颜色；色块直接填充该颜色。运行中可改，退出/编辑器打开时变暗。
-    {
-        let enabled = highlight_editable(ctx);
-        let dim = if enabled { 1.0 } else { 0.42 };
-        let hl = parse_highlight_color(&ctx.config.regions.music.highlight_color);
-        let active = ctx.config.regions.music.estimated_highlight;
-        let (x, y, bw, bh) = phys(theme::BTN_HIGHLIGHT, s);
-        let hov = enabled && hover("main.highlight");
-        let tint = if active { hl } else { theme::TEXT1 };
-        let bg_a = if active {
-            0.17
-        } else if hov {
-            0.12
-        } else {
-            0.04
-        };
-        let bd_a = if active {
-            0.48
-        } else if hov {
-            0.22
-        } else {
-            0.12
-        };
-        let ink = if active {
-            theme::mix(hl, theme::WHITE, 0.35)
-        } else {
-            theme::TEXT1
-        };
-        let font = if active {
-            draw::bold(13.0 * s)
-        } else {
-            draw::reg(13.0 * s)
-        };
-        draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(tint, bg_a * dim));
-        draw::stroke_rr(
-            rt,
-            x,
-            y,
-            bw,
-            bh,
-            16.0 * s,
-            theme::with_a(tint, bd_a * dim),
-            1.0 * s,
-        );
-        draw::draw_text(
-            rt,
-            dwrite,
-            "逐字亮起",
-            x,
-            y,
-            bw,
-            bh,
-            font,
-            theme::with_a(ink, dim),
-            draw::ALIGN_CENTER,
-            true,
-        );
-        let (x, y, bw, bh) = phys(theme::BTN_HIGHLIGHT_COLOR, s);
-        let hov = enabled && hover("main.highlight.color");
-        let fill = if hov {
-            theme::mix(hl, theme::WHITE, 0.18)
-        } else {
-            hl
-        };
-        draw::fill_rr(rt, x, y, bw, bh, 16.0 * s, theme::with_a(fill, dim));
-        draw::stroke_rr(
-            rt,
-            x,
-            y,
-            bw,
-            bh,
-            16.0 * s,
-            theme::white(if hov { 0.35 } else { 0.18 } * dim),
-            1.0 * s,
         );
     }
     {
@@ -2421,6 +2387,7 @@ fn draw_frame(
         }
     }
 
+    draw_sharing_card(rt, dwrite, ctx);
     // ---- error bar ---------------------------------------------------------
     if let Some((title, msg)) = error_bar(ctx) {
         let (x, y, bw, bh) = phys(theme::ERROR_BAR, s);
@@ -2446,7 +2413,7 @@ fn draw_frame(
         icon_alert(
             rt,
             62.0 * s,
-            590.0 * s,
+            716.0 * s,
             16.0 * s,
             COL_ALERT_ICON,
             1.45 * s,
@@ -2459,7 +2426,7 @@ fn draw_frame(
             dwrite,
             &title,
             78.0 * s,
-            576.0 * s,
+            702.0 * s,
             tw + 2.0 * s,
             28.0 * s,
             tf,
@@ -2477,7 +2444,7 @@ fn draw_frame(
                 dwrite,
                 &body,
                 bx,
-                576.0 * s,
+                702.0 * s,
                 avail,
                 28.0 * s,
                 bf,
@@ -2488,11 +2455,38 @@ fn draw_frame(
         }
     }
 
+    // ---- device dropdown overlay ------------------------------------------
+    if ctx.drop_open && device_enabled {
+        let g = dropdown_geom(ctx);
+        draw_dropdown(rt, dwrite, stroke, ctx, &g, spin);
+    }
+
+    unsafe {
+        rt.SetTransform(&Matrix3x2::identity());
+        rt.PopAxisAlignedClip();
+    }
+    let limit = page_limit(ctx);
+    if limit > 0. {
+        let top = (theme::TITLEBAR_H + 8.) * s;
+        let track = (footer_y - top - 12. * s).max(1.);
+        let thumb = track * track / (track + limit);
+        let y = top + (track - thumb) * page_offset(ctx) / limit;
+        draw::fill_rr(
+            rt,
+            w - 14. * s,
+            y,
+            5. * s,
+            thumb,
+            2.5 * s,
+            theme::white(0.26),
+        );
+    }
+
     // ---- footer ------------------------------------------------------------
     draw::fill_rect(
         rt,
         36.0 * s,
-        628.0 * s,
+        footer_y,
         968.0 * s,
         1.0 * s,
         theme::white(0.065),
@@ -2500,7 +2494,7 @@ fn draw_frame(
     icon_shield(
         rt,
         44.0 * s,
-        649.5 * s,
+        footer_y + 21.5 * s,
         16.0 * s,
         theme::FOOTER,
         1.4 * s,
@@ -2511,7 +2505,7 @@ fn draw_frame(
         dwrite,
         "本地处理 · 不上传音频",
         58.0 * s,
-        639.0 * s,
+        footer_y + 11. * s,
         148.0 * s,
         22.0 * s,
         draw::reg(11.5 * s),
@@ -2519,7 +2513,7 @@ fn draw_frame(
         draw::ALIGN_LEFT,
         true,
     );
-    for (id, rect, label) in performance_buttons(ctx.config.performance) {
+    for (id, rect, label) in performance_buttons(ctx.config.performance, footer_y / s) {
         let (x, y, bw, bh) = phys(rect, s);
         let enabled = resources_editable(ctx);
         let on = id == "main.monitor" && ctx.config.performance.monitor;
@@ -2552,7 +2546,7 @@ fn draw_frame(
                 dwrite,
                 line,
                 452. * s,
-                (632. + i as f32 * 17.) * s,
+                footer_y + (4. + i as f32 * 17.) * s,
                 460. * s,
                 17. * s,
                 draw::reg(11.5 * s),
@@ -2567,7 +2561,7 @@ fn draw_frame(
         dwrite,
         &format!("版本 {}", theme::VERSION),
         916.0 * s,
-        639.0 * s,
+        footer_y + 11. * s,
         88.0 * s,
         22.0 * s,
         draw::reg(11.5 * s),
@@ -2576,16 +2570,12 @@ fn draw_frame(
         true,
     );
 
-    // ---- device dropdown overlay ------------------------------------------
-    if ctx.drop_open && device_enabled {
-        let g = dropdown_geom(ctx);
-        draw_dropdown(rt, dwrite, stroke, ctx, &g, spin);
-    }
-
     // keep the unused-variable checker honest about state booleans that are
     // only meaningful to readers of this layout
     let _ = (idle, exit_enabled, w, h);
 }
+
+include!("../sharing_draw.rs");
 
 fn draw_dropdown(
     rt: &ID2D1HwndRenderTarget,
@@ -3026,7 +3016,7 @@ fn open_settings(hwnd: HWND) {
         return;
     }
     let cfg = with_ctx(|ctx| ctx.config.clone());
-    let rect = work_area(hwnd);
+    let rect = primary_work_area();
     // 0.5.0: while a run is starting/running/stopping the category selection
     // is locked inside the editor (region geometry and linger stay editable);
     // at rest the editor can toggle the same four categories as the chips.
@@ -3631,11 +3621,12 @@ mod tests {
 
     #[test]
     fn performance_controls_fit_footer_and_leave_room_for_metrics() {
-        let [(_, a, _), (_, b, label)] = performance_buttons(Default::default());
+        let top = footer_top(theme::LOGICAL_H, 1.);
+        let [(_, a, _), (_, b, label)] = performance_buttons(Default::default(), top);
         assert!(label.contains("关"));
         assert!(a.0 >= 206. && a.0 + a.2 < b.0 && b.0 + b.2 < 452.);
         for (_, y, _, h) in [a, b] {
-            assert!(y > theme::FOOTER_LINE_Y && y + h < theme::LOGICAL_H);
+            assert!(y > top && y + h < theme::LOGICAL_H);
         }
     }
 
@@ -3700,5 +3691,5 @@ fn focus_main_window(hwnd: HWND) {
 }
 
 fn reopen_editor(hwnd: HWND, cfg: config::Config, locked: bool) -> std::result::Result<(), String> {
-    editor::open(hwnd, cfg, work_area(hwnd), system_scale(), locked)
+    editor::open(hwnd, cfg, primary_work_area(), system_scale(), locked)
 }

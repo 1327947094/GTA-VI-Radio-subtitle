@@ -6,6 +6,8 @@
 
 识别资源（GameSub 四库）可从 [Veyra LocalizationPlus 资源发布页](https://github.com/liusihang/Veyra-LocalizationPlus/releases#release-localizationplus-db-2026.12.7) 按需下载，然后通过软件导入。
 
+在设置中选中音乐区，可调整逐字亮起和亮起颜色。点击文字或颜色按钮打开系统色盘。旧版升级后，建议先在原分辨率下保存一次布局，之后切换分辨率会自动适配。
+
 停止识别后，可在主窗口底部切换性能档位或开启性能监控。建议先用均衡档。若游戏中音频积压持续增加，可试用自适应或节能档。
 
 运行时的 `runtime/instance.json` 含有本地控制令牌。请勿分享该文件，建议解压到个人可写目录。

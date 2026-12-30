@@ -144,6 +144,8 @@ enum Ctl {
     LyricMinus,
     LyricPlus,
     EstimatedHighlight,
+    #[cfg(windows)]
+    HighlightColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,9 @@ impl Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PopCtl {
     Edit(Number),
+    #[cfg(windows)]
+    PickColor,
+    #[cfg(not(windows))]
     Swatch(usize),
     Step(Field, i32),
     EnableShadow,
@@ -319,6 +324,9 @@ struct StepRow {
 struct PopGeom {
     kind: PopKind,
     rect: R,
+    #[cfg(windows)]
+    color_button: R,
+    #[cfg(not(windows))]
     swatches: Vec<R>,
     enabled: Option<R>,
     rows: Vec<(Field, StepRow)>,
@@ -505,6 +513,11 @@ fn toolbar_geom_for(
     }
 }
 
+#[cfg(windows)]
+fn highlight_button(tg: &ToolbarGeom, s: f32) -> R {
+    R::new(tg.highlight.r() + 4. * s, tg.highlight.y, 112. * s, tg.highlight.h)
+}
+
 fn toolbar_geom(ed: &Editor, k: RegionKey) -> ToolbarGeom {
     // The music "显示歌词条数" stepper is only offered while music is selected.
     let show_lyrics = k == RegionKey::Music && ed.selected == RegionKey::Music;
@@ -625,6 +638,10 @@ fn pop_geom(ed: &Editor) -> Option<PopGeom> {
         }
     };
     let rect = R::new(x, y, pw, ph);
+    #[cfg(windows)]
+    let color_button = R::new(x + 16. * s, y + if pop.kind == PopKind::Shadow { 69. } else { 50. } * s, 232. * s, 54. * s);
+    #[cfg(not(windows))]
+    let swatches = {
     let mut swatches = Vec::with_capacity(12);
     match pop.kind {
         PopKind::Bg | PopKind::Text => {
@@ -654,6 +671,8 @@ fn pop_geom(ed: &Editor) -> Option<PopGeom> {
             }
         }
     }
+    swatches
+    };
     let mut rows = Vec::new();
     let mut enabled = None;
     match pop.kind {
@@ -689,11 +708,12 @@ fn pop_geom(ed: &Editor) -> Option<PopGeom> {
         }
         PopKind::Text => {}
     }
-    Some(PopGeom { kind: pop.kind, rect, swatches, enabled, rows })
+    Some(PopGeom { kind: pop.kind, rect, #[cfg(not(windows))] swatches, #[cfg(windows)] color_button, enabled, rows })
 }
 
 // ---- pure editing maths ----------------------------------------------------
 
+#[cfg(any(test, not(windows)))]
 fn clamp_all_geometry(cfg: &mut Config, wl: f32, hl: f32) {
     let wl = wl.max(1.0);
     let hl = hl.max(1.0);
@@ -1031,10 +1051,14 @@ fn push_toolbar_hits(ed: &Editor, k: RegionKey, out: &mut Vec<Hit>) {
         let lv = lyric_text(rc.lyric_lines);
         out.push(
             Hit::new(format!("{p}highlight.estimate"), tg.highlight, Act::Toolbar(k, Ctl::EstimatedHighlight), "toggle")
-                .label("逐字高亮（估算）")
+                .label("逐字亮起（估算）")
                 .region(k)
                 .on(rc.estimated_highlight),
         );
+        #[cfg(windows)]
+        out.push(Hit::new(format!("{p}highlight.color"), highlight_button(&tg, ed.scale),
+            Act::Toolbar(k, Ctl::HighlightColor), "button")
+            .label("亮起颜色").region(k).color(&rc.highlight_color));
         out.push(
             Hit::new(format!("{p}lyrics.minus"), tg.lyrics.minus, Act::Toolbar(k, Ctl::LyricMinus), "stepper")
                 .label("减少显示歌词条数")
@@ -1125,6 +1149,13 @@ fn push_bar_hits(ed: &Editor, out: &mut Vec<Hit>) {
 fn push_pop_hits(ed: &Editor, pg: &PopGeom, out: &mut Vec<Hit>) {
     let k = ed.selected;
     let rc = ed.draft.region(k);
+    #[cfg(windows)]
+    out.push(Hit::new(format!("{}.color", pg.kind.id()), pg.color_button,
+        Act::Pop(k, PopCtl::PickColor), "button")
+        .label("选择颜色").region(k).color(color_value(rc, ColorField::Panel(pg.kind)))
+        .disabled(pg.kind == PopKind::Shadow && !rc.shadow_enabled));
+    #[cfg(not(windows))]
+    {
     let (pal, names): (&[&str; 12], &[&str; 12]) = match pg.kind {
         PopKind::Bg => (&BG_PALETTE, &BG_NAMES),
         PopKind::Text => (&TEXT_PALETTE, &TEXT_NAMES),
@@ -1150,6 +1181,7 @@ fn push_pop_hits(ed: &Editor, pg: &PopGeom, out: &mut Vec<Hit>) {
             h = h.disabled(true);
         }
         out.push(h);
+    }
     }
     if let Some(en) = pg.enabled {
         out.push(
@@ -1305,6 +1337,14 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
             match ctl {
                 Ctl::Edit(n) => begin_number(ed, n),
                 Ctl::Bg => toggle_pop(ed, k, PopKind::Bg),
+                #[cfg(windows)]
+                Ctl::HighlightColor => ed.pick = Some((k, ColorField::Highlight)),
+                #[cfg(windows)]
+                Ctl::Text => {
+                    ed.popover = None;
+                    ed.pick = Some((k, ColorField::Panel(PopKind::Text)));
+                }
+                #[cfg(not(windows))]
                 Ctl::Text => toggle_pop(ed, k, PopKind::Text),
                 Ctl::FontMinus => {
                     let rc = ed.draft.region_mut(k);
@@ -1356,6 +1396,9 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
                     let rc = ed.draft.region_mut(k);
                     rc.shadow_enabled = !rc.shadow_enabled;
                 }
+                #[cfg(windows)]
+                PopCtl::PickColor => ed.pick = ed.popover.map(|p| (k, ColorField::Panel(p.kind))),
+                #[cfg(not(windows))]
                 PopCtl::Swatch(i) => {
                     let i = i.min(11);
                     match ed.popover.map(|p| p.kind) {
@@ -1398,7 +1441,10 @@ fn dispatch(ed: &mut Editor, act: &Act) -> Option<EditorOutcome> {
                     } else {
                         None
                     };
-                    ed.draft = Config::default();
+                    ed.draft = Config { sharing: ed.draft.sharing.clone(), ..Config::default() };
+                    #[cfg(windows)]
+                    ed.draft.fit_layout(wl, hl);
+                    #[cfg(not(windows))]
                     clamp_all_geometry(&mut ed.draft, wl, hl);
                     if let Some(kinds) = locked_kinds {
                         ed.draft.enabled_kinds = kinds;

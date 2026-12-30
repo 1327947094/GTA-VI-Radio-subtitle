@@ -485,6 +485,7 @@ pub enum Profile {
 
 struct Channel {
     side: Option<views::SideWorker>,
+    dj_clip: Option<(i64, bool)>,
     profile: Profile,
     captions: captions::Captions,
     tracker: Tracker,
@@ -525,6 +526,7 @@ impl Channel {
             captions,
             profile: Profile::Balanced,
             side: None,
+            dj_clip: None,
             id: r.id,
             tracker,
             cfg,
@@ -533,6 +535,30 @@ impl Channel {
             tick: 0,
         })
     }
+    // A station ID, an ad or a podcast need not have music underneath it.
+    // Only use labelled DJ speech, and read metadata once per clip.
+    fn dj_end(&mut self, line: &Timeline, now: f64) -> Option<f64> {
+        if self.id != "radio" || line.state != State::Locked || line.stamp != now {
+            return None;
+        }
+        let track = line.support.as_ref()?.candidate.track;
+        if self.dj_clip.is_none_or(|(id, _)| id != track) {
+            let dj = self.index.track_info(track).is_ok_and(|info| {
+                info["layout"] == "speech"
+                    && info["refs"].as_array().is_some_and(|refs| {
+                        refs.iter().any(|r| {
+                            r["kind"]
+                                .as_str()
+                                .is_some_and(|kind| kind.starts_with("dj_"))
+                        })
+                    })
+            });
+            self.dj_clip = Some((track, dj));
+        }
+        line.source_end
+            .filter(|end| *end > now && self.dj_clip.is_some_and(|(_, dj)| dj))
+    }
+
     fn schedule(&mut self, tick: u64) {
         self.tick = tick;
         self.next = ((self.cfg.warmup + tick as f64 * self.cfg.interval) * RATE as f64)
@@ -781,7 +807,7 @@ impl Engine {
             .find(|c| c.id == "music")
             .ok_or("music unavailable")?;
         Ok((
-            music.index.music_info(candidate.track)?,
+            music.index.track_info(candidate.track)?,
             music.captions.cached(&candidate.audio_id),
         ))
     }
@@ -869,10 +895,11 @@ impl Engine {
         self.stereo = None;
         self.window.samples.clear();
         self.window.end = 0;
+        let radio_enabled = self.channels.iter().any(|c| c.id == "radio");
         let dispatch_enabled = self.channels.iter().any(|c| c.id == "police_unified");
         for c in &mut self.channels {
             c.tracker.reset();
-            c.tracker.set_dispatch_enabled(dispatch_enabled);
+            c.tracker.set_voice_enabled(radio_enabled, dispatch_enabled);
             c.captions.reset();
             c.schedule(0)
         }
@@ -952,6 +979,7 @@ impl Engine {
                 .map(|[l, r]| [&*l.samples.make_contiguous(), &*r.samples.make_contiguous()]);
             let mut shared = views::Cache::new(lag_us, stats, &mut self.scratch, &mut self.spectra);
             let mut dispatch = false;
+            let mut dj_end = None;
             let window = Window {
                 samples,
                 sides,
@@ -983,6 +1011,7 @@ impl Engine {
                 let line = c.tracker.update(evidence, now, silent, &c.cfg);
                 dispatch |=
                     c.id == "police_unified" && line.state == State::Locked && line.stamp == now;
+                dj_end = dj_end.or_else(|| c.dj_end(&line, now));
                 let (cues, conversation) = c.captions.current(&line, now)?;
                 let timeline = Some(line);
                 out.push(Observation {
@@ -998,6 +1027,11 @@ impl Engine {
                     candidate,
                 });
                 c.schedule(c.tick + 1);
+            }
+            if let Some(end) = dj_end {
+                for c in &mut self.channels {
+                    c.tracker.confirmed_dj(next as f64 / RATE as f64, end);
+                }
             }
             if dispatch {
                 self.confirmed_dispatch(next)?

@@ -8,8 +8,9 @@ use super::super::backend::{BackendStatus, DEFAULT_DEVICE_LABEL};
 use super::super::draw::{self, Target};
 use super::super::theme::{self, Color};
 use super::{
-    AppCtx, DropdownGeom, device_label_text, dropdown_geom, error_bar, is_default_selected,
-    kind_hit_id, kind_label, phys, preset_hit_id, preset_rect,
+    AppCtx, DropdownGeom, SHARE_COPY, SHARE_TOGGLE, copy_recent, device_label_text, dropdown_geom,
+    error_bar, is_default_selected, kind_hit_id, kind_label, page_limit, page_offset, phys,
+    preset_hit_id, preset_rect, share_chip, share_editable, share_url,
 };
 use crate::{config, resources};
 
@@ -210,6 +211,19 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
         }
     }
 
+    use objc2_core_graphics::CGContext;
+    let footer_y = super::footer_top(h, s);
+    CGContext::save_g_state(Some(rt.ctx()));
+    CGContext::clip_to_rect(
+        Some(rt.ctx()),
+        rt.cg_rect(
+            0.,
+            theme::TITLEBAR_H * s,
+            w,
+            (footer_y - theme::TITLEBAR_H * s).max(0.),
+        ),
+    );
+    CGContext::translate_ctm(Some(rt.ctx()), 0., page_offset(ctx) as f64);
     // ---- hero --------------------------------------------------------------
     draw::stroke_circle(
         rt,
@@ -350,7 +364,15 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
     );
     draw::draw_text(
         rt,
-        aux_text(status),
+        if running && ctx.share_only {
+            "仅分享字幕 · 桌面字幕未启动"
+        } else if running && !ctx.config.visible {
+            "桌面字幕已隐藏"
+        } else if running && ctx.config.sharing.enabled {
+            "桌面字幕和分享均已开启"
+        } else {
+            aux_text(status)
+        },
         664.0 * s,
         126.0 * s,
         340.0 * s,
@@ -402,7 +424,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
     let device_desc = if starting {
         "正在启动，暂时不能切换设备"
     } else if running || stopping {
-        "运行中不可切换设备，请先停止字幕"
+        "请先停止字幕和分享再切换设备"
     } else {
         "从所选设备采集声音，仅在本机处理"
     };
@@ -522,7 +544,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
             "启动中…"
         } else if stopping {
             "停止中…"
-        } else if running {
+        } else if running && !ctx.share_only {
             "停止字幕"
         } else {
             "启动字幕"
@@ -546,7 +568,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
             };
             draw::fill_linear_rr(rt, x, y, bw, bh, 16.0 * s, top, bot);
             draw::stroke_rr(rt, x, y, bw, bh, 16.0 * s, theme::white(0.16), 1.0 * s);
-            if running {
+            if running && !ctx.share_only {
                 icon_stop(rt, icon_cx, cy, slot, theme::TEXT_INVERSE);
             } else {
                 icon_play(rt, icon_cx, cy, slot, theme::TEXT_INVERSE);
@@ -1452,6 +1474,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
         }
     }
 
+    draw_sharing_card(rt, ctx);
     // ---- error bar ---------------------------------------------------------
     if let Some((title, msg)) = error_bar(ctx) {
         let (x, y, bw, bh) = phys(theme::ERROR_BAR, s);
@@ -1474,14 +1497,14 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
             theme::rgba(0xFF, 0x7A, 0x7A, 0.30),
             1.0 * s,
         );
-        icon_alert(rt, 62.0 * s, 590.0 * s, 16.0 * s, COL_ALERT_ICON, 1.45 * s);
+        icon_alert(rt, 62.0 * s, 716.0 * s, 16.0 * s, COL_ALERT_ICON, 1.45 * s);
         let tf = draw::bold(12.5 * s);
         let tw = draw::measure(&title, tf);
         draw::draw_text(
             rt,
             &title,
             78.0 * s,
-            576.0 * s,
+            702.0 * s,
             tw + 2.0 * s,
             28.0 * s,
             tf,
@@ -1498,7 +1521,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
                 rt,
                 &body,
                 bx,
-                576.0 * s,
+                702.0 * s,
                 avail,
                 28.0 * s,
                 bf,
@@ -1509,21 +1532,52 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
         }
     }
 
+    // ---- device dropdown overlay ------------------------------------------
+    if ctx.drop_open && device_enabled {
+        let g = dropdown_geom(ctx);
+        draw_dropdown(rt, ctx, &g, spin);
+    }
+
+    CGContext::restore_g_state(Some(rt.ctx()));
+    let limit = page_limit(ctx);
+    if limit > 0. {
+        let top = (theme::TITLEBAR_H + 8.) * s;
+        let track = (footer_y - top - 12. * s).max(1.);
+        let thumb = track * track / (track + limit);
+        let y = top + (track - thumb) * page_offset(ctx) / limit;
+        draw::fill_rr(
+            rt,
+            w - 14. * s,
+            y,
+            5. * s,
+            thumb,
+            2.5 * s,
+            theme::white(0.26),
+        );
+    }
+
     // ---- footer ------------------------------------------------------------
     draw::fill_rect(
         rt,
         36.0 * s,
-        628.0 * s,
+        footer_y,
         968.0 * s,
         1.0 * s,
         theme::white(0.065),
     );
-    icon_shield(rt, 44.0 * s, 649.5 * s, 16.0 * s, theme::FOOTER, 1.4 * s);
+    icon_shield(
+        rt,
+        44.0 * s,
+        footer_y + 21.5 * s,
+        16.0 * s,
+        theme::FOOTER,
+        1.4 * s,
+    );
     draw::draw_text(
         rt,
         "本地处理 · 不上传音频",
         58.0 * s,
-        639.0 * s,
+        footer_y + 11. * s,
         300.0 * s,
         22.0 * s,
         draw::reg(11.5 * s),
@@ -1531,7 +1585,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
         draw::ALIGN_LEFT,
         true,
     );
-    for (id, rect, label) in super::performance_buttons(ctx.config.performance) {
+    for (id, rect, label) in super::performance_buttons(ctx.config.performance, footer_y / s) {
         let (x, y, bw, bh) = phys(rect, s);
         let enabled = super::resources_editable(ctx);
         let on = id == "main.monitor" && ctx.config.performance.monitor;
@@ -1562,7 +1616,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
                 rt,
                 line,
                 452. * s,
-                (632. + i as f32 * 17.) * s,
+                footer_y + (4. + i as f32 * 17.) * s,
                 460. * s,
                 17. * s,
                 draw::reg(11.5 * s),
@@ -1576,7 +1630,7 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
         rt,
         &format!("版本 {}", theme::VERSION),
         916.0 * s,
-        639.0 * s,
+        footer_y + 11. * s,
         88.0 * s,
         22.0 * s,
         draw::reg(11.5 * s),
@@ -1585,16 +1639,12 @@ pub(super) fn draw_frame(rt: &Target, ctx: &AppCtx) {
         true,
     );
 
-    // ---- device dropdown overlay ------------------------------------------
-    if ctx.drop_open && device_enabled {
-        let g = dropdown_geom(ctx);
-        draw_dropdown(rt, ctx, &g, spin);
-    }
-
     // keep the unused-variable checker honest about state booleans that are
     // only meaningful to readers of this layout
     let _ = (idle, exit_enabled, w, h);
 }
+
+include!("../../../sharing_draw.rs");
 
 fn draw_dropdown(rt: &Target, ctx: &AppCtx, g: &DropdownGeom, spin: f32) {
     let s = ctx.scale;

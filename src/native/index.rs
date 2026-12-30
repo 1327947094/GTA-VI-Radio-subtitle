@@ -83,7 +83,7 @@ impl Index {
         self.reader.release_view();
     }
 
-    pub fn music_info(&self, track: i64) -> Result<serde_json::Value> {
+    pub fn track_info(&self, track: i64) -> Result<serde_json::Value> {
         let (info, _) = self.catalog.query(
             c"SELECT coalesce(info,'{}'),0 FROM tracks WHERE n=?",
             Some(track),

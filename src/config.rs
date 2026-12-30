@@ -509,8 +509,36 @@ pub struct PerformanceSettings {
     pub monitor: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtitleSharing {
+    pub enabled: bool,
+    pub resources: Vec<String>,
+}
+
+impl Default for SubtitleSharing {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            resources: RegionKey::ALL
+                .iter()
+                .map(|k| k.resource_id().to_owned())
+                .collect(),
+        }
+    }
+}
+
+impl SubtitleSharing {
+    pub fn selected(&self, key: RegionKey) -> bool {
+        self.resources.iter().any(|id| id == key.resource_id())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Config {
+    pub sharing: SubtitleSharing,
+    /// Logical work area used when the region rectangles were last edited.
+    pub layout_size: Option<[f32; 2]>,
     pub performance: PerformanceSettings,
     /// Overall card/text opacity from 0.20 to 1.0 (0.3.0 editor contract).
     pub opacity: f32,
@@ -532,6 +560,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            sharing: SubtitleSharing::default(),
+            layout_size: None,
             opacity: 0.94,
             mode: CaptionMode::Bilingual,
             delay_ms: 0,
@@ -682,6 +712,9 @@ impl<'de> Deserialize<'de> for Config {
         #[derive(Deserialize)]
         struct Fields {
             #[serde(default)]
+            sharing: SubtitleSharing,
+            layout_size: Option<[f32; 2]>,
+            #[serde(default)]
             performance: PerformanceSettings,
             #[serde(default)]
             opacity: Option<f32>,
@@ -701,6 +734,8 @@ impl<'de> Deserialize<'de> for Config {
         let fields: Fields = serde_json::from_value(value).map_err(serde::de::Error::custom)?;
         let defaults = Config::default();
         Ok(Config {
+            sharing: fields.sharing,
+            layout_size: fields.layout_size,
             performance: fields.performance,
             opacity: fields.opacity.unwrap_or(defaults.opacity),
             mode: fields.mode.unwrap_or(defaults.mode),
@@ -714,6 +749,32 @@ impl<'de> Deserialize<'de> for Config {
 }
 
 impl Config {
+    #[cfg(windows)]
+    pub fn fit_layout(&mut self, width: f32, height: f32) {
+        let target = [width.max(1.), height.max(1.)];
+        let [w, h] = target;
+        // Legacy saves lack a reference size. Preserve their coordinates if
+        // possible, otherwise fit the bounding box as a group to avoid overlaps.
+        let [old_w, old_h] = self
+            .layout_size
+            .filter(|size| size.iter().all(|v| v.is_finite() && *v >= 1.))
+            .unwrap_or_else(|| {
+                RegionKey::ALL.iter().fold(target, |[x, y], &k| {
+                    let r = self.region(k);
+                    [x.max(r.x + r.width), y.max(r.y + r.height)]
+                })
+            });
+        let (sx, sy) = (w / old_w, h / old_h);
+        for k in RegionKey::ALL {
+            let r = self.region_mut(k);
+            r.width = (r.width * sx).clamp(200., 3840.).min(w);
+            r.height = (r.height * sy).clamp(100., 2160.).min(h);
+            r.x = (r.x * sx).clamp(0., w - r.width);
+            r.y = (r.y * sy).clamp(0., h - r.height);
+        }
+        self.layout_size = Some(target);
+    }
+
     pub fn sanitize(&mut self) {
         if !self.opacity.is_finite() {
             self.opacity = 0.94;
@@ -722,6 +783,11 @@ impl Config {
         self.delay_ms = self.delay_ms.clamp(-2000, 5000);
         self.resource_dir = self.resource_dir.trim().to_string();
         self.regions.sanitize();
+        self.sharing.resources = RegionKey::ALL
+            .into_iter()
+            .filter(|&k| self.sharing.selected(k))
+            .map(|k| k.resource_id().to_owned())
+            .collect();
         let mut selected = [false; 4];
         for kind in &self.enabled_kinds {
             if let Some(key) = RegionKey::from_kind_key(kind) {
@@ -1218,6 +1284,8 @@ mod tests {
     #[test]
     fn extreme_finite_values_clamp_to_bounds() {
         let mut cfg = Config {
+            sharing: SubtitleSharing::default(),
+            layout_size: None,
             opacity: 9.0,
             mode: CaptionMode::ZhOnly,
             delay_ms: -99999,

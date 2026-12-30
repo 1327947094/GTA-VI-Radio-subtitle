@@ -216,6 +216,6 @@ pub const KIND_CHIPS: [(f32, f32, f32, f32); 4] = [
 ];
 
 // Error bar slot (logical).
-pub const ERROR_BAR: (f32, f32, f32, f32) = (36.0, 566.0, 968.0, 48.0);
+pub const ERROR_BAR: (f32, f32, f32, f32) = (36.0, 692.0, 968.0, 48.0);
 
-pub const FOOTER_LINE_Y: f32 = 628.0;
+pub const FOOTER_HEIGHT: f32 = 62.0;

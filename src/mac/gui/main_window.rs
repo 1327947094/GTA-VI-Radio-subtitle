@@ -85,6 +85,9 @@ struct AppCtx {
     snapshot: BackendSnapshot,
     local_error: Option<String>,
     drop_open: bool,
+    share_only: bool,
+    page_scroll: f32,
+    copied_at: Option<Instant>,
     drop_scroll: usize,
     hover: Option<String>,
     exiting: bool,
@@ -151,6 +154,9 @@ impl AppCtx {
             snapshot,
             local_error,
             drop_open: false,
+            share_only: false,
+            page_scroll: 0.,
+            copied_at: None,
             drop_scroll: 0,
             hover: None,
             exiting: false,
@@ -355,10 +361,15 @@ pub fn run(init: AppInit) -> i32 {
     let shared = init.shared.clone();
     let app_dir = init.app_dir.clone();
 
-    let opts =
-        WindowOptions::borderless(theme::LOGICAL_W as u32, theme::LOGICAL_H as u32, "VeyraSub")
-            .with_timer_ms(80)
-            .with_poll_hotkeys(true);
+    let available = mac_window::main_work_area().height as f32;
+    let height = if available > 16. {
+        theme::LOGICAL_H.min(available - 16.)
+    } else {
+        theme::LOGICAL_H
+    } as u32;
+    let opts = WindowOptions::borderless(theme::LOGICAL_W as u32, height, "VeyraSub")
+        .with_timer_ms(80)
+        .with_poll_hotkeys(true);
     let Some(win) = MacWindow::new(mtm, opts) else {
         eprintln!("VeyraSub: 创建主窗口失败");
         // 后端管理器在 app::run 里已经启动；窗口创建失败时也要把它带下来。
@@ -375,7 +386,7 @@ pub fn run(init: AppInit) -> i32 {
     let scale = win.scale();
     let target = Rc::new(RefCell::new(Target::new(
         theme::LOGICAL_W as u32,
-        theme::LOGICAL_H as u32,
+        height,
         scale,
     )));
     let handle = CTX.with(|cell| cell as *const _ as isize);

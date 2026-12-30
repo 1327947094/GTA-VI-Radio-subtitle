@@ -28,6 +28,7 @@ mod protocol;
 mod resources;
 mod rolling_log;
 mod settings;
+mod sharing;
 
 use crate::caption::CaptionState;
 use crate::config::{Config, RegionKey};
@@ -1325,6 +1326,8 @@ fn run_app(cli: Cli) -> Result<i32> {
     // Give the two initially-hidden regions their configured rectangle right
     // away; otherwise Windows leaves them at the default 400x125 placeholder
     // until their first paint.
+    #[cfg(windows)]
+    overlay.fit_layout(&mut cfg);
     overlay.sync_layout(&cfg);
 
     let device_label = if demo || cli.no_capture {
@@ -1365,6 +1368,12 @@ fn run_app(cli: Cli) -> Result<i32> {
                     ) {
                         Ok(()) => {
                             our_instance_url = Some(url.clone());
+                            if let Err(err) = settings::write_subtitle_file(
+                                &paths.instance.with_file_name("subtitles.json"),
+                                &url,
+                            ) {
+                                log_line(&format!("写入字幕分享接口信息失败：{err:#}"));
+                            }
                             log_line(&format!("实例描述文件已写入：{}", paths.instance.display()));
                         }
                         Err(err) => log_line(&format!("写入实例描述文件失败：{err:#}")),
@@ -1445,6 +1454,8 @@ fn run_app(cli: Cli) -> Result<i32> {
     let mut applied_rev = 0;
     let mut mirrored = None;
     let mut demo_state = DemoState::new();
+    // Demo overlay snapshots only contain a moving window, unlike native tracks.
+    let demo_track = demo.then(|| demo_music_snapshot(-1, &[0, 1, 2, 3], 0));
     // Even a partial startup goes through normal thread, instance and hotkey cleanup.
     let mut quit = startup_error.is_some();
 
@@ -1494,13 +1505,19 @@ fn run_app(cli: Cli) -> Result<i32> {
         let was_music_active = music.is_active();
 
         let rev = shared.config_rev.load(Ordering::SeqCst);
-        if rev != last_rev {
+        #[cfg(windows)]
+        let display_changed = overlay.refresh_display();
+        #[cfg(not(windows))]
+        let display_changed = false;
+        if rev != last_rev || display_changed {
             let new_cfg = shared
                 .config
                 .lock()
                 .map(|guard| guard.clone())
                 .unwrap_or_else(|_| cfg.clone());
             let old = std::mem::replace(&mut cfg, new_cfg);
+            #[cfg(windows)]
+            overlay.fit_layout(&mut cfg);
             last_rev = rev;
             captions.on_config_change(&old, &cfg, audio::qpc_now_us());
             if !cfg.is_region_enabled(RegionKey::Music) && music.is_active() {
@@ -1732,6 +1749,12 @@ fn run_app(cli: Cli) -> Result<i32> {
         let state = (captions.revision(), music.revision(), caption_shown, rev);
         if mirrored != Some(state) {
             sync_caption_status(&shared, &captions, &music, caption_shown);
+            shared.publish_subtitles(
+                rev,
+                cfg.sharing.enabled,
+                sharing::items(&cfg, &captions, music.active()),
+                demo_track.as_ref().or(music.active()),
+            );
             mirrored = Some(state);
         }
         // Publish "this config revision has been applied" only after the
@@ -1773,6 +1796,12 @@ fn run_app(cli: Cli) -> Result<i32> {
     }
 
     // ---- graceful shutdown ----------------------------------------------
+    shared.publish_subtitles(
+        shared.config_rev.load(Ordering::SeqCst),
+        false,
+        Vec::new(),
+        None,
+    );
     log_line("正在退出…");
     stop.store(true, Ordering::SeqCst);
 
@@ -1803,6 +1832,11 @@ fn run_app(cli: Cli) -> Result<i32> {
         unregister_hotkeys();
     }
     if let Some(url) = &our_instance_url {
+        remove_instance_if_ours(
+            &paths.instance.with_file_name("subtitles.json"),
+            std::process::id(),
+            url,
+        );
         remove_instance_if_ours(&paths.instance, std::process::id(), url);
     }
     if let Some(detail) = startup_error {
